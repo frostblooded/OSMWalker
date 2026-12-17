@@ -5,9 +5,14 @@ use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use macroquad::math::{Rect, vec2};
-use osm_walker::{TILE_SIZE, TileId, decode_tile, labels, mesh};
+use osm_walker::{TILE_SIZE, TileId, cell, decode_tile, labels, mesh};
 
 const FIXTURE: &str = "tests/fixtures/14_9253_6039.pbf";
+const FIXTURE_TILE: TileId = TileId {
+    z: 14,
+    x: 9253,
+    y: 6039,
+};
 const TILE_Z: f64 = 14.0;
 /// Street, park and POI-icon labels show from here.
 const PREP_ZOOM: f64 = 16.0;
@@ -29,6 +34,10 @@ fn benches(c: &mut Criterion) {
 
     c.bench_function("decode_tile", |b| {
         b.iter(|| decode_tile(black_box(bytes.clone())).unwrap())
+    });
+
+    c.bench_function("build_cell", |b| {
+        b.iter(|| cell::build_cell(FIXTURE_TILE, black_box(&tile)))
     });
 
     c.bench_function("road_mesh", |b| {

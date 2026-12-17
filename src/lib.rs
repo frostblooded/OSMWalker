@@ -1,6 +1,9 @@
+pub mod cell;
 pub mod fetch;
+pub mod graph;
 pub mod labels;
 pub mod mesh;
+pub mod route;
 pub mod style;
 pub mod tile;
 

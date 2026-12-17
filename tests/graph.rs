@@ -1,0 +1,756 @@
+//! The street graph built from the two neighbouring Sofia fixture tiles.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+
+use osm_walker::cell::{Cell, NodeId, UNITS, build_cell, node_units};
+use osm_walker::graph::{StreetGraph, distance_m, node_world};
+use osm_walker::route::{MAX_SEARCH_NODES, plan_route};
+use osm_walker::{Shape, TileId, decode_tile, tile_point_to_world};
+
+const WEST: TileId = TileId {
+    z: 14,
+    x: 9253,
+    y: 6039,
+};
+const EAST: TileId = TileId { x: 9254, ..WEST };
+
+fn cell(tile: TileId) -> (Cell, osm_walker::DecodedTile) {
+    let path = format!("tests/fixtures/{}_{}_{}.pbf", tile.z, tile.x, tile.y);
+    let decoded = decode_tile(std::fs::read(path).unwrap()).unwrap();
+    (build_cell(tile, &decoded), decoded)
+}
+
+fn graph() -> StreetGraph {
+    let mut graph = StreetGraph::default();
+    graph.add_cell(cell(WEST).0);
+    graph.add_cell(cell(EAST).0);
+    graph
+}
+
+/// Node count of each connected component.
+fn components(graph: &StreetGraph) -> Vec<usize> {
+    let mut seen = HashSet::new();
+    let mut sizes = Vec::new();
+
+    for start in graph.nodes() {
+        if !seen.insert(start) {
+            continue;
+        }
+        let mut queue = VecDeque::from([start]);
+        let mut size = 0;
+        while let Some(id) = queue.pop_front() {
+            size += 1;
+            for (n, _) in graph.neighbors(id) {
+                if seen.insert(n) {
+                    queue.push_back(n);
+                }
+            }
+        }
+        sizes.push(size);
+    }
+
+    sizes
+}
+
+#[test]
+fn most_nodes_are_in_one_component() {
+    let graph = graph();
+    let sizes = components(&graph);
+    let share = *sizes.iter().max().unwrap() as f64 / graph.node_count() as f64;
+
+    println!(
+        "largest component: {:.1}% of {} nodes, {} components",
+        share * 100.0,
+        graph.node_count(),
+        sizes.len()
+    );
+    // Measured 98.6% of 13987 nodes (55 components); the TypeScript version got 93%.
+    assert!(share >= 0.95, "{share}");
+}
+
+#[test]
+fn crossings_without_a_shared_vertex_get_a_node() {
+    let (cell, decoded) = cell(WEST);
+    let mut vertices = HashSet::new();
+
+    for feature in &decoded.layers["transportation"] {
+        if let Shape::Lines(lines) = &feature.shape {
+            for &(x, y) in lines.iter().flatten() {
+                vertices.insert((
+                    WEST.x as i64 * 4096 + (x as f64 * UNITS).round() as i64,
+                    WEST.y as i64 * 4096 + (y as f64 * UNITS).round() as i64,
+                ));
+            }
+        }
+    }
+
+    let on_edge = |(gx, gy): (i64, i64)| gx % 4096 == 0 || gy % 4096 == 0;
+    let new: HashSet<NodeId> = cell
+        .ways
+        .iter()
+        .flat_map(|way| way.nodes.iter().copied())
+        .filter(|&id| !vertices.contains(&node_units(id)) && !on_edge(node_units(id)))
+        .collect();
+
+    println!("{} crossing nodes", new.len());
+    assert!(!new.is_empty());
+}
+
+#[test]
+fn a_route_across_both_tiles_arrives_by_a_sane_way() {
+    let graph = graph();
+    let from = graph
+        .nearest_node(tile_point_to_world(WEST, (0.3, 0.5)))
+        .unwrap();
+    let goal = graph
+        .nearest_node(tile_point_to_world(EAST, (0.7, 0.5)))
+        .unwrap();
+    let route = plan_route(&graph, from, goal, MAX_SEARCH_NODES);
+    let walked: f64 = route
+        .nodes
+        .windows(2)
+        .map(|pair| distance_m(node_world(pair[0]), node_world(pair[1])))
+        .sum();
+    let straight = distance_m(node_world(from), node_world(goal));
+
+    println!(
+        "{} nodes, {walked:.0} m walked, {straight:.0} m straight",
+        route.nodes.len()
+    );
+    assert!(route.arrives);
+    assert!((1.0..=2.0).contains(&(walked / straight)));
+}
+
+#[test]
+fn edges_carry_street_names() {
+    let graph = graph();
+    let mut names: HashMap<&str, usize> = HashMap::new();
+
+    for id in graph.nodes() {
+        for (_, name) in graph.neighbors(id) {
+            *names.entry(name).or_default() += 1;
+        }
+    }
+
+    let total: usize = names.values().sum();
+    println!("{} of {total} edge directions named", total - names[""]);
+    assert!(names.get("бул. Витоша").is_some_and(|&n| n > 0));
+}
+
+// ---- Junctions and edges on the real fixture tiles ----
+
+type Pt = (f64, f64);
+
+fn units_of(id: NodeId) -> Pt {
+    let (x, y) = node_units(id);
+    (x as f64, y as f64)
+}
+
+/// Where segments a-b and c-d cross strictly inside both, or None.
+fn proper_cross(a: Pt, b: Pt, c: Pt, d: Pt) -> Option<Pt> {
+    let r = (b.0 - a.0, b.1 - a.1);
+    let s = (d.0 - c.0, d.1 - c.1);
+    let den = r.0 * s.1 - r.1 * s.0;
+    if den == 0.0 {
+        return None;
+    }
+    let t = ((c.0 - a.0) * s.1 - (c.1 - a.1) * s.0) / den;
+    let u = ((c.0 - a.0) * r.1 - (c.1 - a.1) * r.0) / den;
+    let e = 1e-9;
+    (t > e && t < 1.0 - e && u > e && u < 1.0 - e).then_some((a.0 + r.0 * t, a.1 + r.1 * t))
+}
+
+fn dist_to_segment(p: Pt, a: Pt, b: Pt) -> f64 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let l2 = dx * dx + dy * dy;
+    let t = if l2 == 0.0 {
+        0.0
+    } else {
+        (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / l2).clamp(0.0, 1.0)
+    };
+    (a.0 + dx * t - p.0).hypot(a.1 + dy * t - p.1)
+}
+
+/// (way, level, a, b) for every edge of the cell.
+fn edges(cell: &Cell) -> Vec<(usize, i64, NodeId, NodeId)> {
+    cell.ways
+        .iter()
+        .enumerate()
+        .flat_map(|(w, way)| {
+            way.nodes
+                .windows(2)
+                .map(move |pair| (w, way.level, pair[0], pair[1]))
+        })
+        .collect()
+}
+
+/// Raw transportation vertices in world units, with the levels of the features that have them.
+fn raw_vertices(
+    tile: TileId,
+    decoded: &osm_walker::DecodedTile,
+) -> HashMap<(i64, i64), HashSet<i64>> {
+    let mut out: HashMap<(i64, i64), HashSet<i64>> = HashMap::new();
+    for feature in &decoded.layers["transportation"] {
+        let level = feature.layer.unwrap_or(match feature.brunnel.as_str() {
+            "bridge" => 1,
+            "tunnel" => -1,
+            _ => 0,
+        });
+        if let Shape::Lines(lines) = &feature.shape {
+            for &(x, y) in lines.iter().flatten() {
+                out.entry((
+                    tile.x as i64 * 4096 + (x as f64 * UNITS).round() as i64,
+                    tile.y as i64 * 4096 + (y as f64 * UNITS).round() as i64,
+                ))
+                .or_default()
+                .insert(level);
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn every_same_level_crossing_in_the_fixtures_is_a_junction() {
+    for tile in [WEST, EAST] {
+        let (cell, _) = cell(tile);
+        let edges = edges(&cell);
+        let mut ways_of: HashMap<NodeId, HashSet<usize>> = HashMap::new();
+        for &(w, _, a, b) in &edges {
+            ways_of.entry(a).or_default().insert(w);
+            ways_of.entry(b).or_default().insert(w);
+        }
+        let mut unjoined = Vec::new();
+
+        for (i, s) in edges.iter().enumerate() {
+            for o in &edges[i + 1..] {
+                if s.1 != o.1 || s.2 == o.2 || s.2 == o.3 || s.3 == o.2 || s.3 == o.3 {
+                    continue;
+                }
+                let Some(at) =
+                    proper_cross(units_of(s.2), units_of(s.3), units_of(o.2), units_of(o.3))
+                else {
+                    continue;
+                };
+                // Joined when both ways meet at a node next to the crossing.
+                let joined = ways_of.iter().any(|(&n, ways)| {
+                    ways.contains(&s.0) && ways.contains(&o.0) && {
+                        let p = units_of(n);
+                        (p.0 - at.0).hypot(p.1 - at.1) <= 4.0
+                    }
+                });
+                if !joined {
+                    unjoined.push(at);
+                }
+            }
+        }
+
+        assert!(
+            unjoined.is_empty(),
+            "{tile:?}: unjoined crossings at {unjoined:?}"
+        );
+    }
+}
+
+#[test]
+fn different_levels_only_share_nodes_the_tile_data_shares() {
+    for tile in [WEST, EAST] {
+        let (cell, decoded) = cell(tile);
+        let raw = raw_vertices(tile, &decoded);
+        let mut interior: HashMap<NodeId, HashSet<i64>> = HashMap::new();
+        for way in &cell.ways {
+            for &n in &way.nodes[1..way.nodes.len() - 1] {
+                interior.entry(n).or_default().insert(way.level);
+            }
+        }
+        let mut diff_crossings = 0;
+        for (&n, levels) in &interior {
+            if levels.len() > 1 {
+                diff_crossings += 1;
+                let from_data = raw.get(&node_units(n));
+                assert!(
+                    from_data.is_some_and(|l| levels.is_subset(l)),
+                    "{tile:?}: node {:?} runs through levels {levels:?} but the data has {from_data:?}",
+                    node_units(n)
+                );
+            }
+        }
+        println!("{tile:?}: {diff_crossings} multi-level nodes, all from the data");
+    }
+}
+
+#[test]
+fn no_zero_length_or_repeated_edges() {
+    for tile in [WEST, EAST] {
+        let (cell, _) = cell(tile);
+        for way in &cell.ways {
+            assert!(way.nodes.len() >= 2);
+            assert!(
+                way.nodes.windows(2).all(|pair| pair[0] != pair[1]),
+                "{tile:?}: zero-length edge in {:?}",
+                way.nodes
+            );
+        }
+        let ox = tile.x as i64 * 4096;
+        let oy = tile.y as i64 * 4096;
+        for (x, y) in cell
+            .ways
+            .iter()
+            .flat_map(|w| &w.nodes)
+            .map(|&n| node_units(n))
+        {
+            assert!(
+                (ox..=ox + 4096).contains(&x) && (oy..=oy + 4096).contains(&y),
+                "{tile:?}: node outside the tile"
+            );
+        }
+    }
+}
+
+#[test]
+fn every_transportation_vertex_inside_the_tile_is_a_node() {
+    for tile in [WEST, EAST] {
+        let (cell, decoded) = cell(tile);
+        let nodes: HashSet<(i64, i64)> = cell
+            .ways
+            .iter()
+            .flat_map(|w| &w.nodes)
+            .map(|&n| node_units(n))
+            .collect();
+        let ox = tile.x as i64 * 4096;
+        let oy = tile.y as i64 * 4096;
+        let missing: Vec<_> = raw_vertices(tile, &decoded)
+            .into_keys()
+            .filter(|&(x, y)| x > ox && x < ox + 4096 && y > oy && y < oy + 4096)
+            .filter(|v| !nodes.contains(v))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "{tile:?}: {} vertices dropped",
+            missing.len()
+        );
+    }
+}
+
+#[test]
+fn every_line_crossing_the_shared_edge_meets_in_both_cells() {
+    let edge_x = EAST.x as i64 * 4096;
+    // Cut points where a way leaves the cell. Raw vertices on the edge are skipped:
+    // a line that only touches the edge does not cross it.
+    let crossings = |tile: TileId| -> HashSet<NodeId> {
+        let (cell, decoded) = cell(tile);
+        let raw = raw_vertices(tile, &decoded);
+        let mut out = HashSet::new();
+        for way in &cell.ways {
+            for pair in way.nodes.windows(2) {
+                for (a, b) in [(pair[0], pair[1]), (pair[1], pair[0])] {
+                    if node_units(a).0 == edge_x
+                        && node_units(b).0 != edge_x
+                        && !raw.contains_key(&node_units(a))
+                    {
+                        out.insert(a);
+                    }
+                }
+            }
+        }
+        out
+    };
+    let (west, east) = (crossings(WEST), crossings(EAST));
+    let graph = graph();
+    let y0 = WEST.y as i64 * 4096;
+    // The tiles' geometry differs slightly, so some cuts snap apart; the graph links those.
+    let unlinked = |ours: &HashSet<NodeId>, theirs: &HashSet<NodeId>| {
+        let mut out: Vec<_> = ours
+            .difference(theirs)
+            .filter(|&&n| !graph.neighbors(n).any(|(m, _)| theirs.contains(&m)))
+            .map(|&n| node_units(n).1 - y0)
+            .collect();
+        out.sort();
+        out
+    };
+    let (only_west, only_east) = (unlinked(&west, &east), unlinked(&east, &west));
+
+    println!(
+        "{} shared edge nodes, {} linked near misses",
+        west.intersection(&east).count(),
+        west.difference(&east).count()
+    );
+    assert!(
+        only_west.is_empty() && only_east.is_empty(),
+        "unlinked cuts: only in west at y {only_west:?}, only in east at y {only_east:?}"
+    );
+}
+
+#[test]
+fn edges_on_named_streets_carry_the_name() {
+    for tile in [WEST, EAST] {
+        let (cell, decoded) = cell(tile);
+        let ox = tile.x as f64 * 4096.0;
+        let oy = tile.y as f64 * 4096.0;
+        let mut named_lines: Vec<(&str, Pt, Pt)> = Vec::new();
+        for feature in &decoded.layers["transportation_name"] {
+            if let (Shape::Lines(lines), false) = (&feature.shape, feature.name.is_empty()) {
+                for line in lines {
+                    for pair in line.windows(2) {
+                        let p = |(x, y): (f32, f32)| (ox + x as f64 * UNITS, oy + y as f64 * UNITS);
+                        named_lines.push((&feature.name, p(pair[0]), p(pair[1])));
+                    }
+                }
+            }
+        }
+        let (mut on_named, mut named, mut wrong) = (0, 0, 0);
+        for way in &cell.ways {
+            for pair in way.nodes.windows(2) {
+                let (a, b) = (units_of(pair[0]), units_of(pair[1]));
+                let names: HashSet<&str> = named_lines
+                    .iter()
+                    .filter(|(_, c, d)| {
+                        dist_to_segment(a, *c, *d) <= 1.0 && dist_to_segment(b, *c, *d) <= 1.0
+                    })
+                    .map(|(n, _, _)| *n)
+                    .collect();
+                if names.is_empty() {
+                    continue;
+                }
+                on_named += 1;
+                if !way.name.is_empty() {
+                    named += 1;
+                    // An edge under 1.5 units (0.6 m) sits at a junction, on both streets.
+                    let tiny = (a.0 - b.0).hypot(a.1 - b.1) < 1.5;
+                    if !names.contains(way.name.as_str()) && !tiny {
+                        wrong += 1;
+                    }
+                }
+            }
+        }
+        let share = named as f64 / on_named as f64;
+        println!(
+            "{tile:?}: {named} of {on_named} edges on named streets named, {wrong} with another name"
+        );
+        assert_eq!(wrong, 0, "{tile:?}");
+        assert!(
+            share >= 0.95,
+            "{tile:?}: only {:.0}% of edges on named streets carry the name",
+            share * 100.0
+        );
+    }
+}
+
+// ---- Junction edge cases on synthetic tiles ----
+
+fn road(brunnel: &str, layer: Option<i64>, points: &[Pt]) -> osm_walker::Feature {
+    osm_walker::Feature {
+        class: "minor".into(),
+        subclass: String::new(),
+        name: String::new(),
+        brunnel: brunnel.into(),
+        religion: String::new(),
+        rank: 0,
+        layer,
+        shape: Shape::Lines(vec![
+            points
+                .iter()
+                .map(|&(x, y)| ((x / UNITS) as f32, (y / UNITS) as f32))
+                .collect(),
+        ]),
+    }
+}
+
+fn synthetic(roads: Vec<osm_walker::Feature>) -> Cell {
+    let layers = HashMap::from([("transportation".to_string(), roads)]);
+    build_cell(WEST, &osm_walker::DecodedTile { layers })
+}
+
+fn at(x: f64, y: f64) -> NodeId {
+    osm_walker::cell::node_id(
+        WEST.x as i64 * 4096 + x.round() as i64,
+        WEST.y as i64 * 4096 + y.round() as i64,
+    )
+}
+
+fn routes(cell: Cell, pairs: &[(Pt, Pt)]) -> Vec<bool> {
+    let mut graph = StreetGraph::default();
+    graph.add_cell(cell);
+    pairs
+        .iter()
+        .map(|&(a, b)| plan_route(&graph, at(a.0, a.1), at(b.0, b.1), 10_000).arrives)
+        .collect()
+}
+
+fn assert_clean(cell: &Cell) {
+    for way in &cell.ways {
+        assert!(
+            way.nodes.windows(2).all(|p| p[0] != p[1]),
+            "zero-length edge {:?}",
+            way.nodes
+        );
+    }
+}
+
+#[test]
+fn three_lines_through_one_point_meet_at_one_node() {
+    let cell = synthetic(vec![
+        road("", None, &[(1000.0, 2000.0), (3000.0, 2000.0)]),
+        road("", None, &[(2000.0, 1000.0), (2000.0, 3000.0)]),
+        road("", None, &[(1000.0, 1000.0), (3000.0, 3000.0)]),
+    ]);
+    assert_clean(&cell);
+    let mut degree: HashMap<NodeId, HashSet<NodeId>> = HashMap::new();
+    for (_, _, a, b) in edges(&cell) {
+        degree.entry(a).or_default().insert(b);
+        degree.entry(b).or_default().insert(a);
+    }
+    let junctions: Vec<_> = degree
+        .iter()
+        .filter(|(_, n)| n.len() > 2)
+        .map(|(&id, n)| (node_units(id), n.len()))
+        .collect();
+    assert_eq!(junctions, vec![(node_units(at(2000.0, 2000.0)), 6)]);
+}
+
+#[test]
+fn crossing_next_to_a_vertex_makes_no_tiny_edges() {
+    // The horizontal road bends 0.6 units from where the vertical one crosses it.
+    let cell = synthetic(vec![
+        road(
+            "",
+            None,
+            &[(1000.0, 2000.0), (2000.6, 2000.0), (3000.0, 2010.0)],
+        ),
+        road("", None, &[(2000.0, 1000.0), (2000.0, 3000.0)]),
+    ]);
+    assert_clean(&cell);
+    let short = edges(&cell)
+        .iter()
+        .filter(|e| {
+            let (a, b) = (units_of(e.2), units_of(e.3));
+            (a.0 - b.0).hypot(a.1 - b.1) < 1.5
+        })
+        .count();
+    assert_eq!(short, 0, "{:?}", cell.ways);
+    assert_eq!(
+        routes(
+            cell,
+            &[
+                ((1000.0, 2000.0), (2000.0, 1000.0)),
+                ((3000.0, 2010.0), (2000.0, 3000.0))
+            ]
+        ),
+        vec![true, true]
+    );
+}
+
+#[test]
+fn collinear_overlapping_roads_join() {
+    let cell = synthetic(vec![
+        road("", None, &[(1000.0, 2000.0), (3000.0, 2000.0)]),
+        road("", None, &[(2500.0, 2000.0), (3500.0, 2000.0)]),
+    ]);
+    assert_clean(&cell);
+    assert_eq!(
+        routes(cell, &[((1000.0, 2000.0), (3500.0, 2000.0))]),
+        vec![true]
+    );
+}
+
+#[test]
+fn a_line_crossing_itself_gets_a_junction() {
+    // A bow tie: the first and last segments cross at (2000, 2000).
+    let cell = synthetic(vec![road(
+        "",
+        None,
+        &[
+            (1000.0, 1000.0),
+            (3000.0, 3000.0),
+            (3000.0, 1000.0),
+            (1000.0, 3000.0),
+        ],
+    )]);
+    assert_clean(&cell);
+    let mut graph = StreetGraph::default();
+    graph.add_cell(cell);
+    let route = plan_route(&graph, at(1000.0, 1000.0), at(1000.0, 3000.0), 10_000);
+    assert!(route.arrives);
+    assert_eq!(
+        route.nodes,
+        vec![at(1000.0, 1000.0), at(2000.0, 2000.0), at(1000.0, 3000.0)]
+    );
+}
+
+#[test]
+fn lines_crossing_on_the_tile_edge_meet_there() {
+    let cell = synthetic(vec![
+        road("", None, &[(-100.0, 900.0), (100.0, 1100.0)]),
+        road("", None, &[(-100.0, 1100.0), (100.0, 900.0)]),
+    ]);
+    // Routing through an edge node needs the west cell, so check the ways share it.
+    let starts: Vec<NodeId> = cell.ways.iter().map(|w| w.nodes[0]).collect();
+    assert_eq!(starts, vec![at(0.0, 1000.0), at(0.0, 1000.0)]);
+}
+
+#[test]
+fn crossings_in_the_buffer_stay_out_of_the_cell() {
+    // The roads cross 50 units west of the tile; inside it they are apart.
+    let cell = synthetic(vec![
+        road("", None, &[(-150.0, 900.0), (100.0, 1150.0)]),
+        road("", None, &[(-150.0, 1100.0), (100.0, 850.0)]),
+    ]);
+    assert!(
+        cell.ways
+            .iter()
+            .flat_map(|w| &w.nodes)
+            .all(|&n| node_units(n).0 >= WEST.x as i64 * 4096)
+    );
+    assert_eq!(
+        routes(cell, &[((100.0, 1150.0), (100.0, 850.0))]),
+        vec![false]
+    );
+}
+
+#[test]
+fn a_bridge_over_a_crossing_joins_neither_road() {
+    let cell = synthetic(vec![
+        road("", None, &[(1000.0, 2000.0), (3000.0, 2000.0)]),
+        road("", None, &[(2000.0, 1000.0), (2000.0, 3000.0)]),
+        road("bridge", None, &[(1000.0, 1000.0), (3000.0, 3000.0)]),
+    ]);
+    assert_eq!(
+        routes(
+            cell,
+            &[
+                ((1000.0, 2000.0), (2000.0, 1000.0)),
+                ((1000.0, 1000.0), (1000.0, 2000.0)),
+                ((1000.0, 1000.0), (2000.0, 1000.0)),
+            ]
+        ),
+        vec![true, false, false]
+    );
+}
+
+#[test]
+fn a_ground_dead_end_under_a_tunnel_middle_does_not_join() {
+    let cell = synthetic(vec![
+        road("tunnel", None, &[(1000.0, 2000.0), (3000.0, 2000.0)]),
+        road("", None, &[(2000.0, 2000.5), (2000.0, 3000.0)]),
+    ]);
+    assert_eq!(
+        routes(cell, &[((1000.0, 2000.0), (2000.0, 3000.0))]),
+        vec![false]
+    );
+}
+
+// ---- Joining cells ----
+
+fn cell_in(tile: TileId, roads: Vec<osm_walker::Feature>, names: Vec<osm_walker::Feature>) -> Cell {
+    let layers = HashMap::from([
+        ("transportation".to_string(), roads),
+        ("transportation_name".to_string(), names),
+    ]);
+    build_cell(tile, &osm_walker::DecodedTile { layers })
+}
+
+fn adjacency(graph: &StreetGraph) -> HashMap<NodeId, HashMap<NodeId, String>> {
+    graph
+        .nodes()
+        .map(|n| {
+            let links = graph.neighbors(n).map(|(m, name)| (m, name.to_string()));
+            (n, links.collect())
+        })
+        .collect()
+}
+
+#[test]
+fn cells_join_the_same_whichever_loads_first() {
+    let mut west_first = StreetGraph::default();
+    west_first.add_cell(cell(WEST).0);
+    west_first.add_cell(cell(EAST).0);
+    let mut east_first = StreetGraph::default();
+    east_first.add_cell(cell(EAST).0);
+    east_first.add_cell(cell(WEST).0);
+    east_first.add_cell(cell(WEST).0);
+
+    assert!(adjacency(&west_first) == adjacency(&east_first));
+}
+
+#[test]
+fn a_line_through_a_tile_corner_routes_once_all_four_cells_load() {
+    let south_east = TileId {
+        x: WEST.x + 1,
+        y: WEST.y + 1,
+        ..WEST
+    };
+    let mut graph = StreetGraph::default();
+    graph.add_cell(cell_in(
+        WEST,
+        vec![road("", None, &[(3900.0, 3900.0), (4296.0, 4296.0)])],
+        vec![],
+    ));
+    graph.add_cell(cell_in(
+        south_east,
+        vec![road("", None, &[(-196.0, -196.0), (200.0, 200.0)])],
+        vec![],
+    ));
+    let from = at(3900.0, 3900.0);
+    let goal = at(4096.0 + 200.0, 4096.0 + 200.0);
+    let corner = at(4096.0, 4096.0);
+
+    let stopped = plan_route(&graph, from, goal, 1000);
+    assert_eq!(
+        (stopped.arrives, stopped.nodes.last()),
+        (false, Some(&corner))
+    );
+
+    for tile in [
+        EAST,
+        TileId {
+            y: WEST.y + 1,
+            ..WEST
+        },
+    ] {
+        graph.add_cell(cell_in(tile, vec![], vec![]));
+    }
+    let route = plan_route(&graph, from, goal, 1000);
+    assert!(route.arrives);
+    assert_eq!(route.nodes, vec![from, corner, goal]);
+}
+
+#[test]
+fn a_cut_that_snaps_apart_does_not_link_to_a_parallel_line() {
+    // Line A crosses the edge at y 2067 in the west tile but 2065.5 in the east one (the
+    // tiles' geometry differs), so its cuts snap to 2068 and 2064. Line B runs 6 units
+    // away and matches exactly at 2072. A's cuts must link to each other, not to B.
+    let a_west = road("", None, &[(3900.0, 2067.0), (4200.0, 2067.0)]);
+    let b_west = road("", None, &[(3900.0, 2073.0), (4200.0, 2073.0)]);
+    let a_east = road("", None, &[(-200.0, 2065.5), (100.0, 2065.5)]);
+    let b_east = road("", None, &[(-200.0, 2073.0), (100.0, 2073.0)]);
+    let mut graph = StreetGraph::default();
+    graph.add_cell(cell_in(WEST, vec![a_west, b_west], vec![]));
+    graph.add_cell(cell_in(EAST, vec![b_east, a_east], vec![]));
+
+    let (a_cut_west, a_cut_east, b_cut) =
+        (at(4096.0, 2068.0), at(4096.0, 2064.0), at(4096.0, 2072.0));
+    let links: HashSet<NodeId> = graph.neighbors(a_cut_west).map(|(n, _)| n).collect();
+    assert!(links.contains(&a_cut_east), "A's cuts are not linked");
+    assert!(
+        !links.contains(&b_cut),
+        "A is linked to the parallel line B"
+    );
+}
+
+#[test]
+fn a_segment_named_by_two_pieces_of_one_street_keeps_the_name() {
+    // The name layer splits one street into two features; the road segment spans both.
+    let street = road("", None, &[(1000.0, 2000.0), (3000.0, 2000.0)]);
+    let name = |points: &[Pt]| osm_walker::Feature {
+        name: "Vitosha".into(),
+        ..road("", None, points)
+    };
+    let names = vec![
+        name(&[(1000.0, 2000.0), (2000.0, 2000.0)]),
+        name(&[(2000.0, 2000.0), (3000.0, 2000.0)]),
+    ];
+    let cell = cell_in(WEST, vec![street], names);
+
+    assert_eq!(cell.ways.len(), 1);
+    assert_eq!(cell.ways[0].name, "Vitosha");
+}

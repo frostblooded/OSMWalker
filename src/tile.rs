@@ -27,6 +27,8 @@ pub struct Feature {
     pub brunnel: String,
     pub religion: String,
     pub rank: i64,
+    /// OSM `layer`, when the feature has one (bridges and tunnels mostly).
+    pub layer: Option<i64>,
     pub shape: Shape,
 }
 
@@ -75,12 +77,12 @@ pub fn decode_tile(bytes: Vec<u8>) -> Result<DecodedTile, String> {
                 Some(Value::String(value)) => value.clone(),
                 _ => String::new(),
             };
-            let rank = match properties.get("rank") {
-                Some(Value::Int(value) | Value::SInt(value)) => *value,
-                Some(Value::UInt(value)) => *value as i64,
-                Some(Value::Float(value)) => *value as i64,
-                Some(Value::Double(value)) => *value as i64,
-                _ => 0,
+            let int = |key: &str| match properties.get(key) {
+                Some(Value::Int(value) | Value::SInt(value)) => Some(*value),
+                Some(Value::UInt(value)) => Some(*value as i64),
+                Some(Value::Float(value)) => Some(*value as i64),
+                Some(Value::Double(value)) => Some(*value as i64),
+                _ => None,
             };
 
             decoded.push(Feature {
@@ -89,7 +91,8 @@ pub fn decode_tile(bytes: Vec<u8>) -> Result<DecodedTile, String> {
                 name: text("name"),
                 brunnel: text("brunnel"),
                 religion: text("religion"),
-                rank,
+                rank: int("rank").unwrap_or(0),
+                layer: int("layer"),
                 shape,
             });
         }

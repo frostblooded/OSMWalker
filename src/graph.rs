@@ -1,0 +1,340 @@
+//! The walkable street network, built from cells (one z14 tile each).
+
+use std::collections::{HashMap, HashSet};
+
+use crate::TileId;
+use crate::cell::{Cell, NodeId, UNITS, node_units};
+
+/// Equator length in metres.
+const EARTH_CIRCUMFERENCE_M: f64 = 40_075_016.7;
+const CELL_ZOOM: u8 = 14;
+/// Neighbouring tiles cut the same line at slightly different points (their geometry
+/// differs a little), so unmatched cuts this close on a shared edge are linked.
+const EDGE_MATCH: f64 = 6.0;
+
+/// A node on its cell's boundary, with the level and name of its way.
+type EdgeNode = (NodeId, i64, String);
+
+#[derive(Default)]
+pub struct StreetGraph {
+    /// node -> neighbour -> street name ("" when unnamed).
+    adjacency: HashMap<NodeId, HashMap<NodeId, String>>,
+    cells: HashSet<TileId>,
+    /// Loaded cell -> its nodes on the cell boundary.
+    edges: HashMap<TileId, Vec<EdgeNode>>,
+}
+
+impl StreetGraph {
+    /// Adds a cell's ways in both directions and marks the cell loaded. Re-adding is harmless.
+    pub fn add_cell(&mut self, cell: Cell) {
+        for way in &cell.ways {
+            for pair in way.nodes.windows(2) {
+                if pair[0] != pair[1] {
+                    self.link(pair[0], pair[1], &way.name);
+                    self.link(pair[1], pair[0], &way.name);
+                }
+            }
+        }
+
+        let tile = cell.tile;
+        let (ox, oy) = (tile.x as i64 * UNITS as i64, tile.y as i64 * UNITS as i64);
+        let on_boundary = |(x, y): (i64, i64)| {
+            x == ox || y == oy || x == ox + UNITS as i64 || y == oy + UNITS as i64
+        };
+        let edges: Vec<EdgeNode> = cell
+            .ways
+            .iter()
+            .flat_map(|way| way.nodes.iter().map(move |&n| (n, way.level, &way.name)))
+            .filter(|&(n, _, _)| on_boundary(node_units(n)))
+            .map(|(n, level, name)| (n, level, name.clone()))
+            .collect();
+
+        for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+            let next = TileId {
+                x: (tile.x as i64 + dx) as u32,
+                y: (tile.y as i64 + dy) as u32,
+                ..tile
+            };
+            if let Some(theirs) = self.edges.get(&next).cloned() {
+                // Both directions, so the links do not depend on which cell loads first.
+                self.link_near_misses(&edges, &theirs);
+                self.link_near_misses(&theirs, &edges);
+            }
+        }
+
+        self.edges.insert(tile, edges);
+        self.cells.insert(tile);
+    }
+
+    /// Links each node of `ours` with no exact copy in `theirs` to the nearest node of
+    /// `theirs` at its level within EDGE_MATCH units. Only nodes on the shared edge are
+    /// that close, as the two cells only touch there.
+    fn link_near_misses(&mut self, ours: &[EdgeNode], theirs: &[EdgeNode]) {
+        let our_ids: HashSet<NodeId> = ours.iter().map(|e| e.0).collect();
+        let their_ids: HashSet<NodeId> = theirs.iter().map(|e| e.0).collect();
+
+        for (n, level, name) in ours {
+            if their_ids.contains(n) {
+                continue;
+            }
+            let (x, y) = node_units(*n);
+            // Near misses pair only with near misses: a cut matched exactly is another line.
+            let nearest = theirs
+                .iter()
+                .filter(|e| e.1 == *level && !our_ids.contains(&e.0))
+                .map(|e| {
+                    let (ex, ey) = node_units(e.0);
+                    (((ex - x) as f64).hypot((ey - y) as f64), e)
+                })
+                .filter(|(d, _)| *d <= EDGE_MATCH)
+                // Ties go to the same street name.
+                .min_by(|a, b| {
+                    a.0.total_cmp(&b.0)
+                        .then((a.1.2 != *name).cmp(&(b.1.2 != *name)))
+                });
+
+            if let Some((_, (m, _, their_name))) = nearest {
+                let name = if name == their_name {
+                    name.as_str()
+                } else {
+                    ""
+                };
+                self.link(*n, *m, name);
+                self.link(*m, *n, name);
+            }
+        }
+    }
+
+    fn link(&mut self, a: NodeId, b: NodeId, name: &str) {
+        let links = self.adjacency.entry(a).or_default();
+        // A named edge wins over an unnamed copy of it.
+        if !name.is_empty() || !links.contains_key(&b) {
+            links.insert(b, name.to_string());
+        }
+    }
+
+    pub fn neighbors(&self, id: NodeId) -> impl Iterator<Item = (NodeId, &str)> {
+        self.adjacency
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .map(|(&n, name)| (n, name.as_str()))
+    }
+
+    pub fn nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.adjacency.keys().copied()
+    }
+
+    /// True when every cell the node touches is loaded, so all its links are known.
+    /// A node on a cell edge needs the cells on both sides.
+    pub fn is_complete(&self, id: NodeId) -> bool {
+        let units = UNITS as i64;
+        let around = |g: i64| {
+            let cell = g.div_euclid(units);
+            if g.rem_euclid(units) == 0 {
+                vec![cell - 1, cell]
+            } else {
+                vec![cell]
+            }
+        };
+        let (gx, gy) = node_units(id);
+        let ys = around(gy);
+
+        around(gx).into_iter().all(|x| {
+            ys.iter().all(|&y| {
+                self.cells.contains(&TileId {
+                    z: CELL_ZOOM,
+                    x: x as u32,
+                    y: y as u32,
+                })
+            })
+        })
+    }
+
+    /// The node closest to a world fraction, or None in an empty graph.
+    pub fn nearest_node(&self, world: (f64, f64)) -> Option<NodeId> {
+        self.nodes().min_by(|&a, &b| {
+            let d = |id| {
+                let p = node_world(id);
+                (p.0 - world.0).powi(2) + (p.1 - world.1).powi(2)
+            };
+            d(a).total_cmp(&d(b))
+        })
+    }
+
+    pub fn node_count(&self) -> usize {
+        self.adjacency.len()
+    }
+}
+
+/// A node's position as a world fraction.
+pub fn node_world(id: NodeId) -> (f64, f64) {
+    let size = 2f64.powi(CELL_ZOOM as i32) * UNITS;
+    let (gx, gy) = node_units(id);
+
+    (gx as f64 / size, gy as f64 / size)
+}
+
+/// Metres between two world fractions, at the scale of their middle latitude (fine for city distances).
+pub fn distance_m(a: (f64, f64), b: (f64, f64)) -> f64 {
+    let mid_y = (a.1 + b.1) / 2.0;
+    // cos(latitude) of a Web Mercator y.
+    let cos_lat = 1.0 / (std::f64::consts::PI * (1.0 - 2.0 * mid_y)).cosh();
+
+    (a.0 - b.0).hypot(a.1 - b.1) * EARTH_CIRCUMFERENCE_M * cos_lat
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cell::{Way, node_id};
+    use crate::world_fraction;
+
+    const WEST: TileId = TileId {
+        z: 14,
+        x: 9253,
+        y: 6039,
+    };
+    const EAST: TileId = TileId { x: 9254, ..WEST };
+
+    fn cell(tile: TileId, nodes: Vec<NodeId>, name: &str) -> Cell {
+        Cell {
+            tile,
+            ways: vec![Way {
+                name: name.into(),
+                level: 0,
+                nodes,
+            }],
+        }
+    }
+
+    #[test]
+    fn is_complete_needs_both_cells_for_an_edge_node() {
+        let y = 6039 * 4096 + 100;
+        let edge = node_id(9254 * 4096, y);
+        let inner = node_id(9253 * 4096 + 5, y);
+        let mut graph = StreetGraph::default();
+        graph.add_cell(cell(WEST, vec![inner, edge], ""));
+
+        assert!(graph.is_complete(inner));
+        assert!(!graph.is_complete(edge));
+
+        graph.add_cell(cell(EAST, vec![edge, node_id(9254 * 4096 + 5, y)], ""));
+        assert!(graph.is_complete(edge));
+    }
+
+    /// A line from (3000, 2000) in WEST to (1000, 2000) in EAST whose two copies cut the shared
+    /// edge at `west_y` and `east_y` (tile units), at the given levels.
+    fn near_miss(west_y: i64, west_level: i64, east_y: i64, east_level: i64) -> (Cell, Cell) {
+        let (y0, edge) = (6039 * 4096, 9254 * 4096);
+        let way = |level, nodes| Way {
+            name: String::new(),
+            level,
+            nodes,
+        };
+        let west = Cell {
+            tile: WEST,
+            ways: vec![way(
+                west_level,
+                vec![
+                    node_id(9253 * 4096 + 3000, y0 + 2000),
+                    node_id(edge, y0 + west_y),
+                ],
+            )],
+        };
+        let east = Cell {
+            tile: EAST,
+            ways: vec![way(
+                east_level,
+                vec![node_id(edge, y0 + east_y), node_id(edge + 1000, y0 + 2000)],
+            )],
+        };
+        (west, east)
+    }
+
+    fn arrives(graph: &StreetGraph) -> bool {
+        let y0 = 6039 * 4096;
+        let from = node_id(9253 * 4096 + 3000, y0 + 2000);
+        let goal = node_id(9254 * 4096 + 1000, y0 + 2000);
+        crate::route::plan_route(graph, from, goal, 100).arrives
+    }
+
+    #[test]
+    fn near_miss_cuts_on_a_shared_edge_are_linked_in_either_load_order() {
+        // The cuts at 2066.11 (west) and 2065.92 (east) snap to 2068 and 2064.
+        for west_first in [true, false] {
+            let (west, east) = near_miss(2068, 0, 2064, 0);
+            let mut graph = StreetGraph::default();
+            if west_first {
+                graph.add_cell(west);
+                graph.add_cell(east);
+            } else {
+                graph.add_cell(east);
+                graph.add_cell(west);
+            }
+
+            assert!(arrives(&graph), "west first: {west_first}");
+            assert_eq!(graph.node_count(), 4);
+        }
+    }
+
+    #[test]
+    fn exact_cuts_get_no_extra_link() {
+        let (west, east) = near_miss(2068, 0, 2068, 0);
+        let mut graph = StreetGraph::default();
+        graph.add_cell(west);
+        graph.add_cell(east);
+
+        assert!(arrives(&graph));
+        assert_eq!(graph.node_count(), 3);
+    }
+
+    #[test]
+    fn nearby_cuts_at_different_levels_or_too_far_apart_are_not_linked() {
+        for (west_level, east_y) in [(1, 2064), (0, 2060)] {
+            let (west, east) = near_miss(2068, west_level, east_y, 0);
+            let mut graph = StreetGraph::default();
+            graph.add_cell(west);
+            graph.add_cell(east);
+
+            assert!(!arrives(&graph), "level {west_level}, east cut {east_y}");
+        }
+    }
+
+    #[test]
+    fn named_edge_replaces_unnamed_and_readding_is_harmless() {
+        let (a, b) = (node_id(10, 10), node_id(20, 10));
+        let mut graph = StreetGraph::default();
+        graph.add_cell(cell(WEST, vec![a, b], ""));
+        graph.add_cell(cell(WEST, vec![a, b], "Main"));
+        graph.add_cell(cell(WEST, vec![a, b], ""));
+
+        assert_eq!(graph.neighbors(a).collect::<Vec<_>>(), vec![(b, "Main")]);
+        assert_eq!(graph.neighbors(b).collect::<Vec<_>>(), vec![(a, "Main")]);
+        assert_eq!(graph.node_count(), 2);
+    }
+
+    #[test]
+    fn distance_matches_a_known_span() {
+        // 0.01 degrees of longitude at Sofia is about 818 m.
+        let a = world_fraction(42.6977, 23.3219);
+        let b = world_fraction(42.6977, 23.3319);
+        let d = distance_m(a, b);
+        assert!((d - 818.0).abs() < 2.0, "{d}");
+    }
+
+    #[test]
+    fn nearest_node_and_node_world() {
+        let (a, b) = (
+            node_id(9253 * 4096, 6039 * 4096),
+            node_id(9253 * 4096 + 50, 6039 * 4096),
+        );
+        let mut graph = StreetGraph::default();
+        assert_eq!(graph.nearest_node((0.5, 0.5)), None);
+        graph.add_cell(cell(WEST, vec![a, b], ""));
+
+        let near_b = node_world(node_id(9253 * 4096 + 40, 6039 * 4096 + 3));
+        assert_eq!(graph.nearest_node(near_b), Some(b));
+        assert_eq!(node_world(a), (9253.0 / 16384.0, 6039.0 / 16384.0));
+    }
+}

@@ -89,3 +89,32 @@ fn bench_mode_writes_stats_and_screenshots() {
         assert!(screenshot.exists(), "{} missing", screenshot.display());
     }
 }
+
+#[test]
+fn a_downloaded_tile_builds_a_routable_cell() {
+    use osm_walker::cell::build_cell;
+    use osm_walker::graph::StreetGraph;
+    use osm_walker::route::{MAX_SEARCH_NODES, plan_route};
+    use osm_walker::tile_point_to_world;
+
+    let fetcher = TileFetcher::start(fresh_dir("cell"));
+    fetcher.request(SOFIA_TILE);
+
+    let (_, decoded) = fetcher
+        .wait(Duration::from_secs(30))
+        .expect("no answer in 30 s");
+    let cell = build_cell(SOFIA_TILE, &decoded.unwrap());
+
+    assert!(cell.ways.len() > 100, "only {} ways", cell.ways.len());
+
+    let mut graph = StreetGraph::default();
+    graph.add_cell(cell);
+    let node = |at| {
+        graph
+            .nearest_node(tile_point_to_world(SOFIA_TILE, at))
+            .unwrap()
+    };
+    let route = plan_route(&graph, node((0.4, 0.4)), node((0.6, 0.6)), MAX_SEARCH_NODES);
+
+    assert!(route.arrives, "stopped after {} nodes", route.nodes.len());
+}
