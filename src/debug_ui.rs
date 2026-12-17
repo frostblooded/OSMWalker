@@ -13,6 +13,8 @@ const WINDOW_SIZE: Vec2 = vec2(300.0, 400.0);
 #[derive(Default)]
 pub struct DebugUi {
     open: bool,
+    /// Screen width the window was last anchored for; 0 forces a re-anchor.
+    anchored_width: f32,
 }
 
 /// Where the toggle button sits for a screen `screen_width` pixels wide.
@@ -23,6 +25,12 @@ pub fn button_rect(screen_width: f32) -> Rect {
         BUTTON_SIZE.x,
         BUTTON_SIZE.y,
     )
+}
+
+/// Where the debug window opens: under the button, right edges aligned.
+pub fn window_position(screen_width: f32) -> Vec2 {
+    let button = button_rect(screen_width);
+    vec2(button.right() - WINDOW_SIZE.x, button.bottom() + MARGIN)
 }
 
 impl DebugUi {
@@ -43,11 +51,18 @@ impl DebugUi {
 
         if clicked {
             self.open = !self.open;
+            self.anchored_width = 0.0;
         }
 
         if self.open {
-            let position = vec2(button.right() - WINDOW_SIZE.x, button.bottom() + MARGIN);
-            Window::new(hash!(), position, WINDOW_SIZE)
+            let id = hash!();
+            let position = window_position(screen_width());
+            // macroquad keeps a window where it first appeared: re-anchor on open and on resize.
+            if self.anchored_width != screen_width() {
+                ui.move_window(id, position);
+                self.anchored_width = screen_width();
+            }
+            Window::new(id, position, WINDOW_SIZE)
                 .label("Debug")
                 .ui(&mut ui, |_ui| {});
         }
@@ -64,5 +79,12 @@ mod tests {
         assert_eq!(rect.right(), 800.0 - MARGIN);
         assert_eq!(rect.y, MARGIN);
         assert_eq!(button_rect(1200.0).x - rect.x, 400.0);
+    }
+
+    #[test]
+    fn window_hangs_under_the_button() {
+        let pos = window_position(800.0);
+        assert_eq!(pos.x + WINDOW_SIZE.x, button_rect(800.0).right());
+        assert_eq!(window_position(1200.0).x - pos.x, 400.0);
     }
 }
