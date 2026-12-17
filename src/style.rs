@@ -1,0 +1,257 @@
+//! OSM Carto colours and widths (landcover.mss, roads.mss, amenity-points.mss) for OpenMapTiles features.
+
+use crate::Feature;
+use macroquad::prelude::Color;
+
+pub fn hex(rgb: u32) -> Color {
+    Color::from_rgba((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 255)
+}
+
+pub const BACKGROUND: u32 = 0xf2efe9;
+pub const WATER: u32 = 0xaad3df;
+
+/// Fill colour of an area feature, `None` when Carto leaves it unfilled.
+pub fn area_color(layer: &str, feature: &Feature) -> Option<Color> {
+    match layer {
+        "water" => return Some(hex(WATER)),
+        "building" => return Some(hex(0xd9d0c9)),
+        _ => {}
+    }
+
+    let by_kind = |kind: &str| -> Option<u32> {
+        Some(match kind {
+            "water" => WATER,
+            "residential" => 0xe0dfdf,
+            "commercial" => 0xf2dad9,
+            "retail" => 0xffd6d1,
+            "industrial" | "railway" => 0xebdbe8,
+            "garages" => 0xdfddce,
+            "park" => 0xc8facc,
+            "grass" | "garden" | "meadow" | "village_green" => 0xcdebb0,
+            "recreation_ground" | "playground" | "sports_centre" | "stadium" => 0xdffce2,
+            "pitch" => 0xaae0cb,
+            "cemetery" => 0xaacbaf,
+            "wood" | "forest" => 0xadd19e,
+            "scrub" => 0xc8d7ab,
+            "heath" => 0xd6d99f,
+            "farmland" => 0xeef0d5,
+            "farmyard" => 0xf5dcba,
+            "orchard" => 0xaedfa3,
+            "allotments" => 0xc9e1bf,
+            "construction" | "brownfield" => 0xc7c7b4,
+            "quarry" => 0xc5c3c3,
+            "sand" | "beach" => 0xfff1ba,
+            "rock" => 0xeee5dc,
+            "ice" => 0xddecec,
+            "school" | "university" | "college" | "kindergarten" | "hospital" => 0xffffe5,
+            "parking" => 0xeeeeee,
+            _ => return None,
+        })
+    };
+
+    by_kind(&feature.subclass)
+        .or_else(|| by_kind(&feature.class))
+        .map(hex)
+}
+
+/// Road classes 0..RAIL in drawing order; `RAIL` lines are drawn after the road fills of their layer.
+pub const RAIL: usize = 9;
+
+/// Index into `N_CLASSES` of a `transportation` line, `None` for what the map does not draw.
+pub fn road_class(feature: &Feature) -> Option<usize> {
+    // shortcut: roads under construction are skipped; draw them dashed if they are missed.
+    Some(match feature.class.as_str() {
+        "path" if feature.subclass == "pedestrian" => 3,
+        "path" => 0,
+        "track" => 1,
+        "service" | "busway" => 2,
+        "minor" => 3,
+        "tertiary" => 4,
+        "secondary" => 5,
+        "primary" => 6,
+        "trunk" => 7,
+        "motorway" => 8,
+        "rail" | "transit" => RAIL,
+        _ => return None,
+    })
+}
+
+pub struct RoadStyle {
+    pub fill: Color,
+    pub casing: Option<Color>,
+    /// Dash and gap lengths as multiples of the line width.
+    pub dash: Option<(f32, f32)>,
+    pub width: f32,
+    pub casing_width: f32,
+}
+
+/// Fill widths in pixels at zooms 12..=19; 0 hides the line.
+const MOTORWAY_WIDTHS: [f32; 8] = [3.0, 6.0, 7.5, 10.0, 11.0, 18.0, 21.0, 27.0];
+const PRIMARY_WIDTHS: [f32; 8] = [2.5, 6.0, 7.5, 10.0, 11.0, 18.0, 21.0, 27.0];
+const SECONDARY_WIDTHS: [f32; 8] = [2.0, 5.0, 7.0, 9.0, 11.0, 18.0, 21.0, 27.0];
+const TERTIARY_WIDTHS: [f32; 8] = [1.5, 4.0, 6.0, 8.0, 10.0, 16.0, 20.0, 26.0];
+const MINOR_WIDTHS: [f32; 8] = [1.0, 2.5, 4.0, 6.0, 9.0, 14.0, 18.0, 24.0];
+const SERVICE_WIDTHS: [f32; 8] = [0.0, 0.0, 2.0, 3.0, 5.0, 7.0, 9.0, 12.0];
+const TRACK_WIDTHS: [f32; 8] = [0.0, 1.0, 1.2, 1.5, 2.0, 2.0, 2.5, 3.0];
+const PATH_WIDTHS: [f32; 8] = [0.0, 0.0, 1.0, 1.0, 1.2, 1.5, 1.8, 2.0];
+pub const RAIL_WIDTHS: [f32; 8] = [1.5, 2.0, 2.5, 3.0, 3.0, 4.0, 4.0, 4.0];
+
+/// Width at a fractional zoom, interpolated between whole zooms and clamped to 12..=19.
+pub fn width_at(widths: &[f32; 8], zoom: f64) -> f32 {
+    let z = zoom.clamp(12.0, 19.0) - 12.0;
+    let low = z.floor() as usize;
+    let high = (low + 1).min(7);
+
+    if widths[low] == 0.0 {
+        return 0.0;
+    }
+
+    let t = (z - low as f64) as f32;
+
+    widths[low] + (widths[high] - widths[low]) * t
+}
+
+/// How a road class draws at `zoom`; `None` when it is hidden there.
+pub fn road_style(class: usize, feature: &Feature, zoom: f64) -> Option<RoadStyle> {
+    let (min_zoom, widths, fill, casing) = match class {
+        0 => (14.0, &PATH_WIDTHS, 0xfa8072, None),
+        1 => (13.0, &TRACK_WIDTHS, 0x996600, None),
+        2 => (14.0, &SERVICE_WIDTHS, 0xffffff, Some(0xbbbbbb)),
+        3 if feature.subclass == "pedestrian" => (14.0, &MINOR_WIDTHS, 0xdddde8, Some(0x999999)),
+        3 => (12.0, &MINOR_WIDTHS, 0xffffff, Some(0xbbbbbb)),
+        4 => (10.0, &TERTIARY_WIDTHS, 0xffffff, Some(0x8f8f8f)),
+        5 => (9.0, &SECONDARY_WIDTHS, 0xf7fabf, Some(0x707d05)),
+        6 => (8.0, &PRIMARY_WIDTHS, 0xfcd6a4, Some(0xa06b00)),
+        7 => (5.0, &MOTORWAY_WIDTHS, 0xf9b29c, Some(0xc84e2f)),
+        8 => (5.0, &MOTORWAY_WIDTHS, 0xe892a2, Some(0xdc2a67)),
+        _ => return None,
+    };
+
+    let width = width_at(widths, zoom);
+
+    if zoom < min_zoom || width == 0.0 {
+        return None;
+    }
+
+    let fill = match (class, feature.subclass.as_str()) {
+        (0, "cycleway") => 0x0000ff,
+        (0, "bridleway") => 0x008000,
+        _ => fill,
+    };
+
+    let dash = match class {
+        0 => Some((2.0, 2.0)),
+        1 => Some((3.0, 2.0)),
+        _ => None,
+    };
+
+    let casing_extra = match zoom {
+        z if z < 14.0 => 0.5,
+        z if z < 17.0 => 1.0,
+        _ => 1.5,
+    };
+
+    Some(RoadStyle {
+        fill: hex(fill),
+        casing: casing.map(hex),
+        dash,
+        width,
+        casing_width: width + 2.0 * casing_extra,
+    })
+}
+
+/// POI icon file stem for a `poi` feature; OpenMapTiles subclasses mostly match Carto's tags.
+pub fn poi_icon(feature: &Feature) -> Option<&'static str> {
+    if feature.class == "place_of_worship" && feature.religion == "christian" {
+        return Some("christian");
+    }
+
+    let known = |kind: &str| -> Option<&'static str> {
+        let kind = match kind {
+            "townhall" => "town_hall",
+            "fitness_centre" => "fitness",
+            other => other,
+        };
+
+        ICONS
+            .iter()
+            .map(|(name, _, _)| *name)
+            .find(|name| *name == kind)
+    };
+
+    known(&feature.subclass).or_else(|| known(&feature.class))
+}
+
+/// Category colour of an icon from `ICONS`.
+pub fn icon_tint(name: &str) -> Color {
+    ICONS
+        .iter()
+        .find(|(icon, _, _)| *icon == name)
+        .map_or(hex(AMENITY), |(_, tint, _)| hex(*tint))
+}
+
+macro_rules! icons {
+    ($($name:ident: $tint:expr,)*) => {
+        /// Icon file stem, Carto category colour and the bundled PNG (black glyph on transparent).
+        pub const ICONS: &[(&str, u32, &[u8])] = &[$((
+            stringify!($name),
+            $tint,
+            include_bytes!(concat!("../assets/icons/", stringify!($name), ".png")),
+        ),)*];
+    };
+}
+
+icons! {
+    cafe: GASTRONOMY,
+    restaurant: GASTRONOMY,
+    fast_food: GASTRONOMY,
+    bar: GASTRONOMY,
+    pub: GASTRONOMY,
+    ice_cream: GASTRONOMY,
+    bank: AMENITY,
+    atm: AMENITY,
+    pharmacy: HEALTH,
+    hospital: HEALTH,
+    doctors: HEALTH,
+    dentist: HEALTH,
+    veterinary: HEALTH,
+    parking: TRANSPORT,
+    fuel: TRANSPORT,
+    bicycle_parking: TRANSPORT,
+    taxi: TRANSPORT,
+    theatre: AMENITY,
+    cinema: AMENITY,
+    library: AMENITY,
+    post_office: AMENITY,
+    post_box: AMENITY,
+    police: AMENITY,
+    toilets: AMENITY,
+    fountain: AMENITY,
+    town_hall: AMENITY,
+    place_of_worship: RELIGIOUS,
+    charging_station: TRANSPORT,
+    supermarket: SHOP,
+    convenience: SHOP,
+    bakery: SHOP,
+    clothes: SHOP,
+    hairdresser: SHOP,
+    bus_stop: TRANSPORT,
+    museum: AMENITY,
+    hotel: TRANSPORT,
+    hostel: TRANSPORT,
+    artwork: AMENITY,
+    viewpoint: AMENITY,
+    playground: LEISURE,
+    fitness: LEISURE,
+    monument: AMENITY,
+    memorial: AMENITY,
+    christian: RELIGIOUS,
+}
+
+const GASTRONOMY: u32 = 0xc77400;
+const SHOP: u32 = 0xac39ac;
+const HEALTH: u32 = 0xbf0000;
+const TRANSPORT: u32 = 0x0092da;
+const AMENITY: u32 = 0x734a08;
+const RELIGIOUS: u32 = 0x000000;
+const LEISURE: u32 = 0x0e8517;

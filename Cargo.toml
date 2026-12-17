@@ -2,5 +2,40 @@
 name = "osm_walker"
 version = "0.1.0"
 edition = "2024"
+default-run = "osm_walker"
 
 [dependencies]
+earcutr = "0.5.0"
+geo-types = "0.7"
+macroquad = "0.4"
+mvt-reader = "2.5.0"
+serde_json = "1.0.157"
+ureq = "3.6.0"
+
+# Plain `cargo run` stays fast enough to use: light optimisation for our code, full for dependencies.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[dev-dependencies]
+criterion = "0.8.2"
+
+# Only the criterion benches run under `cargo bench`, so criterion flags such as `--save-baseline` reach no libtest harness.
+[lib]
+bench = false
+
+[[bin]]
+name = "osm_walker"
+path = "src/main.rs"
+bench = false
+
+[[bin]]
+name = "frames"
+path = "src/bin/frames.rs"
+bench = false
+
+[[bench]]
+name = "headless"
+harness = false

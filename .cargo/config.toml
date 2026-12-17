@@ -1,0 +1,3 @@
+[alias]
+# Real-app frame times vs benches/frames-baseline.json; `cargo frames -- --save-baseline` updates it.
+frames = "run --release --bin frames"
