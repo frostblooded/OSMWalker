@@ -8,8 +8,9 @@ use std::time::{Duration, Instant};
 
 use macroquad::prelude::*;
 use osm_walker::fetch::TileFetcher;
+use osm_walker::labels::{LabelCandidate, Placed, Placement};
 use osm_walker::style;
-use osm_walker::{TileId, View, world_fraction};
+use osm_walker::{TILE_SIZE, TileId, View, world_fraction};
 use render::{ReadyTile, TileTransform};
 
 /// Sofia centre.
@@ -38,6 +39,7 @@ fn window_conf() -> Conf {
         window_title: "OSM Walker".to_string(),
         window_width: 800,
         window_height: 600,
+        sample_count: 4,
         platform: miniquad::conf::Platform {
             // Bench mode times the drawing, not the display's refresh rate.
             swap_interval: std::env::var_os(bench::BENCH_ENV).map(|_| 0),
@@ -72,6 +74,8 @@ async fn main() {
     let show_fps = smoke_screenshot.is_none() && bench.is_none();
     let fps_size = measure_text("FPS 000", None, 16, 1.0);
     let mut fps = FpsCounter::default();
+    // Label collision for the zoom it was worked out at.
+    let mut placement: Option<(f64, Placement)> = None;
 
     loop {
         if let Some(bench) = &mut bench {
@@ -109,30 +113,52 @@ async fn main() {
             tiles.insert(tile, state);
         }
 
+        // Drawn in whole-pixel steps, so panning never changes how lines and text rasterise.
+        let draw_view = view.snapped(screen);
+        let visible = draw_view.visible_tiles(screen);
         let mut all_ready = true;
         let mut any_failed = false;
 
-        for tile in view.visible_tiles(screen) {
+        for &tile in &visible {
             let state = tiles.entry(tile).or_insert_with(|| {
                 fetcher.request(tile);
                 TileState::Loading
             });
 
             match state {
-                TileState::Ready(ready) => ready.prepare(tile.z, view.zoom, &font),
+                TileState::Ready(ready) => ready.prepare(tile.z, draw_view.zoom, &font),
                 TileState::Loading => all_ready = false,
                 TileState::Failed => any_failed = true,
             }
         }
 
-        let ready: Vec<(&ReadyTile, TileTransform)> = view
-            .visible_tiles(screen)
-            .into_iter()
-            .filter_map(|tile| match tiles.get(&tile) {
-                Some(TileState::Ready(ready)) => {
-                    Some((ready.as_ref(), TileTransform::new(tile, &view, screen)))
-                }
-                _ => None,
+        if !matches!(&placement, Some((zoom, _)) if *zoom == draw_view.zoom) {
+            let reference = visible[0];
+            let scale = TILE_SIZE * 2f64.powf(draw_view.zoom - reference.z as f64);
+            placement = Some((draw_view.zoom, Placement::new(reference, scale as f32)));
+        }
+
+        let Some((_, placement)) = &mut placement else {
+            unreachable!("set above");
+        };
+        let ready_tile = |tile: &TileId| match tiles.get(tile) {
+            Some(TileState::Ready(ready)) => Some(ready.as_ref()),
+            _ => None,
+        };
+        // Same frame as drawing, so smoke screenshots include every label.
+        placement.add(
+            visible
+                .iter()
+                .filter_map(|&tile| Some((tile, ready_tile(&tile)?.labels.as_slice()))),
+        );
+
+        let ready: Vec<(&ReadyTile, TileTransform)> = visible
+            .iter()
+            .filter_map(|&tile| {
+                Some((
+                    ready_tile(&tile)?,
+                    TileTransform::new(tile, &draw_view, screen),
+                ))
             })
             .collect();
 
@@ -151,7 +177,27 @@ async fn main() {
             boxes.push((rect, format!("FPS {}", fps.tick(get_time()))));
         }
 
-        draw_map(&painter, &ready, view.zoom, &font, &icons, &boxes);
+        let offset = TileTransform::new(placement.reference(), &draw_view, screen).origin;
+        let screen_rect = Rect::new(0.0, 0.0, screen.0 as f32, screen.1 as f32);
+        let blocked: Vec<Rect> = boxes.iter().map(|(rect, _)| *rect).collect();
+        let labels: Vec<(&LabelCandidate, Placed)> = placement
+            .visible(offset, screen_rect, &blocked)
+            .into_iter()
+            .filter_map(|placed| {
+                let (tile, index) = placed.source();
+                Some((ready_tile(&tile)?.labels.get(index)?, placed))
+            })
+            .collect();
+
+        draw_map(
+            &painter,
+            &ready,
+            draw_view.zoom,
+            &font,
+            &icons,
+            &labels,
+            &boxes,
+        );
 
         if let Some(path) = &smoke_screenshot {
             if any_failed {
@@ -178,20 +224,20 @@ async fn main() {
     }
 }
 
-/// Draws the map, then `boxes`: white boxes with dark text that labels keep clear of.
+/// Draws the map and `labels`, then `boxes`: white boxes with dark text that labels keep clear of.
 fn draw_map(
     painter: &render::Painter,
     tiles: &[(&ReadyTile, TileTransform)],
     zoom: f64,
     font: &Font,
     icons: &label_draw::Icons,
+    labels: &[(&LabelCandidate, Placed)],
     boxes: &[(Rect, String)],
 ) {
     clear_background(style::hex(style::BACKGROUND));
 
     painter.draw_tiles(tiles, zoom);
-    let blocked: Vec<Rect> = boxes.iter().map(|(rect, _)| *rect).collect();
-    label_draw::draw_labels(tiles, font, icons, &blocked);
+    label_draw::draw_labels(labels, font, icons);
 
     for (rect, text) in boxes {
         draw_rectangle(rect.x, rect.y, rect.w, rect.h, WHITE);

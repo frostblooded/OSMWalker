@@ -72,9 +72,26 @@ impl View {
         self.center.1 = anchor.1 - (pixel.1 - screen.1 / 2.0) / scale;
     }
 
-    /// Tiles that cover the window, at the zoom whose tiles are drawn at or above their own size.
+    /// The zoom whose tiles are drawn at or above their own size.
+    pub fn tile_zoom(&self) -> u8 {
+        self.zoom.floor().clamp(0.0, MAX_TILE_ZOOM as f64) as u8
+    }
+
+    /// This view nudged by under half a pixel so the world origin lands on a whole pixel.
+    /// Panning then moves everything in whole pixels and lines and text rasterise the same.
+    pub fn snapped(&self, screen: (f64, f64)) -> View {
+        let origin = self.world_to_screen((0.0, 0.0), screen);
+        let scale = self.world_pixels();
+        let mut view = *self;
+        view.center.0 += (origin.0 - origin.0.round()) / scale;
+        view.center.1 += (origin.1 - origin.1.round()) / scale;
+
+        view
+    }
+
+    /// Tiles that cover the window, at `tile_zoom`.
     pub fn visible_tiles(&self, screen: (f64, f64)) -> Vec<TileId> {
-        let tile_zoom = self.zoom.floor().clamp(0.0, MAX_TILE_ZOOM as f64) as u8;
+        let tile_zoom = self.tile_zoom();
         let tiles_per_side = 2u32.pow(tile_zoom as u32);
         let top_left = self.screen_to_world((0.0, 0.0), screen);
         let bottom_right = self.screen_to_world(screen, screen);
@@ -107,4 +124,74 @@ pub fn tile_point_to_world(tile: TileId, point: (f32, f32)) -> (f64, f64) {
     let y = (tile.y as f64 + point.1 as f64) / tiles_per_side;
 
     (x, y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SCREEN: (f64, f64) = (800.0, 600.0);
+
+    fn sofia(zoom: f64) -> View {
+        View {
+            center: world_fraction(42.6977, 23.3219),
+            zoom,
+        }
+    }
+
+    /// Screen position of the first visible tile's corner.
+    fn corner(view: &View) -> (f64, f64) {
+        let tile = view.visible_tiles(SCREEN)[0];
+        view.world_to_screen(tile_point_to_world(tile, (0.0, 0.0)), SCREEN)
+    }
+
+    #[test]
+    fn snapped_puts_tile_corners_on_whole_pixels_at_whole_zooms() {
+        let view = sofia(16.0);
+        let snapped = view.snapped(SCREEN);
+        let (before, after) = (corner(&view), corner(&snapped));
+
+        assert!((after.0 - after.0.round()).abs() < 1e-6);
+        assert!((after.1 - after.1.round()).abs() < 1e-6);
+        assert!((after.0 - before.0).abs() <= 0.5 + 1e-9);
+        assert!((after.1 - before.1).abs() <= 0.5 + 1e-9);
+        assert_eq!(
+            view.visible_tiles(SCREEN)[0],
+            snapped.visible_tiles(SCREEN)[0]
+        );
+    }
+
+    #[test]
+    fn snapped_keeps_the_sub_pixel_phase_while_panning() {
+        let view = sofia(15.25);
+        let phase = |view: &View| {
+            let tile = TileId {
+                z: 15,
+                x: 18506,
+                y: 12078,
+            };
+            let at = view
+                .snapped(SCREEN)
+                .world_to_screen(tile_point_to_world(tile, (0.0, 0.0)), SCREEN);
+            (at.0.rem_euclid(1.0), at.1.rem_euclid(1.0))
+        };
+        let start = phase(&view);
+        // Wraps near 0 and 1 count as equal.
+        let same = |a: f64, b: f64| {
+            let d = (a - b).abs();
+            d.min(1.0 - d) < 1e-3
+        };
+
+        for pan in [0.3, 1.7, 123.45] {
+            let mut moved = view;
+            moved.center.0 += pan / view.world_pixels();
+            moved.center.1 -= pan / view.world_pixels();
+            let now = phase(&moved);
+
+            assert!(
+                same(now.0, start.0) && same(now.1, start.1),
+                "{now:?} vs {start:?}"
+            );
+        }
+    }
 }

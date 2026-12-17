@@ -1,12 +1,10 @@
-//! Loads the label font and POI icons, and draws the labels `osm_walker::labels::place` keeps.
+//! Loads the label font and POI icons, and draws the labels `osm_walker::labels::Placement` shows.
 
 use std::collections::HashMap;
 
 use macroquad::prelude::*;
 use osm_walker::labels::{self, ICON_SIZE, LabelCandidate, Placed};
 use osm_walker::style::{self, hex};
-
-use crate::render::{ReadyTile, TileTransform};
 
 pub struct Icons {
     /// White glyphs tinted at draw time, with their category colour.
@@ -54,27 +52,17 @@ pub fn load_font() -> Font {
     font
 }
 
-/// Draws the labels that fit on screen without overlapping each other or any `blocked` rect.
-pub fn draw_labels(
-    tiles: &[(&ReadyTile, TileTransform)],
-    font: &Font,
-    icons: &Icons,
-    blocked: &[Rect],
-) {
-    let screen = Rect::new(0.0, 0.0, screen_width(), screen_height());
-    let tiles = tiles
-        .iter()
-        .map(|(tile, transform)| (tile.labels.as_slice(), transform.origin));
-
-    for placed in labels::place(tiles, screen, blocked) {
+/// Draws placed labels, already in screen pixels.
+pub fn draw_labels(labels: &[(&LabelCandidate, Placed)], font: &Font, icons: &Icons) {
+    for &(candidate, placed) in labels {
         match placed {
             Placed::Point {
-                candidate,
                 at,
                 icon,
                 dot,
                 marker_box,
                 text_centre,
+                ..
             } => {
                 match icon {
                     Some(name) => {
@@ -98,11 +86,7 @@ pub fn draw_labels(
                     draw_halo_text(candidate, font, centre, 0.0);
                 }
             }
-            Placed::Line {
-                candidate,
-                centre,
-                angle,
-            } => draw_halo_text(candidate, font, centre, angle),
+            Placed::Line { centre, angle, .. } => draw_halo_text(candidate, font, centre, angle),
         }
     }
 }

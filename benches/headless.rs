@@ -5,7 +5,7 @@ use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use macroquad::math::{Rect, vec2};
-use osm_walker::{TILE_SIZE, decode_tile, labels, mesh};
+use osm_walker::{TILE_SIZE, TileId, decode_tile, labels, mesh};
 
 const FIXTURE: &str = "tests/fixtures/14_9253_6039.pbf";
 const TILE_Z: f64 = 14.0;
@@ -39,21 +39,37 @@ fn benches(c: &mut Criterion) {
         b.iter(|| labels::collect(black_box(&tile), scale(PREP_ZOOM), PREP_ZOOM, &text_width))
     });
 
-    // An 800x600 window over the middle of the tile, with the attribution box blocked.
+    // 2x2 copies of the tile, as tiles arrive in an 800x600 window at z17.
     let candidates = labels::collect(&tile, scale(PLACE_ZOOM), PLACE_ZOOM, &text_width);
-    let half = scale(PLACE_ZOOM) / 2.0;
-    let origin = vec2(400.0 - half, 300.0 - half);
+    let reference = TileId {
+        z: 14,
+        x: 9253,
+        y: 6039,
+    };
+    let tiles: Vec<TileId> = [(0, 0), (1, 0), (0, 1), (1, 1)]
+        .into_iter()
+        .map(|(dx, dy)| TileId {
+            x: reference.x + dx,
+            y: reference.y + dy,
+            ..reference
+        })
+        .collect();
+    let place = || {
+        let mut placement = labels::Placement::new(reference, scale(PLACE_ZOOM));
+        placement.add(tiles.iter().map(|&tile| (tile, candidates.as_slice())));
+        placement
+    };
+
+    c.bench_function("label_place", |b| b.iter(|| black_box(place())));
+
+    // The window over the middle of the 2x2 block, with the attribution box blocked.
+    let placement = place();
+    let offset = vec2(400.0 - scale(PLACE_ZOOM), 300.0 - scale(PLACE_ZOOM));
     let screen = Rect::new(0.0, 0.0, 800.0, 600.0);
     let blocked = [Rect::new(0.0, 580.0, 420.0, 20.0)];
 
-    c.bench_function("label_place", |b| {
-        b.iter(|| {
-            labels::place(
-                [(candidates.as_slice(), origin)],
-                screen,
-                black_box(&blocked),
-            )
-        })
+    c.bench_function("label_visible", |b| {
+        b.iter(|| placement.visible(black_box(offset), screen, &blocked))
     });
 }
 

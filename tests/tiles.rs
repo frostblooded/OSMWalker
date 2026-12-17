@@ -96,96 +96,127 @@ fn tile_corner_maps_to_world_fraction() {
     assert_eq!(corner, (1.0, 0.5));
 }
 
-#[test]
-fn headless_label_placement_keeps_a_screenful_of_labels_on_screen() {
-    use macroquad::math::{Rect, vec2};
-    use osm_walker::labels::{self, Placed};
+/// The fixture tile's labels at z17 (2048 px), placed, with its corner where an 800x600
+/// window centred on it puts it.
+fn fixture_placement() -> (
+    Vec<osm_walker::labels::LabelCandidate>,
+    osm_walker::labels::Placement,
+) {
+    use osm_walker::labels::{self, Placement};
 
     let bytes = std::fs::read("tests/fixtures/14_9253_6039.pbf").unwrap();
     let tile = decode_tile(bytes).unwrap();
-    // Tile at z17 is 2048 px; centre it in an 800x600 window.
     let width = |text: &str, size: u16| text.chars().count() as f32 * size as f32 * 0.55;
     let candidates = labels::collect(&tile, 2048.0, 17.0, &width);
+    let id = TileId {
+        z: 14,
+        x: 9253,
+        y: 6039,
+    };
+    let mut placement = Placement::new(id, 2048.0);
+    placement.add([(id, candidates.as_slice())]);
+
+    (candidates, placement)
+}
+
+/// Every box a visible label covers on screen.
+fn label_boxes(
+    candidates: &[osm_walker::labels::LabelCandidate],
+    label: &osm_walker::labels::Placed,
+) -> Vec<macroquad::math::Rect> {
+    use macroquad::math::Rect;
+    use osm_walker::labels::{Anchor, Placed};
+
+    match *label {
+        Placed::Point {
+            index,
+            icon,
+            dot,
+            marker_box,
+            text_centre,
+            ..
+        } => {
+            let candidate = &candidates[index];
+            let mut boxes = Vec::new();
+
+            if icon.is_some() || dot {
+                boxes.push(marker_box);
+            }
+
+            if let Some(centre) = text_centre {
+                let size = candidate.size as f32;
+                boxes.push(Rect::new(
+                    centre.x - candidate.width / 2.0,
+                    centre.y - size / 2.0,
+                    candidate.width,
+                    size,
+                ));
+            }
+
+            boxes
+        }
+        Placed::Line { index, centre, .. } => match &candidates[index].anchor {
+            // Anchor boxes are from the tile corner; the label's centre says where that went.
+            Anchor::Line {
+                centre: from_corner,
+                boxes,
+                ..
+            } => boxes
+                .iter()
+                .map(|rect| rect.offset(centre - *from_corner))
+                .collect(),
+            Anchor::Point { .. } => panic!("line label with a point anchor"),
+        },
+    }
+}
+
+#[test]
+fn headless_label_placement_keeps_a_screenful_of_labels_on_screen() {
+    use macroquad::math::{Rect, vec2};
+
+    let (candidates, placement) = fixture_placement();
     let screen = Rect::new(0.0, 0.0, 800.0, 600.0);
-    let placed = labels::place([(candidates.as_slice(), vec2(-624.0, -724.0))], screen, &[]);
+    let visible = placement.visible(vec2(-624.0, -724.0), screen, &[]);
 
-    assert!(candidates.len() > placed.len(), "nothing was dropped");
-    assert!(placed.len() > 20, "only {} labels placed", placed.len());
+    assert!(candidates.len() > visible.len(), "nothing was dropped");
+    assert!(visible.len() > 20, "only {} labels visible", visible.len());
 
-    for label in &placed {
-        let at = match label {
-            Placed::Point { at, .. } => *at,
-            Placed::Line { centre, .. } => *centre,
-        };
-        assert!(screen.contains(at), "{at} is off screen");
+    for label in &visible {
+        let boxes = label_boxes(&candidates, label);
+        assert!(
+            boxes.iter().any(|rect| rect.overlaps(&screen)),
+            "{boxes:?} is off screen"
+        );
     }
 }
 
 #[test]
 fn labels_keep_clear_of_blocked_boxes_like_the_fps_counter() {
     use macroquad::math::{Rect, vec2};
-    use osm_walker::labels::{self, Anchor, Placed};
 
-    let bytes = std::fs::read("tests/fixtures/14_9253_6039.pbf").unwrap();
-    let tile = decode_tile(bytes).unwrap();
-    let width = |text: &str, size: u16| text.chars().count() as f32 * size as f32 * 0.55;
-    let candidates = labels::collect(&tile, 2048.0, 17.0, &width);
+    let (candidates, placement) = fixture_placement();
     let screen = Rect::new(0.0, 0.0, 800.0, 600.0);
     let origin = vec2(-624.0, -724.0);
     // A large top-left box, so labels would land there if it were not blocked.
     let blocked = Rect::new(0.0, 0.0, 400.0, 300.0);
 
-    // Every box a placed label covers on screen.
-    let boxes = |label: &Placed| -> Vec<Rect> {
-        match label {
-            Placed::Point {
-                candidate,
-                icon,
-                dot,
-                marker_box,
-                text_centre,
-                ..
-            } => {
-                let mut boxes = Vec::new();
-
-                if icon.is_some() || *dot {
-                    boxes.push(*marker_box);
-                }
-
-                if let Some(centre) = text_centre {
-                    let size = candidate.size as f32;
-                    boxes.push(Rect::new(
-                        centre.x - candidate.width / 2.0,
-                        centre.y - size / 2.0,
-                        candidate.width,
-                        size,
-                    ));
-                }
-
-                boxes
-            }
-            Placed::Line { candidate, .. } => match &candidate.anchor {
-                Anchor::Line { boxes, .. } => boxes
-                    .iter()
-                    .map(|rect| Rect::new(rect.x + origin.x, rect.y + origin.y, rect.w, rect.h))
-                    .collect(),
-                Anchor::Point { .. } => panic!("line label with a point anchor"),
-            },
-        }
-    };
-
-    let free = labels::place([(candidates.as_slice(), origin)], screen, &[]);
+    let free = placement.visible(origin, screen, &[]);
     let under = free
         .iter()
-        .filter(|label| boxes(label).iter().any(|rect| rect.overlaps(&blocked)))
+        .filter(|label| {
+            label_boxes(&candidates, label)
+                .iter()
+                .any(|rect| rect.overlaps(&blocked))
+        })
         .count();
     assert!(under > 5, "only {under} labels would sit under the box");
 
-    let placed = labels::place([(candidates.as_slice(), origin)], screen, &[blocked]);
-    assert!(placed.len() > 20, "only {} labels placed", placed.len());
+    let visible = placement.visible(origin, screen, &[blocked]);
+    assert!(visible.len() > 20, "only {} labels visible", visible.len());
+    assert_eq!(visible.len(), free.len() - under);
 
-    for label in &placed {
-        for rect in boxes(label) {
+    for label in &visible {
+        for rect in label_boxes(&candidates, label) {
             assert!(
                 !rect.overlaps(&blocked),
                 "{rect:?} is under the blocked box"
@@ -233,4 +264,206 @@ fn fixture_tile_meshes_cover_the_tile_at_the_requested_scale() {
     let (small, large) = (extent(1024.0), extent(2048.0));
     assert!((1000.0..1100.0).contains(&small), "extent {small} at 1024");
     assert!((2000.0..2100.0).contains(&large), "extent {large} at 2048");
+}
+
+/// What the app shows each frame of a pan, mirroring `main.rs`: a `Placement` made at the
+/// first frame's zoom with the first visible tile as reference, tiles added `delay` frames
+/// after they first become visible (all tiles carry the fixture's labels), and labels shown
+/// with the reference corner of the snapped view as offset.
+struct PanSim {
+    candidates: Vec<osm_walker::labels::LabelCandidate>,
+    placement: osm_walker::labels::Placement,
+    first_seen: std::collections::HashMap<TileId, usize>,
+}
+
+const SCREEN: (f64, f64) = (800.0, 600.0);
+
+impl PanSim {
+    fn new(view: &View) -> Self {
+        let bytes = std::fs::read("tests/fixtures/14_9253_6039.pbf").unwrap();
+        let tile = decode_tile(bytes).unwrap();
+        let width = |text: &str, size: u16| text.chars().count() as f32 * size as f32 * 0.55;
+        let draw_view = view.snapped(SCREEN);
+        let reference = draw_view.visible_tiles(SCREEN)[0];
+        let scale = osm_walker::TILE_SIZE * 2f64.powf(view.zoom - reference.z as f64);
+
+        PanSim {
+            candidates: osm_walker::labels::collect(&tile, scale as f32, view.zoom, &width),
+            placement: osm_walker::labels::Placement::new(reference, scale as f32),
+            first_seen: Default::default(),
+        }
+    }
+
+    /// Screen position of a tile's corner in the snapped view, as `TileTransform` computes it.
+    fn corner(draw_view: &View, tile: TileId) -> macroquad::math::Vec2 {
+        let at = draw_view.world_to_screen(tile_point_to_world(tile, (0.0, 0.0)), SCREEN);
+        macroquad::math::vec2(at.0 as f32, at.1 as f32)
+    }
+
+    /// One frame: returns the shown labels and the reference corner on screen.
+    fn frame(
+        &mut self,
+        frame: usize,
+        view: &View,
+        delay: usize,
+        blocked: &[macroquad::math::Rect],
+    ) -> (Vec<osm_walker::labels::Placed>, macroquad::math::Vec2) {
+        let draw_view = view.snapped(SCREEN);
+        let ready: Vec<TileId> = draw_view
+            .visible_tiles(SCREEN)
+            .into_iter()
+            .filter(|tile| frame >= *self.first_seen.entry(*tile).or_insert(frame) + delay)
+            .collect();
+        let candidates = self.candidates.as_slice();
+        self.placement
+            .add(ready.iter().map(|&tile| (tile, candidates)));
+        let offset = Self::corner(&draw_view, self.placement.reference());
+        let screen = macroquad::math::Rect::new(0.0, 0.0, SCREEN.0 as f32, SCREEN.1 as f32);
+
+        (self.placement.visible(offset, screen, blocked), offset)
+    }
+}
+
+fn placed_position(label: &osm_walker::labels::Placed) -> macroquad::math::Vec2 {
+    use osm_walker::labels::Placed;
+
+    match *label {
+        Placed::Point { at, .. } => at,
+        Placed::Line { centre, .. } => centre,
+    }
+}
+
+#[test]
+fn panning_with_tiles_arriving_never_moves_or_drops_a_label_on_screen() {
+    use macroquad::math::{Rect, vec2};
+    use std::collections::HashMap;
+
+    // A fractional zoom, so tile corners are not on whole pixels; the pan is not whole pixels either.
+    let mut view = View {
+        center: world_fraction(SOFIA_LAT, SOFIA_LON),
+        zoom: 16.5,
+    };
+    let step = (13.3, -7.7);
+    let mut sim = PanSim::new(&view);
+    let screen = Rect::new(0.0, 0.0, 800.0, 600.0);
+    let blocked = [
+        Rect::new(0.0, 0.0, 70.0, 24.0),
+        Rect::new(0.0, 580.0, 420.0, 20.0),
+    ];
+    /// Each shown label's position from the reference corner and its sub-pixel phase on screen.
+    type Shown = HashMap<(TileId, usize), (macroquad::math::Vec2, macroquad::math::Vec2)>;
+    let mut previous: Option<(Shown, macroquad::math::Vec2)> = None;
+    let mut most = 0;
+
+    for frame in 0..300 {
+        let (shown, offset) = sim.frame(frame, &view, 4, &blocked);
+        most = most.max(shown.len());
+        let now: Shown = shown
+            .iter()
+            .map(|label| {
+                let at = placed_position(label);
+                (
+                    label.source(),
+                    (
+                        at - offset,
+                        vec2(at.x.rem_euclid(1.0), at.y.rem_euclid(1.0)),
+                    ),
+                )
+            })
+            .collect();
+
+        if let Some((before, before_offset)) = &previous {
+            let moved = offset - *before_offset;
+            // Whole pixels, up to f32 noise.
+            assert!(
+                moved.distance(moved.round()) < 1e-3,
+                "frame {frame}: moved {moved} px"
+            );
+
+            for (source, (map_at, phase)) in &now {
+                if let Some((old_at, old_phase)) = before.get(source) {
+                    assert!(
+                        map_at.distance(*old_at) < 1e-3,
+                        "frame {frame}: {source:?} moved"
+                    );
+                    // Phases near 0 and 1 are the same.
+                    let d = (*phase - *old_phase).abs();
+                    let d = d.min(vec2(1.0, 1.0) - d);
+                    assert!(d.x < 1e-3 && d.y < 1e-3, "frame {frame}: {source:?} phase");
+                }
+            }
+
+            // Every label shown last frame is still placed, and stays while a box of it is on
+            // screen and clear of the blocked boxes.
+            let everything: HashMap<_, _> = sim
+                .placement
+                .visible(offset, Rect::new(-1e9, -1e9, 2e9, 2e9), &[])
+                .into_iter()
+                .map(|label| (label.source(), label))
+                .collect();
+
+            for source in before.keys() {
+                let label = everything
+                    .get(source)
+                    .unwrap_or_else(|| panic!("frame {frame}: {source:?} was removed"));
+                let boxes = label_boxes(&sim.candidates, label);
+                let on = boxes.iter().any(|rect| rect.overlaps(&screen));
+                let hidden = boxes
+                    .iter()
+                    .any(|rect| blocked.iter().any(|block| block.overlaps(rect)));
+                assert!(
+                    !on || hidden || now.contains_key(source),
+                    "frame {frame}: {source:?} disappeared"
+                );
+            }
+        }
+
+        previous = Some((now, offset));
+        view.center.0 += step.0 / view.world_pixels();
+        view.center.1 += step.1 / view.world_pixels();
+    }
+
+    assert!(most > 20, "at most {most} labels shown");
+    // The pan crossed into tiles that arrived later.
+    assert!(
+        sim.first_seen.len() > 6,
+        "only {} tiles seen",
+        sim.first_seen.len()
+    );
+}
+
+#[test]
+fn labels_stay_on_their_features_after_a_long_pan_at_z19() {
+    // At z19 a z14 tile is 8192 px, so pixels from the reference corner grow fast while panning.
+    let start = View {
+        center: world_fraction(SOFIA_LAT, SOFIA_LON),
+        zoom: 19.0,
+    };
+    let mut sim = PanSim::new(&start);
+    sim.frame(0, &start, 0, &[]);
+
+    for pan in [20_000.0, 200_000.0, 1_000_000.0] {
+        let mut view = start;
+        view.center.0 += pan / view.world_pixels();
+        view.center.1 += 0.6 * pan / view.world_pixels();
+        let (shown, _) = sim.frame(1, &view, 0, &[]);
+        let draw_view = view.snapped(SCREEN);
+        assert!(shown.len() > 5, "only {} shown after {pan} px", shown.len());
+
+        let mut worst = 0.0f32;
+
+        for label in &shown {
+            let (tile, index) = label.source();
+            let from_corner = match &sim.candidates[index].anchor {
+                osm_walker::labels::Anchor::Point { at, .. } => *at,
+                osm_walker::labels::Anchor::Line { centre, .. } => *centre,
+            };
+            // Where the tile's own geometry puts that point.
+            let exact = PanSim::corner(&draw_view, tile) + from_corner;
+            worst = worst.max(placed_position(label).distance(exact));
+        }
+
+        // A quarter pixel is invisible; a label off its street by pixels is not.
+        assert!(worst < 0.25, "labels {worst} px off after a {pan} px pan");
+    }
 }
