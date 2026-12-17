@@ -1,4 +1,6 @@
 mod bench;
+#[cfg(debug_assertions)]
+mod debug_ui;
 mod label_draw;
 mod render;
 
@@ -74,6 +76,10 @@ async fn main() {
     let show_fps = smoke_screenshot.is_none() && bench.is_none();
     let fps_size = measure_text("FPS 000", None, 16, 1.0);
     let mut fps = FpsCounter::default();
+    #[cfg(debug_assertions)]
+    let mut debug_ui = show_fps.then(debug_ui::DebugUi::default);
+    // Whether the current left-button drag started on the map, so it may pan.
+    let mut dragging = false;
     // Label collision for the zoom it was worked out at.
     let mut placement: Option<(f64, Placement)> = None;
 
@@ -86,7 +92,18 @@ async fn main() {
         let mouse = mouse_position();
         let mouse_pixel = (mouse.0 as f64, mouse.1 as f64);
 
-        if is_mouse_button_down(MouseButton::Left) {
+        #[cfg(debug_assertions)]
+        let over_ui = debug_ui
+            .as_ref()
+            .is_some_and(|ui| ui.is_mouse_over(mouse.into()));
+        #[cfg(not(debug_assertions))]
+        let over_ui = false;
+
+        if is_mouse_button_pressed(MouseButton::Left) {
+            dragging = !over_ui;
+        }
+
+        if dragging && is_mouse_button_down(MouseButton::Left) {
             let scale = view.world_pixels();
             view.center.0 -= (mouse.0 - last_mouse.0) as f64 / scale;
             view.center.1 -= (mouse.1 - last_mouse.1) as f64 / scale;
@@ -95,7 +112,7 @@ async fn main() {
         last_mouse = mouse;
         let wheel = mouse_wheel().1;
 
-        if wheel != 0.0 {
+        if wheel != 0.0 && !over_ui {
             let new_zoom = view.zoom + ZOOM_STEP * wheel.signum() as f64;
             let new_zoom = new_zoom.clamp(MIN_ZOOM, MAX_ZOOM);
             view.zoom_at(new_zoom, mouse_pixel, screen);
@@ -179,7 +196,12 @@ async fn main() {
 
         let offset = TileTransform::new(placement.reference(), &draw_view, screen).origin;
         let screen_rect = Rect::new(0.0, 0.0, screen.0 as f32, screen.1 as f32);
-        let blocked: Vec<Rect> = boxes.iter().map(|(rect, _)| *rect).collect();
+        #[allow(unused_mut)]
+        let mut blocked: Vec<Rect> = boxes.iter().map(|(rect, _)| *rect).collect();
+        #[cfg(debug_assertions)]
+        if debug_ui.is_some() {
+            blocked.push(debug_ui::button_rect(screen.0 as f32));
+        }
         let labels: Vec<(&LabelCandidate, Placed)> = placement
             .visible(offset, screen_rect, &blocked)
             .into_iter()
@@ -198,6 +220,11 @@ async fn main() {
             &labels,
             &boxes,
         );
+
+        #[cfg(debug_assertions)]
+        if let Some(debug_ui) = &mut debug_ui {
+            debug_ui.draw();
+        }
 
         if let Some(path) = &smoke_screenshot {
             if any_failed {

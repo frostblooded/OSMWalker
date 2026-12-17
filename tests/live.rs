@@ -62,6 +62,23 @@ fn app_renders_streets_in_a_window() {
     assert!(dark_pixels > 5000, "only {dark_pixels} dark pixels");
 }
 
+/// Normal mode (FPS counter, debug UI in debug builds) has no exit of its own; it must keep running.
+#[test]
+fn app_keeps_running_in_normal_mode() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_osm_walker"))
+        .env_remove("OSM_WALKER_SMOKE_SCREENSHOT")
+        .env_remove("OSM_WALKER_BENCH")
+        .spawn()
+        .unwrap();
+
+    std::thread::sleep(Duration::from_secs(5));
+    let exited = child.try_wait().unwrap();
+    let _ = child.kill();
+    let _ = child.wait();
+
+    assert!(exited.is_none(), "app exited early with {exited:?}");
+}
+
 #[test]
 fn bench_mode_writes_stats_and_screenshots() {
     let dir = fresh_dir("bench");
