@@ -159,6 +159,16 @@ fn debug_config_is_written_only_on_change() {
         std::fs::read_to_string(pathfind.join("debug_config.json")).unwrap(),
         text
     );
+
+    // Same for the Tiles page with its overlay on (drawn every frame, so it must not panic).
+    let tiles = fresh_dir("debug_config_tiles");
+    let text = "{\"page\":\"Tiles\",\"show_tiles\":true}";
+    std::fs::write(tiles.join("debug_config.json"), text).unwrap();
+    run_in(&tiles);
+    assert_eq!(
+        std::fs::read_to_string(tiles.join("debug_config.json")).unwrap(),
+        text
+    );
 }
 
 #[test]

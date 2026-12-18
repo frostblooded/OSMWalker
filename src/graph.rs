@@ -176,6 +176,11 @@ impl StreetGraph {
         self.cell_nodes.get(&tile).map_or(&[], Vec::as_slice)
     }
 
+    /// Whether `tile`'s cell has been merged in.
+    pub fn has_cell(&self, tile: TileId) -> bool {
+        self.cells.contains(&tile)
+    }
+
     /// Undirected edges.
     pub fn edge_count(&self) -> usize {
         self.directed_links / 2
@@ -292,6 +297,7 @@ mod tests {
         let mut graph = StreetGraph::default();
         graph.add_cell(cell(WEST, vec![inner, edge], ""));
 
+        assert!(graph.has_cell(WEST) && !graph.has_cell(EAST));
         assert!(graph.is_complete(inner));
         assert!(!graph.is_complete(edge));
 

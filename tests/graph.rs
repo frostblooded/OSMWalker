@@ -56,6 +56,8 @@ fn components(graph: &StreetGraph) -> Vec<usize> {
 #[test]
 fn most_nodes_are_in_one_component() {
     let graph = graph();
+    assert!(graph.has_cell(WEST) && graph.has_cell(EAST));
+    assert!(!graph.has_cell(TileId { x: 9255, ..WEST }));
     let sizes = components(&graph);
     let share = *sizes.iter().max().unwrap() as f64 / graph.node_count() as f64;
 

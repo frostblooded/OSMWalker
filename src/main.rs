@@ -6,6 +6,8 @@ mod debug_ui;
 mod graph_overlay;
 mod label_draw;
 mod render;
+#[cfg(debug_assertions)]
+mod tile_overlay;
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -181,13 +183,18 @@ async fn main() {
         let mut any_failed = false;
         let mut unprepared = false;
 
-        for &tile in &visible {
-            let state = tiles.entry(tile).or_insert_with(|| {
-                fetcher.request(tile);
-                TileState::Loading
-            });
+        #[cfg(debug_assertions)]
+        if let Some(ui) = &mut debug_ui
+            && ui.take_load_visible()
+        {
+            let missing = tile_overlay::not_requested(&tiles, &draw_view, screen);
+            for tile in missing.unwrap_or_default() {
+                request_tile(&mut tiles, &fetcher, tile);
+            }
+        }
 
-            match state {
+        for &tile in &visible {
+            match request_tile(&mut tiles, &fetcher, tile) {
                 TileState::Ready(ready) => unprepared |= !ready.is_prepared(draw_view.zoom),
                 TileState::Loading => all_ready = false,
                 TileState::Failed => any_failed = true,
@@ -274,6 +281,12 @@ async fn main() {
             &boxes,
         );
 
+        // Under the graph overlay, which flushes macroquad's batch before drawing its own meshes.
+        #[cfg(debug_assertions)]
+        if debug_ui.as_ref().is_some_and(|ui| ui.show_tiles()) {
+            tile_overlay::draw(&tiles, &graph, &draw_view, screen);
+        }
+
         // The hover card to draw on top of the pathfind, with the filter it was picked with.
         #[cfg(debug_assertions)]
         let mut hover_card = None;
@@ -337,7 +350,12 @@ async fn main() {
 
         #[cfg(debug_assertions)]
         if let Some(debug_ui) = &mut debug_ui {
-            debug_ui.draw(&graph, draw_view.zoom);
+            let counts = if debug_ui.wants_tile_counts() {
+                tile_overlay::counts(&tiles, &graph, &draw_view, screen)
+            } else {
+                tile_overlay::TileCounts::default()
+            };
+            debug_ui.draw(&graph, draw_view.zoom, &counts);
         }
 
         if let Some(path) = &smoke_screenshot {
@@ -369,6 +387,18 @@ async fn main() {
 
         next_frame().await;
     }
+}
+
+/// `tile`'s state, requesting it first if it was never seen.
+fn request_tile<'a>(
+    tiles: &'a mut HashMap<TileId, TileState>,
+    fetcher: &TileFetcher,
+    tile: TileId,
+) -> &'a mut TileState {
+    tiles.entry(tile).or_insert_with(|| {
+        fetcher.request(tile);
+        TileState::Loading
+    })
 }
 
 /// Draws the map and `labels`, then `boxes`: white boxes with dark text that labels keep clear of.

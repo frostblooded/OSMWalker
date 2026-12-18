@@ -9,6 +9,7 @@ pub mod style;
 pub mod tile;
 
 use std::f64::consts::PI;
+use std::ops::RangeInclusive;
 
 pub use tile::{DecodedTile, Feature, Shape, decode_tile};
 
@@ -101,25 +102,29 @@ impl View {
         view
     }
 
-    /// Tiles that cover the window, at `tile_zoom`.
-    pub fn visible_tiles(&self, screen: (f64, f64)) -> Vec<TileId> {
-        let tile_zoom = self.tile_zoom();
-        let tiles_per_side = 2u32.pow(tile_zoom as u32);
+    /// Columns and rows of the zoom `z` tiles that cover the window, clamped to the world.
+    pub fn tile_range(
+        &self,
+        z: u8,
+        screen: (f64, f64),
+    ) -> (RangeInclusive<u32>, RangeInclusive<u32>) {
+        let tiles_per_side = 2u32.pow(z as u32);
         let top_left = self.screen_to_world((0.0, 0.0), screen);
         let bottom_right = self.screen_to_world(screen, screen);
-        let min_x = tile_index(top_left.0, tiles_per_side);
-        let max_x = tile_index(bottom_right.0, tiles_per_side);
-        let min_y = tile_index(top_left.1, tiles_per_side);
-        let max_y = tile_index(bottom_right.1, tiles_per_side);
-        let mut tiles = Vec::new();
+        let xs =
+            tile_index(top_left.0, tiles_per_side)..=tile_index(bottom_right.0, tiles_per_side);
+        let ys =
+            tile_index(top_left.1, tiles_per_side)..=tile_index(bottom_right.1, tiles_per_side);
 
-        for y in min_y..=max_y {
-            for x in min_x..=max_x {
-                tiles.push(TileId { z: tile_zoom, x, y });
-            }
-        }
+        (xs, ys)
+    }
 
-        tiles
+    /// Tiles that cover the window, at `tile_zoom`.
+    pub fn visible_tiles(&self, screen: (f64, f64)) -> Vec<TileId> {
+        let z = self.tile_zoom();
+        let (xs, ys) = self.tile_range(z, screen);
+        ys.flat_map(|y| xs.clone().map(move |x| TileId { z, x, y }))
+            .collect()
     }
 }
 
@@ -155,6 +160,32 @@ mod tests {
     fn corner(view: &View) -> (f64, f64) {
         let tile = view.visible_tiles(SCREEN)[0];
         view.world_to_screen(tile_point_to_world(tile, (0.0, 0.0)), SCREEN)
+    }
+
+    #[test]
+    fn tile_range_matches_visible_tiles_and_clamps() {
+        let view = sofia(14.5);
+        let (xs, ys) = view.tile_range(14, SCREEN);
+        let tiles: Vec<TileId> = ys
+            .flat_map(|y| xs.clone().map(move |x| TileId { z: 14, x, y }))
+            .collect();
+        assert_eq!(tiles, view.visible_tiles(SCREEN));
+
+        let (xs, ys) = sofia(2.0).tile_range(14, SCREEN);
+        assert!(xs.count() * ys.count() > 4096);
+
+        let north_west = View {
+            center: (0.0, 0.0),
+            zoom: 3.0,
+        };
+        let (xs, ys) = north_west.tile_range(14, SCREEN);
+        assert_eq!((*xs.start(), *ys.start()), (0, 0));
+        let south_east = View {
+            center: (1.0, 1.0),
+            ..north_west
+        };
+        let (xs, ys) = south_east.tile_range(3, SCREEN);
+        assert_eq!((*xs.end(), *ys.end()), (7, 7));
     }
 
     #[test]

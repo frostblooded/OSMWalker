@@ -4,6 +4,8 @@
 //! filters are saved to `debug_config.json` in the working directory whenever they change.
 //! The Pathfind page picks a start and end on the map and draws the shortest path between them
 //! over the road types it allows; its snap distance and filter are saved too.
+//! The Tiles page switches the z14 tile state overlay (`tile_overlay`), shows a colour legend
+//! with a count per state, and loads every z14 tile on screen; its switch is saved too.
 
 use macroquad::prelude::*;
 use macroquad::ui::{
@@ -16,6 +18,8 @@ use osm_walker::mesh::{BRIDGE, GROUND, GraphFilter, TUNNEL};
 use osm_walker::route::{self, MAX_SEARCH_NODES, Path, Snap, Stop};
 use osm_walker::style;
 use serde_json::{Map, Value};
+
+use crate::tile_overlay::{CellState, MAX_ON_SCREEN, TileCounts};
 
 const BUTTON_SIZE: Vec2 = vec2(60.0, 24.0);
 const MARGIN: f32 = 4.0;
@@ -37,15 +41,17 @@ pub enum Page {
     #[default]
     Graph,
     Pathfind,
+    Tiles,
 }
 
 impl Page {
-    const ALL: [Page; 2] = [Page::Graph, Page::Pathfind];
+    const ALL: [Page; 3] = [Page::Graph, Page::Pathfind, Page::Tiles];
 
     fn label(self) -> &'static str {
         match self {
             Page::Graph => "Graph",
             Page::Pathfind => "Pathfind",
+            Page::Tiles => "Tiles",
         }
     }
 }
@@ -76,6 +82,8 @@ pub struct Settings {
     pub show_graph: bool,
     pub filter: GraphFilter,
     pub pathfind: PathSettings,
+    /// Whether the z14 tile state overlay is on.
+    pub show_tiles: bool,
 }
 
 impl Settings {
@@ -123,6 +131,7 @@ pub fn config_json(settings: &Settings) -> String {
     let mut json = Map::from_iter([
         ("page".to_string(), settings.page.label().into()),
         ("show_graph".to_string(), settings.show_graph.into()),
+        ("show_tiles".to_string(), settings.show_tiles.into()),
     ]);
     json.extend(filter_json(&settings.filter));
     json.insert("pathfind".to_string(), pathfind.into());
@@ -147,6 +156,7 @@ pub fn parse_config(text: &str) -> Settings {
         settings.page = page;
     }
     settings.show_graph = flag(&json["show_graph"], settings.show_graph);
+    settings.show_tiles = flag(&json["show_tiles"], settings.show_tiles);
     read_filter(&json, &mut settings.filter);
     let pathfind = &json["pathfind"];
     if let Some(snap_m) = parse_snap(pathfind["snap_m"].as_f64()) {
@@ -167,6 +177,8 @@ pub struct DebugUi {
     /// The default skin with a check mark in ticked checkboxes; built on the first draw.
     skin: Option<Skin>,
     pathfind: Pathfind,
+    /// "Load visible z14" was pressed and not yet taken.
+    load_visible: bool,
 }
 
 /// A press and release this close (pixels) is a click, not a drag.
@@ -401,7 +413,22 @@ impl DebugUi {
                 snap_text: settings.pathfind.snap_m.to_string(),
                 ..Pathfind::default()
             },
+            load_visible: false,
         }
+    }
+
+    pub fn show_tiles(&self) -> bool {
+        self.settings.show_tiles
+    }
+
+    /// Whether the Tiles page, which shows `TileCounts`, is on screen.
+    pub fn wants_tile_counts(&self) -> bool {
+        self.open && self.settings.page == Page::Tiles
+    }
+
+    /// Whether "Load visible z14" was pressed since the last call.
+    pub fn take_load_visible(&mut self) -> bool {
+        std::mem::take(&mut self.load_visible)
     }
 
     pub fn show_graph(&self) -> bool {
@@ -449,7 +476,7 @@ impl DebugUi {
         }
     }
 
-    pub fn draw(&mut self, graph: &StreetGraph, zoom: f64) {
+    pub fn draw(&mut self, graph: &StreetGraph, zoom: f64, tiles: &TileCounts) {
         let skin = self.skin.get_or_insert_with(checkbox_skin);
         let button = button_rect(screen_width());
         let mut ui = root_ui();
@@ -474,6 +501,7 @@ impl DebugUi {
             }
             let settings = &mut self.settings;
             let pathfind = &mut self.pathfind;
+            let load_visible = &mut self.load_visible;
             Window::new(id, position, WINDOW_SIZE)
                 .label("Debug")
                 .ui(&mut ui, |ui| {
@@ -487,6 +515,7 @@ impl DebugUi {
                     match settings.page {
                         Page::Graph => graph_page(ui, settings, graph, zoom),
                         Page::Pathfind => pathfind_page(ui, settings, pathfind, graph),
+                        Page::Tiles => *load_visible |= tiles_page(ui, settings, tiles),
                     }
                     ui.pop_skin();
                 });
@@ -582,6 +611,42 @@ fn pathfind_page(ui: &mut Ui, settings: &mut Settings, state: &mut Pathfind, gra
     filter_sections(ui, &mut settings.pathfind.filter);
 }
 
+/// Returns whether "Load visible z14" was pressed; over `MAX_ON_SCREEN` tiles it is hidden.
+fn tiles_page(ui: &mut Ui, settings: &mut Settings, tiles: &TileCounts) -> bool {
+    ui.checkbox(hash!(), "Show tiles", &mut settings.show_tiles);
+
+    ui.separator();
+    ui.label(None, "z14 tiles (graph cells)");
+    let not_requested = tiles
+        .not_requested
+        .map_or("-".to_string(), |n| n.to_string());
+    let rows = [
+        (CellState::InGraph, format!("In graph {}", tiles.in_graph)),
+        (CellState::Loading, format!("Loading {}", tiles.loading)),
+        (CellState::Failed, format!("Failed {}", tiles.failed)),
+        (
+            CellState::NotRequested,
+            format!("Not requested (on screen) {not_requested}"),
+        ),
+    ];
+    for (state, text) in rows {
+        legend_item(ui, &text, |ui, at| dot_swatch(ui, at, state.rgb(), 7.0));
+    }
+
+    ui.separator();
+    if tiles.not_requested.is_some() {
+        ui.button(None, "Load visible z14")
+    } else {
+        let on_screen = tiles.on_screen;
+        ui.label(
+            None,
+            &format!("zoom in to load ({on_screen} tiles on screen)"),
+        );
+        ui.label(None, &format!("at most {MAX_ON_SCREEN}"));
+        false
+    }
+}
+
 /// Below z14 the page says to zoom in, as the overlay is hidden there.
 fn graph_page(ui: &mut Ui, settings: &mut Settings, graph: &StreetGraph, zoom: f64) {
     ui.checkbox(hash!(), "Show roads and nodes", &mut settings.show_graph);
@@ -674,6 +739,13 @@ mod tests {
         let text = config_json(&settings);
         assert!(text.contains("\"page\": \"Pathfind\""), "{text}");
         assert_eq!(parse_config(&text), settings);
+
+        settings.page = Page::Tiles;
+        settings.show_tiles = true;
+        let text = config_json(&settings);
+        assert!(text.contains("\"page\": \"Tiles\""), "{text}");
+        assert!(text.contains("\"show_tiles\": true"), "{text}");
+        assert_eq!(parse_config(&text), settings);
         assert_eq!(
             parse_config(&config_json(&Settings::default())),
             Settings::default()
@@ -688,6 +760,7 @@ mod tests {
             "[]",
             "null",
             r#"{"show_graph":1}"#,
+            r#"{"show_tiles":"yes"}"#,
             r#"{"page":"Nope"}"#,
             r#"{"pathfind":[]}"#,
             r#"{"pathfind":{"snap_m":-3}}"#,
@@ -730,6 +803,15 @@ mod tests {
         settings.filter.levels[GROUND] = false;
         assert!(settings.pathfind.filter.levels[GROUND]);
         assert!(config_json(&settings).contains("\"pathfind\""));
+    }
+
+    #[test]
+    fn take_load_visible_clears() {
+        let mut ui = DebugUi::load();
+        assert!(!ui.take_load_visible());
+        ui.load_visible = true;
+        assert!(ui.take_load_visible());
+        assert!(!ui.take_load_visible());
     }
 
     #[test]

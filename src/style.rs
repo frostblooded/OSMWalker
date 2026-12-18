@@ -15,6 +15,11 @@ pub const GRAPH_GROUND: u32 = 0xff00ff;
 pub const GRAPH_BRIDGE: u32 = 0x00b0ff;
 pub const GRAPH_TUNNEL: u32 = 0x00d000;
 pub const GRAPH_INCOMPLETE: u32 = 0xff0000;
+/// Debug tile overlay, per z14 cell state: merged into the graph, loading, failed, not requested.
+pub const TILE_IN_GRAPH: u32 = 0x00c040;
+pub const TILE_LOADING: u32 = 0xffb000;
+pub const TILE_FAILED: u32 = 0xff0000;
+pub const TILE_NOT_REQUESTED: u32 = 0x6080a0;
 /// Debug pathfind: an arrived route, a partial one, and the start and end markers.
 pub const PATH_ROUTE: u32 = 0x101010;
 pub const PATH_PARTIAL: u32 = 0xff6000;

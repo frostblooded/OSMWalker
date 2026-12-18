@@ -467,3 +467,31 @@ fn labels_stay_on_their_features_after_a_long_pan_at_z19() {
         assert!(worst < 0.25, "labels {worst} px off after a {pan} px pan");
     }
 }
+
+/// "Load visible z14" below z14 must cover exactly the drawn tiles: the z14 range's parents are the visible tiles.
+#[test]
+fn z14_tile_range_lies_under_the_visible_tiles() {
+    use std::collections::HashSet;
+
+    for zoom in [9.7, 12.0, 12.3, 13.9] {
+        let view = View {
+            center: world_fraction(SOFIA_LAT, SOFIA_LON),
+            zoom,
+        }
+        .snapped((800.0, 600.0));
+        let z = view.tile_zoom();
+        let visible: HashSet<TileId> = view.visible_tiles((800.0, 600.0)).into_iter().collect();
+        let (xs, ys) = view.tile_range(14, (800.0, 600.0));
+        let shift = 14 - z;
+        let parents: HashSet<TileId> = ys
+            .flat_map(|y| {
+                xs.clone().map(move |x| TileId {
+                    z,
+                    x: x >> shift,
+                    y: y >> shift,
+                })
+            })
+            .collect();
+        assert_eq!(parents, visible, "zoom {zoom}");
+    }
+}
