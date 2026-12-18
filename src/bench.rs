@@ -1,7 +1,10 @@
 //! Bench mode: with `OSM_WALKER_BENCH=<file>` set, the app flies a scripted path, then writes frame time stats.
 //!
 //! Warm phase: steps advance only once every visible tile is drawn, saving screenshots on the way.
-//! Measure phase: after some idle frames, one frame per step, timed from loop top to the next loop top.
+//! Measure phase: after some idle frames, one frame per step.
+//! Every frame is timed whole, loop top to the next loop top. Warm and idle frames (tiles
+//! arriving, the first frame at a zoom) are reported by their worst, on its own line; screenshots
+//! are saved on extra frames that are not timed.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -10,18 +13,23 @@ use macroquad::prelude::get_screen_data;
 use osm_walker::{TILE_SIZE, View};
 
 pub const BENCH_ENV: &str = "OSM_WALKER_BENCH";
+/// Debug builds: set too (to anything) to draw the street graph overlay during the bench.
+#[cfg(debug_assertions)]
+pub const BENCH_OVERLAY_ENV: &str = "OSM_WALKER_BENCH_OVERLAY";
 
-const FIRST_ZOOM: f64 = 13.0;
-const LAST_ZOOM: f64 = 18.0;
+const FIRST_ZOOM: f64 = 2.0;
+const LAST_ZOOM: f64 = 19.0;
 /// One mouse wheel step.
 const ZOOM_STEP: f64 = 0.25;
 const FRAMES_PER_ZOOM: usize = 20;
 /// Pan speed in screen pixels per frame, like a mouse drag.
 const PAN_PIXELS: f64 = 8.0;
 const IDLE_FRAMES: usize = 30;
+/// The warm phase, downloading low-zoom tiles on a cold cache included, must end by then.
+pub const WARM_TIMEOUT: Duration = Duration::from_secs(180);
 const SCREENSHOT_ZOOMS: [f64; 4] = [13.0, 14.5, 16.0, 18.0];
 
-/// Views to fly through: every wheel step from 13 to 18, panning back and forth across `centre`
+/// Views to fly through: every wheel step from 2 to 19, panning back and forth across `centre`
 /// in a different direction at each zoom.
 pub fn bench_path(centre: (f64, f64)) -> Vec<View> {
     let levels = ((LAST_ZOOM - FIRST_ZOOM) / ZOOM_STEP) as usize;
@@ -51,14 +59,31 @@ enum Phase {
     Measure,
 }
 
+/// How the frame that just ended counts.
+#[derive(Clone, Copy)]
+enum Kind {
+    /// One measure phase step.
+    Measured,
+    /// A warm or idle frame at this zoom: tiles arriving, zoom changes.
+    Loading(f64),
+    /// The extra frame that saves a screenshot.
+    Untimed,
+}
+
 pub struct Bench {
     out: PathBuf,
     path: Vec<View>,
     step: usize,
     phase: Phase,
-    last_top: Option<Instant>,
+    /// The top of the previous loop, and how that frame counts.
+    last: Option<(Instant, Kind)>,
+    kind: Kind,
+    /// Warm phase: the current step is drawn and ready, and the next frame saves its screenshot.
+    shoot: bool,
     frame_ms: Vec<f64>,
     max_tiles: usize,
+    /// The slowest loading frame: ms and zoom.
+    worst_loading: (f64, f64),
 }
 
 impl Bench {
@@ -68,28 +93,47 @@ impl Bench {
             path: bench_path(centre),
             step: 0,
             phase: Phase::Warm,
-            last_top: None,
+            last: None,
+            kind: Kind::Untimed,
+            shoot: false,
             frame_ms: Vec::new(),
             max_tiles: 0,
+            worst_loading: (0.0, 0.0),
         }
     }
 
     /// Call at the top of the loop; returns the view to draw. Exits once every step is measured.
+    /// Every frame is timed whole, loop top to the next loop top, so `next_frame` (GPU flush and
+    /// swap) counts.
     pub fn frame_started(&mut self) -> View {
-        if let Phase::Measure = self.phase {
-            let now = Instant::now();
+        let now = Instant::now();
 
-            if let Some(last) = self.last_top {
-                self.frame_ms.push((now - last).as_secs_f64() * 1000.0);
-            }
+        if let Some((last, kind)) = self.last {
+            let ms = (now - last).as_secs_f64() * 1000.0;
 
-            self.last_top = Some(now);
-
-            if self.step == self.path.len() {
-                self.finish();
+            match kind {
+                Kind::Measured => self.frame_ms.push(ms),
+                Kind::Loading(zoom) if ms > self.worst_loading.0 => self.worst_loading = (ms, zoom),
+                _ => {}
             }
         }
 
+        if let Phase::Measure = self.phase
+            && self.step == self.path.len()
+        {
+            self.finish();
+        }
+
+        self.kind = match self.phase {
+            Phase::Measure => Kind::Measured,
+            _ if self.shoot => Kind::Untimed,
+            _ => Kind::Loading(self.view().zoom),
+        };
+        self.last = Some((now, self.kind));
+        self.view()
+    }
+
+    fn view(&self) -> View {
         self.path[self.step.min(self.path.len() - 1)]
     }
 
@@ -118,11 +162,18 @@ impl Bench {
                     return;
                 }
 
-                let zoom = self.path[self.step].zoom;
+                let zoom = self.view().zoom;
+                let screenshot_step =
+                    self.step.is_multiple_of(FRAMES_PER_ZOOM) && SCREENSHOT_ZOOMS.contains(&zoom);
 
-                if self.step.is_multiple_of(FRAMES_PER_ZOOM) && SCREENSHOT_ZOOMS.contains(&zoom) {
+                if let Kind::Untimed = self.kind {
                     get_screen_data()
                         .export_png(&screenshot_path(&self.out, zoom).to_string_lossy());
+                    self.shoot = false;
+                } else if screenshot_step {
+                    // Saved on one more frame of this step, untimed: saving is bench work.
+                    self.shoot = true;
+                    return;
                 }
 
                 self.step += 1;
@@ -147,9 +198,13 @@ impl Bench {
     }
 
     fn finish(&mut self) -> ! {
+        let per_zoom = zoom_lines(&self.frame_ms, &self.path);
         let (avg, p95, max) = stats(&mut self.frame_ms);
+        let (loading, loading_zoom) = self.worst_loading;
+        // After the per-zoom lines, so `cargo frames` still reads the overall `max` first.
         let text = format!(
-            "frames {} max_tiles {}\navg {avg:.2} p95 {p95:.2} max {max:.2}\n",
+            "frames {} max_tiles {}\navg {avg:.2} p95 {p95:.2} max {max:.2}\n{per_zoom}\
+             loading max {loading:.2} at z{loading_zoom}\n",
             self.frame_ms.len(),
             self.max_tiles
         );
@@ -168,6 +223,18 @@ impl Bench {
 pub fn screenshot_path(out: &Path, zoom: f64) -> PathBuf {
     let stem = out.file_stem().unwrap_or_default().to_string_lossy();
     out.with_file_name(format!("{stem}_z{zoom}.png"))
+}
+
+/// One `z<zoom> avg .. p95 .. max ..` line per zoom step; `frame_ms` is in `path` order.
+fn zoom_lines(frame_ms: &[f64], path: &[View]) -> String {
+    frame_ms
+        .chunks(FRAMES_PER_ZOOM)
+        .zip(path.iter().step_by(FRAMES_PER_ZOOM))
+        .map(|(frames, view)| {
+            let (avg, p95, max) = stats(&mut frames.to_vec());
+            format!("z{} avg {avg:.2} p95 {p95:.2} max {max:.2}\n", view.zoom)
+        })
+        .collect()
 }
 
 /// Average, 95th percentile and maximum.
@@ -198,7 +265,9 @@ mod tests {
             assert!(zooms.contains(&zoom), "{zoom} missing");
         }
 
-        assert!(path.len() >= 21 * 20);
+        assert_eq!(zooms[0], 2.0);
+        assert_eq!(zooms[zooms.len() - 1], 19.0);
+        assert!(path.len() >= 69 * 20);
 
         let most = path
             .iter()
@@ -214,6 +283,20 @@ mod tests {
         let mut values: Vec<f64> = (1..=100).rev().map(f64::from).collect();
 
         assert_eq!(stats(&mut values), (50.5, 96.0, 100.0));
+    }
+
+    #[test]
+    fn zoom_lines_group_frames_by_step() {
+        let path = bench_path((0.5, 0.5));
+        let mut frame_ms = vec![1.0; path.len()];
+        frame_ms[FRAMES_PER_ZOOM] = 30.0;
+        let text = zoom_lines(&frame_ms, &path);
+        let lines: Vec<&str> = text.lines().collect();
+
+        assert_eq!(lines.len(), 69);
+        assert_eq!(lines[0], "z2 avg 1.00 p95 1.00 max 1.00");
+        assert_eq!(lines[1], "z2.25 avg 2.45 p95 30.00 max 30.00");
+        assert!(lines[68].starts_with("z19 "));
     }
 
     #[test]

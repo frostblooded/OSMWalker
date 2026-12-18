@@ -1,15 +1,19 @@
 mod bench;
+mod budget;
 #[cfg(debug_assertions)]
 mod debug_ui;
+#[cfg(debug_assertions)]
+mod graph_overlay;
 mod label_draw;
 mod render;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use macroquad::prelude::*;
 use osm_walker::fetch::TileFetcher;
+use osm_walker::graph::StreetGraph;
 use osm_walker::labels::{LabelCandidate, Placed, Placement};
 use osm_walker::style;
 use osm_walker::{TILE_SIZE, TileId, View, world_fraction};
@@ -59,6 +63,11 @@ async fn main() {
 
     // shortcut: tiles are kept forever once loaded; evict far-away ones if memory grows on long sessions.
     let mut tiles: HashMap<TileId, TileState> = HashMap::new();
+    // The walkable streets of every loaded z14 tile, and cells waiting to be merged in.
+    let mut graph = StreetGraph::default();
+    let mut pending_cells = VecDeque::new();
+    // Decoded tiles not yet taken in.
+    let mut arrived = VecDeque::new();
 
     let mut view = View {
         center: world_fraction(START_LAT, START_LON),
@@ -66,7 +75,7 @@ async fn main() {
     };
 
     let mut last_mouse = mouse_position();
-    let font = label_draw::load_font();
+    let font = label_draw::LabelFont::load();
     let icons = label_draw::Icons::load();
     let painter = render::Painter::new();
     let mut bench = std::env::var_os(bench::BENCH_ENV)
@@ -78,6 +87,10 @@ async fn main() {
     let mut fps = FpsCounter::default();
     #[cfg(debug_assertions)]
     let mut debug_ui = show_fps.then(debug_ui::DebugUi::default);
+    #[cfg(debug_assertions)]
+    let force_overlay = bench.is_some() && std::env::var_os(bench::BENCH_OVERLAY_ENV).is_some();
+    #[cfg(debug_assertions)]
+    let mut overlay = (show_fps || force_overlay).then(graph_overlay::GraphOverlay::new);
     // Whether the current left-button drag started on the map, so it may pan.
     let mut dragging = false;
     // Label collision for the zoom it was worked out at.
@@ -118,9 +131,16 @@ async fn main() {
             view.zoom_at(new_zoom, mouse_pixel, screen);
         }
 
-        for (tile, decoded) in fetcher.finished() {
+        // Building and uploading a tile's areas costs up to a few ms in debug builds, and merging a
+        // cell more: a burst of tiles spreads over frames, arrived tiles first.
+        arrived.extend(fetcher.finished());
+        let mut budget = budget::Budget::start(budget::FRAME_BUDGET);
+        budget::drain(&mut arrived, &mut budget, |(tile, decoded)| {
             let state = match decoded {
-                Ok(data) => TileState::Ready(Box::new(ReadyTile::new(data))),
+                Ok((data, cell)) => {
+                    pending_cells.extend(cell);
+                    TileState::Ready(Box::new(ReadyTile::new(data)))
+                }
                 Err(error) => {
                     eprintln!("tile {tile:?} failed: {error}");
                     TileState::Failed
@@ -128,13 +148,21 @@ async fn main() {
             };
 
             tiles.insert(tile, state);
-        }
+        });
+        budget::drain(&mut pending_cells, &mut budget, |cell| {
+            #[cfg(debug_assertions)]
+            if let Some(overlay) = &mut overlay {
+                overlay.cell_added(cell.tile);
+            }
+            graph.add_cell(cell);
+        });
 
         // Drawn in whole-pixel steps, so panning never changes how lines and text rasterise.
         let draw_view = view.snapped(screen);
         let visible = draw_view.visible_tiles(screen);
-        let mut all_ready = true;
+        let mut all_ready = pending_cells.is_empty();
         let mut any_failed = false;
+        let mut unprepared = false;
 
         for &tile in &visible {
             let state = tiles.entry(tile).or_insert_with(|| {
@@ -143,10 +171,18 @@ async fn main() {
             });
 
             match state {
-                TileState::Ready(ready) => ready.prepare(tile.z, draw_view.zoom, &font),
+                TileState::Ready(ready) => unprepared |= !ready.is_prepared(draw_view.zoom),
                 TileState::Loading => all_ready = false,
                 TileState::Failed => any_failed = true,
             }
+        }
+
+        if unprepared {
+            let visible_ready = tiles.iter_mut().filter_map(|(tile, state)| match state {
+                TileState::Ready(ready) if visible.contains(tile) => Some((tile.z, ready.as_mut())),
+                _ => None,
+            });
+            render::prepare(visible_ready, draw_view.zoom, &font);
         }
 
         if !matches!(&placement, Some((zoom, _)) if *zoom == draw_view.zoom) {
@@ -222,8 +258,23 @@ async fn main() {
         );
 
         #[cfg(debug_assertions)]
+        if let Some(overlay) = &mut overlay {
+            let wanted = force_overlay || debug_ui.as_ref().is_some_and(|ui| ui.show_graph);
+
+            // Below z14 the visible tiles are not cells, and the graph would be a blur.
+            if wanted && draw_view.zoom >= 14.0 {
+                let cells: Vec<(TileId, TileTransform)> = visible
+                    .iter()
+                    .filter(|tile| ready_tile(tile).is_some())
+                    .map(|&tile| (tile, TileTransform::new(tile, &draw_view, screen)))
+                    .collect();
+                all_ready &= overlay.draw(&graph, &cells, &mut budget);
+            }
+        }
+
+        #[cfg(debug_assertions)]
         if let Some(debug_ui) = &mut debug_ui {
-            debug_ui.draw();
+            debug_ui.draw(&graph, draw_view.zoom);
         }
 
         if let Some(path) = &smoke_screenshot {
@@ -244,7 +295,13 @@ async fn main() {
         }
 
         if let Some(bench) = &mut bench {
-            bench.frame_drawn(all_ready, any_failed, ready.len(), started, SMOKE_TIMEOUT);
+            bench.frame_drawn(
+                all_ready,
+                any_failed,
+                ready.len(),
+                started,
+                bench::WARM_TIMEOUT,
+            );
         }
 
         next_frame().await;
@@ -256,7 +313,7 @@ fn draw_map(
     painter: &render::Painter,
     tiles: &[(&ReadyTile, TileTransform)],
     zoom: f64,
-    font: &Font,
+    font: &label_draw::LabelFont,
     icons: &label_draw::Icons,
     labels: &[(&LabelCandidate, Placed)],
     boxes: &[(Rect, String)],

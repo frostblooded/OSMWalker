@@ -2,8 +2,10 @@
 
 use macroquad::prelude::*;
 
+use crate::cell::{NodeId, UNITS, node_units};
+use crate::graph::StreetGraph;
 use crate::style::{self, RAIL, RAIL_WIDTHS, hex};
-use crate::{DecodedTile, Feature, Shape};
+use crate::{DecodedTile, Feature, Shape, TileId};
 
 /// Brunnel layers in drawing order.
 pub const TUNNEL: usize = 0;
@@ -305,6 +307,122 @@ fn pixels(line: &[(f32, f32)], scale: f32) -> Vec<Vec2> {
     line.iter().map(|&(x, y)| vec2(x, y) * scale).collect()
 }
 
+/// A debug overlay corner: a point in tile fractions moved by a constant offset in pixels.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OverlayVertex {
+    pub position: Vec2,
+    pub offset: Vec2,
+    pub color: [u8; 4],
+}
+
+/// Half the overlay edge width, and node dot radii, in pixels.
+pub const OVERLAY_HALF_WIDTH: f32 = 0.75;
+pub const JUNCTION_RADIUS: f32 = 3.0;
+pub const NODE_RADIUS: f32 = 1.5;
+const DOT_SIDES: usize = 6;
+
+/// The graph edges and nodes of one cell for the debug overlay, in `tile` fractions with pixel
+/// offsets, so the mesh holds at every zoom: edges (tunnels, ground, bridges, coloured by level)
+/// then node dots (bigger at junctions, red while incomplete). Edges to other cells reach outside 0..1.
+pub fn build_graph_overlay(graph: &StreetGraph, tile: TileId) -> (Vec<OverlayVertex>, Vec<u32>) {
+    let rgba = |rgb: u32| [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 255];
+    let colors = [
+        rgba(style::GRAPH_TUNNEL),
+        rgba(style::GRAPH_GROUND),
+        rgba(style::GRAPH_BRIDGE),
+    ];
+    let incomplete = rgba(style::GRAPH_INCOMPLETE);
+    let circle: [Vec2; DOT_SIDES] = std::array::from_fn(|i| {
+        let angle = i as f32 / DOT_SIDES as f32 * std::f32::consts::TAU;
+        vec2(angle.cos(), angle.sin())
+    });
+    let fraction = |id| {
+        let (gx, gy) = node_units(id);
+        vec2(
+            ((gx as f64 - tile.x as f64 * UNITS) / UNITS) as f32,
+            ((gy as f64 - tile.y as f64 * UNITS) / UNITS) as f32,
+        )
+    };
+    let level_color = |level: i64| colors[(level.signum() + 1) as usize];
+    let nodes = graph.cell_nodes(tile);
+    // Each node's links, looked up once, in one list.
+    let mut flat: Vec<(NodeId, i64)> = Vec::new();
+    let mut bounds = vec![0];
+    for &n in nodes {
+        flat.extend(graph.links(n));
+        bounds.push(flat.len());
+    }
+    let links: Vec<&[(NodeId, i64)]> = bounds.windows(2).map(|w| &flat[w[0]..w[1]]).collect();
+    let edges = flat.len();
+    let mut vertices = Vec::with_capacity(edges * 2 + nodes.len() * (DOT_SIDES + 1));
+    let mut indices = Vec::with_capacity(edges * 3 + nodes.len() * DOT_SIDES * 3);
+
+    for pass in [-1, 0, 1] {
+        for (&n, links) in nodes.iter().zip(&links) {
+            for &(m, level) in *links {
+                if n > m || level.signum() != pass {
+                    continue;
+                }
+
+                let (a, b) = (fraction(n), fraction(m));
+                let normal = (b - a).normalize().perp() * OVERLAY_HALF_WIDTH;
+                let color = level_color(level);
+                let base = vertices.len() as u32;
+                vertices.extend([(a, normal), (a, -normal), (b, normal), (b, -normal)].map(
+                    |(position, offset)| OverlayVertex {
+                        position,
+                        offset,
+                        color,
+                    },
+                ));
+                indices.extend([0, 1, 2, 2, 1, 3].map(|i| base + i));
+            }
+        }
+    }
+
+    for (&n, links) in nodes.iter().zip(&links) {
+        let degree = links.len();
+        let radius = if degree >= 3 {
+            JUNCTION_RADIUS
+        } else {
+            NODE_RADIUS
+        };
+        let (gx, gy) = node_units(n);
+        let on_edge = gx % UNITS as i64 == 0 || gy % UNITS as i64 == 0;
+        // Cell nodes lie in the cell, so only those on its edge can miss a neighbour.
+        let color = if !on_edge || graph.is_complete(n) {
+            // Ground wins when a node has links at several levels.
+            let level = links
+                .iter()
+                .map(|&(_, level)| level)
+                .min_by_key(|l| l.abs());
+            level_color(level.unwrap_or(0))
+        } else {
+            incomplete
+        };
+        let position = fraction(n);
+        let base = vertices.len() as u32;
+        vertices.push(OverlayVertex {
+            position,
+            offset: Vec2::ZERO,
+            color,
+        });
+
+        for (i, &unit) in circle.iter().enumerate() {
+            vertices.push(OverlayVertex {
+                position,
+                offset: unit * radius,
+                color,
+            });
+            let next = (i as u32 + 1) % DOT_SIDES as u32;
+            indices.extend([base, base + 1 + i as u32, base + 1 + next]);
+        }
+    }
+
+    (vertices, indices)
+}
+
 /// One vertex list and one index list for all parts, and where each part's indices start.
 pub fn join(parts: &[LineMesh]) -> (Vec<Vertex>, Vec<u32>, Vec<i32>) {
     let mut vertices = Vec::new();
@@ -399,5 +517,92 @@ mod tests {
         }
 
         assert_eq!(order, (0..LINE_PARTS).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn graph_overlay_draws_edges_by_level_and_nodes_by_degree() {
+        use crate::cell::{Cell, Way, node_id};
+
+        let west = TileId {
+            z: 14,
+            x: 9253,
+            y: 6039,
+        };
+        let east = TileId { x: 9254, ..west };
+        let (x0, y0) = (9253 * 4096, 6039 * 4096);
+        // A T junction at `centre`, plus a bridge from the top arm's end to the east edge.
+        let centre = node_id(x0 + 2048, y0 + 2048);
+        let (left, right, top) = (
+            node_id(x0 + 1024, y0 + 2048),
+            node_id(x0 + 3072, y0 + 2048),
+            node_id(x0 + 2048, y0 + 1024),
+        );
+        let edge = node_id(x0 + 4096, y0 + 1024);
+        let way = |level, nodes| Way {
+            name: String::new(),
+            level,
+            nodes,
+        };
+        let mut graph = StreetGraph::default();
+        graph.add_cell(Cell {
+            tile: west,
+            ways: vec![
+                way(0, vec![left, centre, right]),
+                way(0, vec![centre, top]),
+                way(1, vec![top, edge]),
+            ],
+        });
+
+        let (vertices, indices) = build_graph_overlay(&graph, west);
+        // 4 edges of 4 corners, 5 nodes of centre + 6 rim points.
+        assert_eq!(vertices.len(), 4 * 4 + 5 * 7);
+        assert_eq!(indices.len(), 4 * 6 + 5 * 18);
+
+        // Ground edges first, the bridge last, in tile fractions.
+        let bridge = &vertices[12..16];
+        assert!(
+            bridge
+                .iter()
+                .all(|v| v.color == <[u8; 4]>::from(hex(style::GRAPH_BRIDGE)))
+        );
+        assert_eq!(bridge[0].position, vec2(0.5, 0.25));
+        assert_eq!(bridge[2].position, vec2(1.0, 0.25));
+        assert_eq!(bridge[0].offset.length(), OVERLAY_HALF_WIDTH);
+        assert!(
+            vertices[..12]
+                .iter()
+                .all(|v| v.color == <[u8; 4]>::from(hex(style::GRAPH_GROUND)))
+        );
+
+        let dot = |at: Vec2| {
+            let start = 16
+                + vertices[16..]
+                    .iter()
+                    .position(|v| v.position == at)
+                    .unwrap();
+            &vertices[start..start + 7]
+        };
+        let radius = |at| dot(at)[1].offset.length();
+        assert!((radius(vec2(0.5, 0.5)) - JUNCTION_RADIUS).abs() < 1e-5);
+        assert!((radius(vec2(0.25, 0.5)) - NODE_RADIUS).abs() < 1e-5);
+
+        let incomplete: [u8; 4] = hex(style::GRAPH_INCOMPLETE).into();
+        assert_eq!(dot(vec2(1.0, 0.25))[0].color, incomplete);
+        assert_ne!(dot(vec2(0.5, 0.5))[0].color, incomplete);
+
+        graph.add_cell(Cell {
+            tile: east,
+            ways: vec![way(1, vec![edge, node_id(x0 + 5000, y0 + 1024)])],
+        });
+        let (vertices, _) = build_graph_overlay(&graph, west);
+        assert_ne!(dot_color(&vertices, vec2(1.0, 0.25)), incomplete);
+    }
+
+    fn dot_color(vertices: &[OverlayVertex], at: Vec2) -> [u8; 4] {
+        vertices
+            .iter()
+            .find(|v| v.position == at && v.offset == Vec2::ZERO)
+            .unwrap()
+            .color
     }
 }

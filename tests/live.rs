@@ -30,11 +30,27 @@ fn fetcher_downloads_decodes_and_caches_a_tile() {
     let (tile, decoded) = fetcher
         .wait(Duration::from_secs(30))
         .expect("no answer in 30 s");
-    let roads = decoded.unwrap().layers.remove("transportation").unwrap();
+    let (mut data, cell) = decoded.unwrap();
+    let roads = data.layers.remove("transportation").unwrap();
 
     assert_eq!(tile, SOFIA_TILE);
     assert!(roads.len() > 100, "only {} roads", roads.len());
     assert!(cache_path(&cache_dir, SOFIA_TILE).exists());
+    let ways = cell.expect("a z14 tile builds a cell").ways.len();
+    assert!(ways > 100, "only {ways} ways");
+
+    // Lower zooms are only drawn, not walked.
+    let parent = TileId {
+        z: 13,
+        x: SOFIA_TILE.x / 2,
+        y: SOFIA_TILE.y / 2,
+    };
+    fetcher.request(parent);
+    let (tile, decoded) = fetcher
+        .wait(Duration::from_secs(30))
+        .expect("no answer in 30 s");
+    assert_eq!(tile, parent);
+    assert!(decoded.unwrap().1.is_none());
 }
 
 #[test]
@@ -60,6 +76,9 @@ fn app_renders_streets_in_a_window() {
 
     // A blank window has only the attribution text, a few hundred dark pixels at most.
     assert!(dark_pixels > 5000, "only {dark_pixels} dark pixels");
+    // The debug graph overlay never shows in smoke mode.
+    let graph = graph_pixels(&image);
+    assert!(graph < 50, "{graph} graph overlay pixels");
 }
 
 /// Normal mode (FPS counter, debug UI in debug builds) has no exit of its own; it must keep running.
@@ -86,6 +105,7 @@ fn bench_mode_writes_stats_and_screenshots() {
 
     let status = Command::new(env!("CARGO_BIN_EXE_osm_walker"))
         .env("OSM_WALKER_BENCH", &stats_path)
+        .env_remove("OSM_WALKER_BENCH_OVERLAY")
         .status()
         .unwrap();
 
@@ -101,15 +121,93 @@ fn bench_mode_writes_stats_and_screenshots() {
         assert!(value > 0.0, "{name} is {value}");
     }
 
+    // "loading max L at zZ": the worst tile-loading frame, at a zoom on the bench path.
+    let loading = stats
+        .lines()
+        .find_map(|line| line.strip_prefix("loading max "))
+        .unwrap_or_else(|| panic!("no loading line in {stats}"));
+    let (ms, zoom) = loading.split_once(" at z").unwrap();
+    let (ms, zoom): (f64, f64) = (ms.parse().unwrap(), zoom.parse().unwrap());
+    assert!(ms > 0.0, "loading max is {ms}");
+    assert!((2.0..=19.0).contains(&zoom), "loading max at z{zoom}");
+
     for zoom in ["13", "14.5", "16", "18"] {
         let screenshot = dir.join(format!("bench_z{zoom}.png"));
         assert!(screenshot.exists(), "{} missing", screenshot.display());
     }
+
+    // The debug graph overlay stays off in the normal bench, even where it would be drawn.
+    // Only its ground magenta is counted: parking icons are close to its bridge blue.
+    for zoom in ["14.5", "16"] {
+        let bytes = std::fs::read(dir.join(format!("bench_z{zoom}.png"))).unwrap();
+        let graph = ground_pixels(&Image::from_file_with_format(&bytes, None).unwrap());
+        assert!(graph < 50, "{graph} graph overlay pixels at z{zoom}");
+    }
+}
+
+/// Pixels within a small distance of any debug graph overlay colour.
+fn graph_pixels(image: &Image) -> usize {
+    use osm_walker::style::{GRAPH_BRIDGE, GRAPH_GROUND, GRAPH_INCOMPLETE, GRAPH_TUNNEL};
+
+    let colors = [GRAPH_GROUND, GRAPH_BRIDGE, GRAPH_TUNNEL, GRAPH_INCOMPLETE];
+    image
+        .get_image_data()
+        .iter()
+        .filter(|pixel| colors.iter().any(|&rgb| near(pixel, rgb)))
+        .count()
+}
+
+fn ground_pixels(image: &Image) -> usize {
+    let rgb = osm_walker::style::GRAPH_GROUND;
+    image
+        .get_image_data()
+        .iter()
+        .filter(|pixel| near(pixel, rgb))
+        .count()
+}
+
+fn near(pixel: &[u8; 4], rgb: u32) -> bool {
+    let want = [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8];
+    (0..3).all(|i| pixel[i].abs_diff(want[i]) <= 40)
+}
+
+/// Debug builds only: the bench with the overlay forced on draws the graph from z14, and writes per-zoom lines.
+#[cfg(debug_assertions)]
+#[test]
+fn bench_overlay_draws_the_graph() {
+    let dir = fresh_dir("bench_overlay");
+    let stats_path = dir.join("bench.txt");
+
+    let status = Command::new(env!("CARGO_BIN_EXE_osm_walker"))
+        .env("OSM_WALKER_BENCH", &stats_path)
+        .env("OSM_WALKER_BENCH_OVERLAY", "1")
+        .status()
+        .unwrap();
+
+    assert!(status.success(), "app exited with {status}");
+
+    let stats = std::fs::read_to_string(&stats_path).unwrap();
+    for zoom in ["z13 ", "z14.5 ", "z18 "] {
+        assert!(
+            stats
+                .lines()
+                .any(|line| line.starts_with(zoom) && line.contains(" max ")),
+            "no {zoom}line in {stats}"
+        );
+    }
+
+    let image = |zoom: &str| {
+        let bytes = std::fs::read(dir.join(format!("bench_z{zoom}.png"))).unwrap();
+        Image::from_file_with_format(&bytes, None).unwrap()
+    };
+    let shown = ground_pixels(&image("16"));
+    assert!(shown > 500, "only {shown} graph pixels at z16");
+    let hidden = graph_pixels(&image("13"));
+    assert!(hidden < 50, "{hidden} graph pixels at z13");
 }
 
 #[test]
 fn a_downloaded_tile_builds_a_routable_cell() {
-    use osm_walker::cell::build_cell;
     use osm_walker::graph::StreetGraph;
     use osm_walker::route::{MAX_SEARCH_NODES, plan_route};
     use osm_walker::tile_point_to_world;
@@ -120,7 +218,7 @@ fn a_downloaded_tile_builds_a_routable_cell() {
     let (_, decoded) = fetcher
         .wait(Duration::from_secs(30))
         .expect("no answer in 30 s");
-    let cell = build_cell(SOFIA_TILE, &decoded.unwrap());
+    let cell = decoded.unwrap().1.unwrap();
 
     assert!(cell.ways.len() > 100, "only {} ways", cell.ways.len());
 

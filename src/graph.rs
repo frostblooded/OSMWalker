@@ -1,6 +1,7 @@
 //! The walkable street network, built from cells (one z14 tile each).
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
 
 use crate::TileId;
 use crate::cell::{Cell, NodeId, UNITS, node_units};
@@ -15,11 +16,38 @@ const EDGE_MATCH: f64 = 6.0;
 /// A node on its cell's boundary, with the level and name of its way.
 type EdgeNode = (NodeId, i64, String);
 
+/// Node ids are already well spread positions, so one multiply hashes them; SipHash made
+/// merging a cell and building its debug overlay several ms slower in debug builds.
+#[derive(Default)]
+struct NodeHasher(u64);
+
+impl Hasher for NodeHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.0 = (self.0.rotate_left(8) ^ byte as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        }
+    }
+
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0 ^ n).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+}
+
+type NodeMap<V> = HashMap<NodeId, V, BuildHasherDefault<NodeHasher>>;
+
 #[derive(Default)]
 pub struct StreetGraph {
-    /// node -> neighbour -> street name ("" when unnamed).
-    adjacency: HashMap<NodeId, HashMap<NodeId, String>>,
+    /// node -> neighbour -> (street name, "" when unnamed; level).
+    adjacency: NodeMap<NodeMap<(String, i64)>>,
     cells: HashSet<TileId>,
+    /// Loaded cell -> its way nodes, sorted, once each.
+    cell_nodes: HashMap<TileId, Vec<NodeId>>,
+    /// Entries in `adjacency`, two per edge.
+    directed_links: usize,
     /// Loaded cell -> its nodes on the cell boundary.
     edges: HashMap<TileId, Vec<EdgeNode>>,
 }
@@ -30,13 +58,17 @@ impl StreetGraph {
         for way in &cell.ways {
             for pair in way.nodes.windows(2) {
                 if pair[0] != pair[1] {
-                    self.link(pair[0], pair[1], &way.name);
-                    self.link(pair[1], pair[0], &way.name);
+                    self.link(pair[0], pair[1], &way.name, way.level);
+                    self.link(pair[1], pair[0], &way.name, way.level);
                 }
             }
         }
 
         let tile = cell.tile;
+        let mut nodes: Vec<NodeId> = cell.ways.iter().flat_map(|way| way.nodes.clone()).collect();
+        nodes.sort_unstable();
+        nodes.dedup();
+        self.cell_nodes.insert(tile, nodes);
         let (ox, oy) = (tile.x as i64 * UNITS as i64, tile.y as i64 * UNITS as i64);
         let on_boundary = |(x, y): (i64, i64)| {
             x == ox || y == oy || x == ox + UNITS as i64 || y == oy + UNITS as i64
@@ -72,16 +104,17 @@ impl StreetGraph {
     fn link_near_misses(&mut self, ours: &[EdgeNode], theirs: &[EdgeNode]) {
         let our_ids: HashSet<NodeId> = ours.iter().map(|e| e.0).collect();
         let their_ids: HashSet<NodeId> = theirs.iter().map(|e| e.0).collect();
+        // Near misses pair only with near misses: a cut matched exactly is another line.
+        let unmatched: Vec<&EdgeNode> = theirs.iter().filter(|e| !our_ids.contains(&e.0)).collect();
 
         for (n, level, name) in ours {
             if their_ids.contains(n) {
                 continue;
             }
             let (x, y) = node_units(*n);
-            // Near misses pair only with near misses: a cut matched exactly is another line.
-            let nearest = theirs
+            let nearest = unmatched
                 .iter()
-                .filter(|e| e.1 == *level && !our_ids.contains(&e.0))
+                .filter(|e| e.1 == *level)
                 .map(|e| {
                     let (ex, ey) = node_units(e.0);
                     (((ex - x) as f64).hypot((ey - y) as f64), e)
@@ -99,17 +132,19 @@ impl StreetGraph {
                 } else {
                     ""
                 };
-                self.link(*n, *m, name);
-                self.link(*m, *n, name);
+                self.link(*n, *m, name, *level);
+                self.link(*m, *n, name, *level);
             }
         }
     }
 
-    fn link(&mut self, a: NodeId, b: NodeId, name: &str) {
+    fn link(&mut self, a: NodeId, b: NodeId, name: &str, level: i64) {
         let links = self.adjacency.entry(a).or_default();
         // A named edge wins over an unnamed copy of it.
-        if !name.is_empty() || !links.contains_key(&b) {
-            links.insert(b, name.to_string());
+        if (!name.is_empty() || !links.contains_key(&b))
+            && links.insert(b, (name.to_string(), level)).is_none()
+        {
+            self.directed_links += 1;
         }
     }
 
@@ -118,7 +153,26 @@ impl StreetGraph {
             .get(&id)
             .into_iter()
             .flatten()
-            .map(|(&n, name)| (n, name.as_str()))
+            .map(|(&n, (name, _))| (n, name.as_str()))
+    }
+
+    /// Neighbours with the level of the edge to each.
+    pub fn links(&self, id: NodeId) -> impl Iterator<Item = (NodeId, i64)> + '_ {
+        self.adjacency
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .map(|(&n, &(_, level))| (n, level))
+    }
+
+    /// The nodes of a loaded cell's ways, sorted; empty when the cell is not loaded.
+    pub fn cell_nodes(&self, tile: TileId) -> &[NodeId] {
+        self.cell_nodes.get(&tile).map_or(&[], Vec::as_slice)
+    }
+
+    /// Undirected edges.
+    pub fn edge_count(&self) -> usize {
+        self.directed_links / 2
     }
 
     pub fn nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
@@ -129,13 +183,15 @@ impl StreetGraph {
     /// A node on a cell edge needs the cells on both sides.
     pub fn is_complete(&self, id: NodeId) -> bool {
         let units = UNITS as i64;
+        // The cells on both sides of a coordinate on a cell edge, else its one cell (twice).
         let around = |g: i64| {
             let cell = g.div_euclid(units);
-            if g.rem_euclid(units) == 0 {
-                vec![cell - 1, cell]
+            let first = if g.rem_euclid(units) == 0 {
+                cell - 1
             } else {
-                vec![cell]
-            }
+                cell
+            };
+            [first, cell]
         };
         let (gx, gy) = node_units(id);
         let ys = around(gy);
@@ -312,6 +368,46 @@ mod tests {
         assert_eq!(graph.neighbors(a).collect::<Vec<_>>(), vec![(b, "Main")]);
         assert_eq!(graph.neighbors(b).collect::<Vec<_>>(), vec![(a, "Main")]);
         assert_eq!(graph.node_count(), 2);
+    }
+
+    #[test]
+    fn links_carry_the_level_and_counts_ignore_readding() {
+        let (a, b) = (node_id(10, 10), node_id(20, 10));
+        let bridge = Cell {
+            tile: WEST,
+            ways: vec![Way {
+                name: String::new(),
+                level: 1,
+                nodes: vec![a, b, a],
+            }],
+        };
+        let mut graph = StreetGraph::default();
+        assert!(graph.cell_nodes(WEST).is_empty());
+        graph.add_cell(bridge);
+
+        assert_eq!(graph.links(a).collect::<Vec<_>>(), vec![(b, 1)]);
+        assert_eq!(graph.links(b).collect::<Vec<_>>(), vec![(a, 1)]);
+        assert_eq!(graph.edge_count(), 1);
+        assert_eq!(graph.cell_nodes(WEST), &[a, b]);
+        assert!(graph.cell_nodes(EAST).is_empty());
+
+        graph.add_cell(cell(WEST, vec![a, b], ""));
+        assert_eq!(graph.edge_count(), 1);
+        assert_eq!(graph.cell_nodes(WEST), &[a, b]);
+    }
+
+    #[test]
+    fn near_miss_links_carry_their_level() {
+        let (west, east) = near_miss(2068, -1, 2064, -1);
+        let mut graph = StreetGraph::default();
+        graph.add_cell(west);
+        graph.add_cell(east);
+
+        let y0 = 6039 * 4096;
+        let west_cut = node_id(9254 * 4096, y0 + 2068);
+        let east_cut = node_id(9254 * 4096, y0 + 2064);
+        assert!(graph.links(west_cut).any(|link| link == (east_cut, -1)));
+        assert!(graph.links(east_cut).any(|link| link == (west_cut, -1)));
     }
 
     #[test]

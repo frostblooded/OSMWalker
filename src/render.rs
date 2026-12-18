@@ -11,7 +11,7 @@ use macroquad::miniquad::{
 };
 use macroquad::miniquad::{BlendFactor, BlendState, BlendValue, Equation};
 use macroquad::prelude::*;
-use osm_walker::labels::{self, LabelCandidate};
+use osm_walker::labels::{self, LabelCandidate, WidthCache};
 use osm_walker::mesh::{
     BRIDGE, GROUND, LineMesh, TUNNEL, WATER_PART, build_areas, build_lines, join, rail_part,
     road_part,
@@ -19,7 +19,7 @@ use osm_walker::mesh::{
 use osm_walker::style::RAIL;
 use osm_walker::{DecodedTile, TILE_SIZE, TileId, View, tile_point_to_world};
 
-use crate::label_draw::text_width;
+use crate::label_draw::{LabelFont, text_width};
 
 pub struct ReadyTile {
     pub data: DecodedTile,
@@ -30,6 +30,7 @@ pub struct ReadyTile {
     /// Label candidates at `zoom`.
     pub labels: Vec<LabelCandidate>,
     zoom: Option<f64>,
+    widths: WidthCache,
 }
 
 impl ReadyTile {
@@ -46,25 +47,56 @@ impl ReadyTile {
             lines: None,
             labels: Vec::new(),
             zoom: None,
+            widths: WidthCache::default(),
         }
     }
 
-    /// Builds the line geometry and label candidates for `zoom` unless they are already built for it.
-    // shortcut: tiles are never evicted, so each keeps one zoom's caches; free them with the tile if eviction comes.
-    pub fn prepare(&mut self, tile_z: u8, zoom: f64, font: &Font) {
-        if self.zoom == Some(zoom) {
-            return;
-        }
-
-        let scale = (TILE_SIZE * 2f64.powf(zoom - tile_z as f64)) as f32;
-        self.lines = GpuMesh::upload(&build_lines(&self.data, zoom, scale));
-        self.labels = labels::collect(&self.data, scale, zoom, &|text, size| {
-            text_width(text, font, size)
-        });
-        self.zoom = Some(zoom);
+    /// Whether lines and labels are built for `zoom`.
+    pub fn is_prepared(&self, zoom: f64) -> bool {
+        self.zoom == Some(zoom)
     }
 }
 
+/// Builds line geometry and label candidates for `zoom` in each of `tiles` (with its tile zoom)
+/// not built for it yet. A zoom change rebuilds every visible tile in one frame, so the CPU work
+/// runs on two threads per tile, lines and labels; the upload stays on this thread.
+// shortcut: tiles are never evicted, so each keeps one zoom's caches; free them with the tile if eviction comes.
+pub fn prepare<'a>(
+    tiles: impl Iterator<Item = (u8, &'a mut ReadyTile)>,
+    zoom: f64,
+    font: &LabelFont,
+) {
+    let mut tiles: Vec<_> = tiles.filter(|(_, tile)| !tile.is_prepared(zoom)).collect();
+    let built: Vec<_> = std::thread::scope(|scope| {
+        let workers: Vec<_> = tiles
+            .iter_mut()
+            .map(|(tile_z, tile)| {
+                let scale = (TILE_SIZE * 2f64.powf(zoom - *tile_z as f64)) as f32;
+                let ReadyTile { data, widths, .. } = &mut **tile;
+                let data = &*data;
+                let lines = scope.spawn(move || join(&build_lines(data, zoom, scale)));
+                let labels = scope.spawn(move || {
+                    labels::collect(data, scale, zoom, &|text, size| {
+                        widths.width(text, size, |text, size| text_width(text, font, size))
+                    })
+                });
+
+                (lines, labels)
+            })
+            .collect();
+
+        workers
+            .into_iter()
+            .map(|(lines, labels)| (lines.join().unwrap(), labels.join().unwrap()))
+            .collect()
+    });
+
+    for ((_, tile), ((vertices, indices, starts), labels)) in tiles.into_iter().zip(built) {
+        tile.lines = GpuMesh::from_buffers(&vertices, &indices, starts);
+        tile.labels = labels;
+        tile.zoom = Some(zoom);
+    }
+}
 /// Maps tile fractions of one tile to screen pixels.
 #[derive(Clone, Copy)]
 pub struct TileTransform {
@@ -85,17 +117,25 @@ impl TileTransform {
 }
 
 /// Meshes joined into one vertex and one index buffer on the GPU, drawn part by part.
-struct GpuMesh {
-    bindings: Bindings,
+pub(crate) struct GpuMesh {
+    pub(crate) bindings: Bindings,
     /// Where each part's indices start; the last entry is the total.
-    starts: Vec<i32>,
+    pub(crate) starts: Vec<i32>,
 }
 
 impl GpuMesh {
     /// `None` when there is nothing to draw.
     fn upload(parts: &[LineMesh]) -> Option<GpuMesh> {
         let (vertices, indices, starts) = join(parts);
+        Self::from_buffers(&vertices, &indices, starts)
+    }
 
+    /// Any vertex type; `None` when `indices` is empty.
+    pub(crate) fn from_buffers<V>(
+        vertices: &[V],
+        indices: &[u32],
+        starts: Vec<i32>,
+    ) -> Option<GpuMesh> {
         if indices.is_empty() {
             return None;
         }
@@ -104,12 +144,12 @@ impl GpuMesh {
         let vertex_buffer = context.new_buffer(
             BufferType::VertexBuffer,
             BufferUsage::Immutable,
-            BufferSource::slice(&vertices),
+            BufferSource::slice(vertices),
         );
         let index_buffer = context.new_buffer(
             BufferType::IndexBuffer,
             BufferUsage::Immutable,
-            BufferSource::slice(&indices),
+            BufferSource::slice(indices),
         );
 
         Some(GpuMesh {
@@ -122,7 +162,7 @@ impl GpuMesh {
         })
     }
 
-    fn part_len(&self, part: usize) -> i32 {
+    pub(crate) fn part_len(&self, part: usize) -> i32 {
         self.starts[part + 1] - self.starts[part]
     }
 }
@@ -139,10 +179,10 @@ impl Drop for GpuMesh {
 }
 
 #[repr(C)]
-struct Uniforms {
-    origin: [f32; 2],
-    scale: f32,
-    screen: [f32; 2],
+pub(crate) struct Uniforms {
+    pub(crate) origin: [f32; 2],
+    pub(crate) scale: f32,
+    pub(crate) screen: [f32; 2],
 }
 
 const VERTEX_SHADER: &str = r#"#version 100

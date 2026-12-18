@@ -10,6 +10,12 @@ pub fn hex(rgb: u32) -> Color {
 pub const BACKGROUND: u32 = 0xf2efe9;
 pub const WATER: u32 = 0xaad3df;
 
+/// Debug street graph overlay: saturated colours Carto never uses, per edge level and for incomplete nodes.
+pub const GRAPH_GROUND: u32 = 0xff00ff;
+pub const GRAPH_BRIDGE: u32 = 0x00b0ff;
+pub const GRAPH_TUNNEL: u32 = 0x00d000;
+pub const GRAPH_INCOMPLETE: u32 = 0xff0000;
+
 /// Fill colour of an area feature, `None` when Carto leaves it unfilled.
 pub fn area_color(layer: &str, feature: &Feature) -> Option<Color> {
     match layer {

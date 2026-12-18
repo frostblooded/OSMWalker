@@ -3,16 +3,18 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use crate::{DecodedTile, TileId, decode_tile};
+use crate::cell::{Cell, build_cell};
+use crate::{DecodedTile, MAX_TILE_ZOOM, TileId, decode_tile};
 
 /// Free vector tiles, no key needed. The TileJSON names the current tile set.
 const TILEJSON_URL: &str = "https://tiles.openfreemap.org/planet";
 const USER_AGENT: &str = "OSMWalker/0.1";
 const WORKERS: usize = 4;
 
-pub type TileResult = (TileId, Result<DecodedTile, String>);
+/// A decoded tile, with its street graph cell when it is a z14 tile.
+pub type TileResult = (TileId, Result<(DecodedTile, Option<Cell>), String>);
 
-/// Downloads, caches and decodes tiles on background threads.
+/// Downloads, caches and decodes tiles, and builds street graph cells, on background threads.
 pub struct TileFetcher {
     requests: Sender<TileId>,
     results: Receiver<TileResult>,
@@ -71,7 +73,10 @@ fn run_worker(
         };
 
         let bytes = load_tile(tile, url_template, cache_dir);
-        let decoded = bytes.and_then(decode_tile);
+        let decoded = bytes.and_then(decode_tile).map(|data| {
+            let cell = (tile.z == MAX_TILE_ZOOM).then(|| build_cell(tile, &data));
+            (data, cell)
+        });
 
         if results.send((tile, decoded)).is_err() {
             return;

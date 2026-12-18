@@ -1,4 +1,4 @@
-//! Headless benches of the per-tile and per-frame CPU stages, on the `tests/fixtures/` Sofia tile.
+//! Headless benches of the per-tile and per-frame CPU stages (and the debug graph overlay mesh), on the `tests/fixtures/` Sofia tile.
 //! Run with `cargo bench`, or one stage with `cargo bench -- road_mesh`.
 
 use std::hint::black_box;
@@ -38,6 +38,13 @@ fn benches(c: &mut Criterion) {
 
     c.bench_function("build_cell", |b| {
         b.iter(|| cell::build_cell(FIXTURE_TILE, black_box(&tile)))
+    });
+
+    let mut graph = osm_walker::graph::StreetGraph::default();
+    graph.add_cell(cell::build_cell(FIXTURE_TILE, &tile));
+
+    c.bench_function("graph_overlay", |b| {
+        b.iter(|| mesh::build_graph_overlay(black_box(&graph), FIXTURE_TILE))
     });
 
     c.bench_function("road_mesh", |b| {

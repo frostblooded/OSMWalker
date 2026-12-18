@@ -754,3 +754,206 @@ fn a_segment_named_by_two_pieces_of_one_street_keeps_the_name() {
     assert_eq!(cell.ways.len(), 1);
     assert_eq!(cell.ways[0].name, "Vitosha");
 }
+
+#[test]
+fn links_agree_with_neighbors_and_count_edges() {
+    let graph = graph();
+    let mut directed = 0;
+    let mut levels = HashSet::new();
+
+    for id in graph.nodes() {
+        let mut links: Vec<NodeId> = graph.links(id).map(|(n, _)| n).collect();
+        let mut neighbors: Vec<NodeId> = graph.neighbors(id).map(|(n, _)| n).collect();
+        links.sort_unstable();
+        neighbors.sort_unstable();
+        assert_eq!(links, neighbors);
+        directed += links.len();
+        levels.extend(graph.links(id).map(|(_, level)| level));
+    }
+
+    assert_eq!(graph.edge_count(), directed / 2);
+    assert!(levels.iter().any(|&level| level != 0), "{levels:?}");
+}
+
+#[test]
+fn overlay_meshes_cover_each_cells_edges_and_nodes() {
+    let graph = graph();
+
+    for tile in [WEST, EAST] {
+        let nodes = graph.cell_nodes(tile);
+        let edges: usize = nodes
+            .iter()
+            .map(|&n| graph.links(n).filter(|&(m, _)| n < m).count())
+            .sum();
+        let (vertices, indices) = osm_walker::mesh::build_graph_overlay(&graph, tile);
+
+        assert!(nodes.len() > 1000, "{} nodes", nodes.len());
+        assert_eq!(vertices.len(), 4 * edges + 7 * nodes.len());
+        assert_eq!(indices.len(), 6 * edges + 18 * nodes.len());
+    }
+}
+
+#[test]
+fn only_nodes_on_the_outer_edges_are_incomplete() {
+    let graph = graph();
+    let units = UNITS as i64;
+    let (left, shared, right) = (
+        WEST.x as i64 * units,
+        EAST.x as i64 * units,
+        EAST.x as i64 * units + units,
+    );
+    let (top, bottom) = (WEST.y as i64 * units, WEST.y as i64 * units + units);
+    let (mut shared_nodes, mut outer_nodes) = (0, 0);
+
+    for id in graph.nodes() {
+        let (x, y) = node_units(id);
+        let outer = x == left || x == right || y == top || y == bottom;
+
+        if outer {
+            outer_nodes += 1;
+        } else if x == shared {
+            shared_nodes += 1;
+        }
+
+        assert_eq!(graph.is_complete(id), !outer, "node at {x}, {y}");
+    }
+
+    assert!(shared_nodes > 0 && outer_nodes > 0);
+}
+
+/// From an overlay mesh: each dot's centre colour and rim radius by position (bits of x, y),
+/// and how many edge corners (offset 0.75 px) there are of each colour.
+type Dots = HashMap<(u32, u32), ([u8; 4], f32)>;
+
+fn overlay_parts(graph: &StreetGraph, tile: TileId) -> (Dots, HashMap<[u8; 4], usize>) {
+    let (vertices, _) = osm_walker::mesh::build_graph_overlay(graph, tile);
+    let mut dots = HashMap::new();
+    let mut edge_corners = HashMap::new();
+
+    for (i, v) in vertices.iter().enumerate() {
+        let length = v.offset.length();
+        if length == 0.0 {
+            let rim = vertices[i + 1].offset.length();
+            dots.insert(
+                (v.position.x.to_bits(), v.position.y.to_bits()),
+                (v.color, rim),
+            );
+        } else if (length - osm_walker::mesh::OVERLAY_HALF_WIDTH).abs() < 1e-4 {
+            *edge_corners.entry(v.color).or_default() += 1;
+        }
+    }
+
+    (dots, edge_corners)
+}
+
+fn dot_key(tile: TileId, id: NodeId) -> (u32, u32) {
+    let (gx, gy) = node_units(id);
+    let x = ((gx as f64 - tile.x as f64 * UNITS) / UNITS) as f32;
+    let y = ((gy as f64 - tile.y as f64 * UNITS) / UNITS) as f32;
+    (x.to_bits(), y.to_bits())
+}
+
+fn rgba(rgb: u32) -> [u8; 4] {
+    osm_walker::style::hex(rgb).into()
+}
+
+fn level_rgba(level: i64) -> [u8; 4] {
+    use osm_walker::style::{GRAPH_BRIDGE, GRAPH_GROUND, GRAPH_TUNNEL};
+    rgba(match level {
+        ..0 => GRAPH_TUNNEL,
+        0 => GRAPH_GROUND,
+        _ => GRAPH_BRIDGE,
+    })
+}
+
+#[test]
+fn overlay_colours_and_sizes_follow_the_graph() {
+    use osm_walker::mesh::{JUNCTION_RADIUS, NODE_RADIUS};
+
+    let graph = graph();
+    let red = rgba(osm_walker::style::GRAPH_INCOMPLETE);
+    let (mut junctions, mut incomplete) = (0, 0);
+
+    for tile in [WEST, EAST] {
+        let (dots, edge_corners) = overlay_parts(&graph, tile);
+        let mut want_corners: HashMap<[u8; 4], usize> = HashMap::new();
+
+        for &n in graph.cell_nodes(tile) {
+            let links: Vec<(NodeId, i64)> = graph.links(n).collect();
+            let (color, radius) = dots[&dot_key(tile, n)];
+            let want_radius = if links.len() >= 3 {
+                junctions += 1;
+                JUNCTION_RADIUS
+            } else {
+                NODE_RADIUS
+            };
+            assert!(
+                (radius - want_radius).abs() < 1e-4,
+                "{n:?}: radius {radius}"
+            );
+
+            if graph.is_complete(n) {
+                let level = links.iter().map(|l| l.1).min_by_key(|l| l.abs()).unwrap();
+                assert_eq!(color, level_rgba(level), "{:?}", node_units(n));
+            } else {
+                incomplete += 1;
+                assert_eq!(color, red, "{:?}", node_units(n));
+            }
+
+            for &(m, level) in &links {
+                if n < m {
+                    *want_corners.entry(level_rgba(level)).or_default() += 4;
+                }
+            }
+        }
+
+        assert_eq!(edge_corners, want_corners);
+        assert!(
+            want_corners.len() >= 2,
+            "only ground edges: {want_corners:?}"
+        );
+    }
+
+    assert!(
+        junctions > 100 && incomplete > 10,
+        "{junctions} {incomplete}"
+    );
+}
+
+/// A node on the corner of four cells stays red in the first cell's mesh until the diagonal
+/// cell loads too, so a loaded cell must refresh its diagonal neighbours' meshes as well.
+#[test]
+fn a_corner_node_turns_complete_only_with_all_four_cells() {
+    use osm_walker::cell::{Way, node_id};
+
+    let corner = node_id(EAST.x as i64 * 4096, (WEST.y as i64 + 1) * 4096);
+    let inner = node_id(WEST.x as i64 * 4096 + 2000, WEST.y as i64 * 4096 + 2000);
+    let red = rgba(osm_walker::style::GRAPH_INCOMPLETE);
+    let empty = |tile| Cell {
+        tile,
+        ways: Vec::new(),
+    };
+    let below = |tile: TileId| TileId {
+        y: tile.y + 1,
+        ..tile
+    };
+
+    let mut graph = StreetGraph::default();
+    graph.add_cell(Cell {
+        tile: WEST,
+        ways: vec![Way {
+            name: String::new(),
+            level: 0,
+            nodes: vec![inner, corner],
+        }],
+    });
+    let corner_color = |graph: &StreetGraph| overlay_parts(graph, WEST).0[&dot_key(WEST, corner)].0;
+
+    for tile in [EAST, below(WEST)] {
+        graph.add_cell(empty(tile));
+        assert_eq!(corner_color(&graph), red);
+    }
+
+    graph.add_cell(empty(below(EAST)));
+    assert_eq!(corner_color(&graph), level_rgba(0));
+}

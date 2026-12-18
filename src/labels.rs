@@ -2,6 +2,7 @@
 //!
 //! Pure CPU work: text widths come from the caller, drawing is left to the app.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::PI;
 use std::ops::Range;
@@ -212,6 +213,23 @@ impl Placement {
             })
             .map(|(placed, _)| placed.moved(offset))
             .collect()
+    }
+}
+
+/// Text widths by (text, font size), measured once: they do not change with the zoom.
+#[derive(Default)]
+pub struct WidthCache(RefCell<HashMap<(String, u16), f32>>);
+
+impl WidthCache {
+    /// The cached width of `text` at `size`, from `measure` the first time.
+    pub fn width(&self, text: &str, size: u16, measure: impl Fn(&str, u16) -> f32) -> f32 {
+        if let Some(&width) = self.0.borrow().get(&(text.to_string(), size)) {
+            return width;
+        }
+
+        let width = measure(text, size);
+        self.0.borrow_mut().insert((text.to_string(), size), width);
+        width
     }
 }
 
@@ -658,6 +676,21 @@ mod tests {
     };
     /// The fixture tile's corner when its middle is on the middle of an 800x600 window at z17.
     const CENTRED: Vec2 = vec2(-624.0, -724.0);
+
+    #[test]
+    fn width_cache_measures_each_text_and_size_once() {
+        let cache = WidthCache::default();
+        let calls = std::cell::Cell::new(0);
+        let measure = |text: &str, size: u16| {
+            calls.set(calls.get() + 1);
+            text.len() as f32 * size as f32
+        };
+
+        assert_eq!(cache.width("ab", 10, measure), 20.0);
+        assert_eq!(cache.width("ab", 10, measure), 20.0);
+        assert_eq!(cache.width("ab", 11, measure), 22.0);
+        assert_eq!(calls.get(), 2);
+    }
 
     fn fixture() -> Vec<LabelCandidate> {
         let bytes = std::fs::read("tests/fixtures/14_9253_6039.pbf").unwrap();

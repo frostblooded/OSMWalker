@@ -1,10 +1,12 @@
-//! Debug builds only: a button in the top right that toggles an (empty for now) debug window.
+//! Debug builds only: a button in the top right that toggles a debug window with a
+//! "Show roads and nodes" checkbox for the street graph overlay and the graph's node and edge counts.
 
 use macroquad::prelude::*;
 use macroquad::ui::{
     hash, root_ui,
     widgets::{Button, Window},
 };
+use osm_walker::graph::StreetGraph;
 
 const BUTTON_SIZE: Vec2 = vec2(60.0, 24.0);
 const MARGIN: f32 = 4.0;
@@ -13,6 +15,8 @@ const WINDOW_SIZE: Vec2 = vec2(300.0, 400.0);
 #[derive(Default)]
 pub struct DebugUi {
     open: bool,
+    /// Whether the street graph overlay is on.
+    pub show_graph: bool,
     /// Screen width the window was last anchored for; 0 forces a re-anchor.
     anchored_width: f32,
 }
@@ -40,7 +44,8 @@ impl DebugUi {
         button_rect(screen_width()).contains(mouse) || root_ui().is_mouse_over(mouse)
     }
 
-    pub fn draw(&mut self) {
+    /// Below z14 the window says to zoom in, as the overlay is hidden there.
+    pub fn draw(&mut self, graph: &StreetGraph, zoom: f64) {
         let button = button_rect(screen_width());
         let mut ui = root_ui();
 
@@ -64,7 +69,15 @@ impl DebugUi {
             }
             Window::new(id, position, WINDOW_SIZE)
                 .label("Debug")
-                .ui(&mut ui, |_ui| {});
+                .ui(&mut ui, |ui| {
+                    ui.checkbox(hash!(), "Show roads and nodes", &mut self.show_graph);
+                    let (nodes, edges) = (graph.node_count(), graph.edge_count());
+                    ui.label(None, &format!("Nodes {nodes}  Edges {edges}"));
+
+                    if zoom < 14.0 {
+                        ui.label(None, "zoom in to see graph");
+                    }
+                });
         }
     }
 }

@@ -245,6 +245,11 @@ mod tests {
                 max_tiles: 20.0
             })
         );
+        // Bench mode adds per-zoom lines and the worst loading frame after the overall ones; the first `avg` wins.
+        let with_zooms = format!(
+            "{text}z13 avg 0.50 p95 0.60 max 0.70\nz18 avg 9.00 p95 9 max 9\nloading max 30.00 at z16\n"
+        );
+        assert_eq!(parse(&with_zooms), parse(text));
         assert_eq!(parse("frames 420\navg 0.96"), None);
         assert_eq!(parse("avg x p95 1 max 2 max_tiles 3"), None);
     }

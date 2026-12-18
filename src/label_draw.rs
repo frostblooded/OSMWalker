@@ -34,26 +34,70 @@ impl Icons {
 /// Every font size labels use.
 const SIZES: [u16; 5] = [11, 12, 13, 15, 18];
 
-/// Rasterises Latin and Cyrillic glyphs up front: macroquad drops text whose glyphs
-/// it first caches mid-frame, which would blank new labels for a frame (and in smoke screenshots).
-pub fn load_font() -> Font {
-    let font = load_ttf_font_from_bytes(include_bytes!("../assets/fonts/NotoSans-Regular.ttf"))
-        .expect("bundled font");
-    let characters: Vec<char> = (' '..='~')
-        .chain('\u{400}'..='\u{45f}')
-        .chain("„“”«»–—№".chars())
-        .collect();
+/// The label font, loaded twice. `common` has Latin and Cyrillic glyphs rasterised and uploaded
+/// before the first frame and never changes; texts with any other character use `rare`, which
+/// caches glyphs as they come. macroquad re-uploads a font's whole atlas texture when it caches a
+/// new glyph, which stalls that frame for 10 ms or more with the big atlas but costs little with the
+/// small one. Same font file and sizes, so both draw alike.
+pub struct LabelFont {
+    common: Font,
+    rare: Font,
+}
 
-    for size in SIZES {
-        let pixels = (size as f32 * miniquad::window::dpi_scale()).ceil() as u16;
-        font.populate_font_cache(&characters, pixels);
+impl LabelFont {
+    /// Up front because macroquad drops text whose glyphs it first caches mid-frame, which would
+    /// blank new labels for a frame (and in smoke screenshots).
+    pub fn load() -> Self {
+        let load = || {
+            load_ttf_font_from_bytes(include_bytes!("../assets/fonts/NotoSans-Regular.ttf"))
+                .expect("bundled font")
+        };
+        let common = load();
+        let characters: Vec<char> = (' '..='\u{45f}')
+            .chain(COMMON_EXTRA.chars())
+            .filter(|&c| is_common(c))
+            .collect();
+
+        for size in SIZES {
+            let pixels = (size as f32 * miniquad::window::dpi_scale()).ceil() as u16;
+            common.populate_font_cache(&characters, pixels);
+        }
+
+        // Off screen: only makes macroquad upload the atlas now, not in the first frame.
+        draw_text_ex(
+            " ",
+            -100.0,
+            -100.0,
+            TextParams {
+                font: Some(&common),
+                ..Default::default()
+            },
+        );
+
+        LabelFont {
+            common,
+            rare: load(),
+        }
     }
 
-    font
+    /// The font that measures and draws `text`.
+    pub fn for_text(&self, text: &str) -> &Font {
+        if text.chars().all(is_common) {
+            &self.common
+        } else {
+            &self.rare
+        }
+    }
+}
+
+const COMMON_EXTRA: &str = "„“”«»–—№";
+
+fn is_common(c: char) -> bool {
+    matches!(c, ' '..='~' | '\u{400}'..='\u{45f}') || COMMON_EXTRA.contains(c)
 }
 
 /// Draws placed labels, already in screen pixels.
-pub fn draw_labels(labels: &[(&LabelCandidate, Placed)], font: &Font, icons: &Icons) {
+pub fn draw_labels(labels: &[(&LabelCandidate, Placed)], font: &LabelFont, icons: &Icons) {
     for &(candidate, placed) in labels {
         match placed {
             Placed::Point {
@@ -91,12 +135,13 @@ pub fn draw_labels(labels: &[(&LabelCandidate, Placed)], font: &Font, icons: &Ic
     }
 }
 
-pub fn text_width(text: &str, font: &Font, size: u16) -> f32 {
-    measure_text(text, Some(font), size, 1.0).width
+pub fn text_width(text: &str, font: &LabelFont, size: u16) -> f32 {
+    measure_text(text, Some(font.for_text(text)), size, 1.0).width
 }
 
 /// Draws text centred on `centre` at `angle`, with a white halo.
-fn draw_halo_text(candidate: &LabelCandidate, font: &Font, centre: Vec2, angle: f32) {
+fn draw_halo_text(candidate: &LabelCandidate, font: &LabelFont, centre: Vec2, angle: f32) {
+    let font = font.for_text(&candidate.text);
     let direction = vec2(angle.cos(), angle.sin());
     let normal = vec2(-direction.y, direction.x);
     // macroquad rotates around the start of the baseline.
@@ -121,4 +166,17 @@ fn draw_halo_text(candidate: &LabelCandidate, font: &Font, centre: Vec2, angle: 
     }
 
     draw_text_ex(&candidate.text, origin.x, origin.y, params(candidate.color));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_common;
+
+    #[test]
+    fn latin_and_cyrillic_are_common_other_scripts_are_not() {
+        assert!("Sofia София „ул. №1“ – 2".chars().all(is_common));
+        assert!(!"Café".chars().all(is_common));
+        assert!(!"Σ".chars().all(is_common));
+        assert!(!"🖐".chars().all(is_common));
+    }
 }
