@@ -31,11 +31,95 @@ pub fn node_units(id: NodeId) -> (i64, i64) {
     ((id >> 32) as i64, (id & 0xffff_ffff) as i64)
 }
 
+/// The debug overlay's road groups: OpenMapTiles `class` values, with paths split by `subclass`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RoadClass {
+    Major,
+    Minor,
+    Service,
+    Track,
+    Rail,
+    Other,
+    Footway,
+    Steps,
+    Cycleway,
+    Pedestrian,
+    Bridleway,
+    Corridor,
+    Platform,
+    Path,
+}
+
+impl RoadClass {
+    /// Every group, in UI order; a group's index here is its `as usize`.
+    pub const ALL: [RoadClass; 14] = [
+        RoadClass::Major,
+        RoadClass::Minor,
+        RoadClass::Service,
+        RoadClass::Track,
+        RoadClass::Rail,
+        RoadClass::Other,
+        RoadClass::Footway,
+        RoadClass::Steps,
+        RoadClass::Cycleway,
+        RoadClass::Pedestrian,
+        RoadClass::Bridleway,
+        RoadClass::Corridor,
+        RoadClass::Platform,
+        RoadClass::Path,
+    ];
+
+    /// UI text, also the group's key in the debug config file.
+    pub fn label(self) -> &'static str {
+        match self {
+            RoadClass::Major => "Major",
+            RoadClass::Minor => "Minor",
+            RoadClass::Service => "Service",
+            RoadClass::Track => "Track",
+            RoadClass::Rail => "Rail/transit",
+            RoadClass::Other => "Other",
+            RoadClass::Footway => "Footway",
+            RoadClass::Steps => "Steps",
+            RoadClass::Cycleway => "Cycleway",
+            RoadClass::Pedestrian => "Pedestrian",
+            RoadClass::Bridleway => "Bridleway",
+            RoadClass::Corridor => "Corridor",
+            RoadClass::Platform => "Platform",
+            RoadClass::Path => "Path",
+        }
+    }
+
+    /// The group of a `transportation` feature; ramps (`_link`) and `_construction` go with their road.
+    pub fn of(class: &str, subclass: &str) -> RoadClass {
+        let class = class.strip_suffix("_construction").unwrap_or(class);
+        let class = class.strip_suffix("_link").unwrap_or(class);
+        match class {
+            "motorway" | "trunk" | "primary" | "secondary" | "tertiary" => RoadClass::Major,
+            "minor" => RoadClass::Minor,
+            "service" => RoadClass::Service,
+            "track" => RoadClass::Track,
+            "rail" | "transit" => RoadClass::Rail,
+            "path" => match subclass {
+                "footway" => RoadClass::Footway,
+                "steps" => RoadClass::Steps,
+                "cycleway" => RoadClass::Cycleway,
+                "pedestrian" => RoadClass::Pedestrian,
+                "bridleway" => RoadClass::Bridleway,
+                "corridor" => RoadClass::Corridor,
+                "platform" => RoadClass::Platform,
+                _ => RoadClass::Path,
+            },
+            _ => RoadClass::Other,
+        }
+    }
+}
+
 /// A run of street with one name at one level, as consecutive node ids.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Way {
     pub name: String,
     pub level: i64,
+    pub class: RoadClass,
     pub nodes: Vec<NodeId>,
 }
 
@@ -63,8 +147,10 @@ pub fn build_cell(tile: TileId, decoded: &DecodedTile) -> Cell {
             _ => 0,
         });
 
+        let class = RoadClass::of(&feature.class, &feature.subclass);
+
         for line in lines {
-            add_line(line, tile, level, &names, &mut ways);
+            add_line(line, tile, level, class, &names, &mut ways);
         }
     }
 
@@ -177,7 +263,14 @@ impl Names {
 }
 
 /// Adds the parts of `line` inside the tile as ways, one per run of same-named segments.
-fn add_line(line: &[Point], tile: TileId, level: i64, names: &Names, ways: &mut Vec<Way>) {
+fn add_line(
+    line: &[Point],
+    tile: TileId,
+    level: i64,
+    class: RoadClass,
+    names: &Names,
+    ways: &mut Vec<Way>,
+) {
     let mut run: Vec<NodeId> = Vec::new();
     let mut run_name = String::new();
     let mut flush = |run: &mut Vec<NodeId>, name: &str| {
@@ -185,6 +278,7 @@ fn add_line(line: &[Point], tile: TileId, level: i64, names: &Names, ways: &mut 
             ways.push(Way {
                 name: name.to_string(),
                 level,
+                class,
                 nodes: std::mem::take(run),
             });
         }
@@ -426,12 +520,14 @@ fn join_crossings(ways: Vec<Way>, tile: TileId) -> Vec<Way> {
 fn join_dead_ends(ways: Vec<Way>, tile: TileId) -> Vec<Way> {
     let mut degree: HashMap<NodeId, usize> = HashMap::new();
     let mut level_of: HashMap<NodeId, i64> = HashMap::new();
+    let mut class_of: HashMap<NodeId, RoadClass> = HashMap::new();
 
     for way in &ways {
         for pair in way.nodes.windows(2) {
             for &n in pair {
                 *degree.entry(n).or_default() += 1;
                 level_of.insert(n, way.level);
+                class_of.insert(n, way.class);
             }
         }
     }
@@ -481,6 +577,7 @@ fn join_dead_ends(ways: Vec<Way>, tile: TileId) -> Vec<Way> {
             links.push(Way {
                 name: String::new(),
                 level: level_of[&n],
+                class: class_of[&n],
                 nodes: vec![n, end],
             });
         } else {
@@ -769,6 +866,71 @@ mod tests {
         assert_eq!(snap_to_edge((4095.9, 2002.1)), (4096.0, 2004.0));
         assert_eq!(snap_to_edge((1001.0, 0.2)), (1000.0, 0.0));
         assert_eq!(snap_to_edge((3.0, 4096.0)), (4.0, 4096.0));
+    }
+
+    #[test]
+    fn road_class_groups_every_class() {
+        use RoadClass::*;
+        let cases = [
+            ("motorway", "", Major),
+            ("trunk_link", "", Major),
+            ("primary", "", Major),
+            ("secondary_construction", "", Major),
+            ("tertiary_link", "", Major),
+            ("minor", "", Minor),
+            ("minor_construction", "", Minor),
+            ("service", "", Service),
+            ("track", "", Track),
+            ("rail", "", Rail),
+            ("transit", "", Rail),
+            ("path", "footway", Footway),
+            ("path", "steps", Steps),
+            ("path", "cycleway", Cycleway),
+            ("path", "pedestrian", Pedestrian),
+            ("path", "bridleway", Bridleway),
+            ("path", "corridor", Corridor),
+            ("path", "platform", Platform),
+            ("path", "path", Path),
+            ("path", "", Path),
+            ("path_construction", "steps", Steps),
+            ("ferry", "", Other),
+            ("busway", "", Other),
+            ("raceway", "", Other),
+        ];
+        for (class, subclass, want) in cases {
+            assert_eq!(RoadClass::of(class, subclass), want, "{class} {subclass}");
+        }
+
+        let labels: std::collections::HashSet<_> = RoadClass::ALL.map(RoadClass::label).into();
+        assert_eq!(labels.len(), RoadClass::ALL.len());
+        for (i, class) in RoadClass::ALL.into_iter().enumerate() {
+            assert_eq!(class as usize, i);
+        }
+    }
+
+    #[test]
+    fn ways_and_dead_end_links_carry_their_class() {
+        let mut steps = road("path", "", None, &[(2000.0, 2001.0), (2000.0, 3000.0)]);
+        steps.subclass = "steps".into();
+        // A ground dead end 1 unit past the end of a bridge links to its end.
+        let bridge = road(
+            "primary",
+            "bridge",
+            None,
+            &[(1000.0, 2000.0), (2000.0, 2000.0)],
+        );
+        let stem = road("track", "", None, &[(2001.0, 2500.0), (2001.0, 2000.0)]);
+        let cell = cell_of(vec![bridge, stem]);
+        let link = cell
+            .ways
+            .iter()
+            .find(|w| w.nodes == [at(2001.0, 2000.0), at(2000.0, 2000.0)]);
+        assert_eq!(link.map(|w| w.class), Some(RoadClass::Track));
+        assert!(cell.ways.iter().any(|w| w.class == RoadClass::Major));
+
+        let cell = cell_of(vec![road("minor", "", None, &H), steps]);
+        let classes: Vec<_> = cell.ways.iter().map(|w| w.class).collect();
+        assert!(classes.contains(&RoadClass::Minor) && classes.contains(&RoadClass::Steps));
     }
 
     #[test]

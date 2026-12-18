@@ -127,6 +127,7 @@ mod tests {
                 .map(|nodes| Way {
                     name: String::new(),
                     level: 0,
+                    class: crate::cell::RoadClass::Minor,
                     nodes: nodes.to_vec(),
                 })
                 .collect(),

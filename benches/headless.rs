@@ -44,7 +44,7 @@ fn benches(c: &mut Criterion) {
     graph.add_cell(cell::build_cell(FIXTURE_TILE, &tile));
 
     c.bench_function("graph_overlay", |b| {
-        b.iter(|| mesh::build_graph_overlay(black_box(&graph), FIXTURE_TILE))
+        b.iter(|| mesh::build_graph_overlay(black_box(&graph), FIXTURE_TILE, &Default::default()))
     });
 
     c.bench_function("road_mesh", |b| {

@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 
 use crate::TileId;
-use crate::cell::{Cell, NodeId, UNITS, node_units};
+use crate::cell::{Cell, NodeId, RoadClass, UNITS, node_units};
 
 /// Equator length in metres.
 const EARTH_CIRCUMFERENCE_M: f64 = 40_075_016.7;
@@ -13,8 +13,8 @@ const CELL_ZOOM: u8 = 14;
 /// differs a little), so unmatched cuts this close on a shared edge are linked.
 const EDGE_MATCH: f64 = 6.0;
 
-/// A node on its cell's boundary, with the level and name of its way.
-type EdgeNode = (NodeId, i64, String);
+/// A node on its cell's boundary, with the level, name and class of its way.
+type EdgeNode = (NodeId, i64, String, RoadClass);
 
 /// Node ids are already well spread positions, so one multiply hashes them; SipHash made
 /// merging a cell and building its debug overlay several ms slower in debug builds.
@@ -41,8 +41,8 @@ type NodeMap<V> = HashMap<NodeId, V, BuildHasherDefault<NodeHasher>>;
 
 #[derive(Default)]
 pub struct StreetGraph {
-    /// node -> neighbour -> (street name, "" when unnamed; level).
-    adjacency: NodeMap<NodeMap<(String, i64)>>,
+    /// node -> neighbour -> (street name, "" when unnamed; level; class group).
+    adjacency: NodeMap<NodeMap<(String, i64, RoadClass)>>,
     cells: HashSet<TileId>,
     /// Loaded cell -> its way nodes, sorted, once each.
     cell_nodes: HashMap<TileId, Vec<NodeId>>,
@@ -58,8 +58,8 @@ impl StreetGraph {
         for way in &cell.ways {
             for pair in way.nodes.windows(2) {
                 if pair[0] != pair[1] {
-                    self.link(pair[0], pair[1], &way.name, way.level);
-                    self.link(pair[1], pair[0], &way.name, way.level);
+                    self.link(pair[0], pair[1], &way.name, way.level, way.class);
+                    self.link(pair[1], pair[0], &way.name, way.level, way.class);
                 }
             }
         }
@@ -76,9 +76,9 @@ impl StreetGraph {
         let edges: Vec<EdgeNode> = cell
             .ways
             .iter()
-            .flat_map(|way| way.nodes.iter().map(move |&n| (n, way.level, &way.name)))
-            .filter(|&(n, _, _)| on_boundary(node_units(n)))
-            .map(|(n, level, name)| (n, level, name.clone()))
+            .flat_map(|way| way.nodes.iter().map(move |&n| (n, way)))
+            .filter(|&(n, _)| on_boundary(node_units(n)))
+            .map(|(n, way)| (n, way.level, way.name.clone(), way.class))
             .collect();
 
         for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
@@ -107,7 +107,7 @@ impl StreetGraph {
         // Near misses pair only with near misses: a cut matched exactly is another line.
         let unmatched: Vec<&EdgeNode> = theirs.iter().filter(|e| !our_ids.contains(&e.0)).collect();
 
-        for (n, level, name) in ours {
+        for (n, level, name, class) in ours {
             if their_ids.contains(n) {
                 continue;
             }
@@ -126,23 +126,23 @@ impl StreetGraph {
                         .then((a.1.2 != *name).cmp(&(b.1.2 != *name)))
                 });
 
-            if let Some((_, (m, _, their_name))) = nearest {
+            if let Some((_, (m, _, their_name, _))) = nearest {
                 let name = if name == their_name {
                     name.as_str()
                 } else {
                     ""
                 };
-                self.link(*n, *m, name, *level);
-                self.link(*m, *n, name, *level);
+                self.link(*n, *m, name, *level, *class);
+                self.link(*m, *n, name, *level, *class);
             }
         }
     }
 
-    fn link(&mut self, a: NodeId, b: NodeId, name: &str, level: i64) {
+    fn link(&mut self, a: NodeId, b: NodeId, name: &str, level: i64, class: RoadClass) {
         let links = self.adjacency.entry(a).or_default();
         // A named edge wins over an unnamed copy of it.
         if (!name.is_empty() || !links.contains_key(&b))
-            && links.insert(b, (name.to_string(), level)).is_none()
+            && links.insert(b, (name.to_string(), level, class)).is_none()
         {
             self.directed_links += 1;
         }
@@ -153,16 +153,16 @@ impl StreetGraph {
             .get(&id)
             .into_iter()
             .flatten()
-            .map(|(&n, (name, _))| (n, name.as_str()))
+            .map(|(&n, (name, _, _))| (n, name.as_str()))
     }
 
-    /// Neighbours with the level of the edge to each.
-    pub fn links(&self, id: NodeId) -> impl Iterator<Item = (NodeId, i64)> + '_ {
+    /// Neighbours with the level and class group of the edge to each.
+    pub fn links(&self, id: NodeId) -> impl Iterator<Item = (NodeId, i64, RoadClass)> + '_ {
         self.adjacency
             .get(&id)
             .into_iter()
             .flatten()
-            .map(|(&n, &(_, level))| (n, level))
+            .map(|(&n, &(_, level, class))| (n, level, class))
     }
 
     /// The nodes of a loaded cell's ways, sorted; empty when the cell is not loaded.
@@ -243,7 +243,7 @@ pub fn distance_m(a: (f64, f64), b: (f64, f64)) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cell::{Way, node_id};
+    use crate::cell::{RoadClass, Way, node_id};
     use crate::world_fraction;
 
     const WEST: TileId = TileId {
@@ -259,6 +259,7 @@ mod tests {
             ways: vec![Way {
                 name: name.into(),
                 level: 0,
+                class: RoadClass::Minor,
                 nodes,
             }],
         }
@@ -286,6 +287,7 @@ mod tests {
         let way = |level, nodes| Way {
             name: String::new(),
             level,
+            class: RoadClass::Footway,
             nodes,
         };
         let west = Cell {
@@ -378,6 +380,7 @@ mod tests {
             ways: vec![Way {
                 name: String::new(),
                 level: 1,
+                class: RoadClass::Steps,
                 nodes: vec![a, b, a],
             }],
         };
@@ -385,8 +388,14 @@ mod tests {
         assert!(graph.cell_nodes(WEST).is_empty());
         graph.add_cell(bridge);
 
-        assert_eq!(graph.links(a).collect::<Vec<_>>(), vec![(b, 1)]);
-        assert_eq!(graph.links(b).collect::<Vec<_>>(), vec![(a, 1)]);
+        assert_eq!(
+            graph.links(a).collect::<Vec<_>>(),
+            vec![(b, 1, RoadClass::Steps)]
+        );
+        assert_eq!(
+            graph.links(b).collect::<Vec<_>>(),
+            vec![(a, 1, RoadClass::Steps)]
+        );
         assert_eq!(graph.edge_count(), 1);
         assert_eq!(graph.cell_nodes(WEST), &[a, b]);
         assert!(graph.cell_nodes(EAST).is_empty());
@@ -406,8 +415,13 @@ mod tests {
         let y0 = 6039 * 4096;
         let west_cut = node_id(9254 * 4096, y0 + 2068);
         let east_cut = node_id(9254 * 4096, y0 + 2064);
-        assert!(graph.links(west_cut).any(|link| link == (east_cut, -1)));
-        assert!(graph.links(east_cut).any(|link| link == (west_cut, -1)));
+        let link = (east_cut, -1, RoadClass::Footway);
+        assert!(graph.links(west_cut).any(|l| l == link));
+        assert!(
+            graph
+                .links(east_cut)
+                .any(|l| l == (west_cut, -1, RoadClass::Footway))
+        );
     }
 
     #[test]

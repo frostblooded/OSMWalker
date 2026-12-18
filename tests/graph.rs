@@ -2,8 +2,9 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use osm_walker::cell::{Cell, NodeId, UNITS, build_cell, node_units};
+use osm_walker::cell::{Cell, NodeId, RoadClass, UNITS, build_cell, node_units};
 use osm_walker::graph::{StreetGraph, distance_m, node_world};
+use osm_walker::mesh::GraphFilter;
 use osm_walker::route::{MAX_SEARCH_NODES, plan_route};
 use osm_walker::{Shape, TileId, decode_tile, tile_point_to_world};
 
@@ -762,13 +763,13 @@ fn links_agree_with_neighbors_and_count_edges() {
     let mut levels = HashSet::new();
 
     for id in graph.nodes() {
-        let mut links: Vec<NodeId> = graph.links(id).map(|(n, _)| n).collect();
+        let mut links: Vec<NodeId> = graph.links(id).map(|(n, _, _)| n).collect();
         let mut neighbors: Vec<NodeId> = graph.neighbors(id).map(|(n, _)| n).collect();
         links.sort_unstable();
         neighbors.sort_unstable();
         assert_eq!(links, neighbors);
         directed += links.len();
-        levels.extend(graph.links(id).map(|(_, level)| level));
+        levels.extend(graph.links(id).map(|(_, level, _)| level));
     }
 
     assert_eq!(graph.edge_count(), directed / 2);
@@ -783,9 +784,10 @@ fn overlay_meshes_cover_each_cells_edges_and_nodes() {
         let nodes = graph.cell_nodes(tile);
         let edges: usize = nodes
             .iter()
-            .map(|&n| graph.links(n).filter(|&(m, _)| n < m).count())
+            .map(|&n| graph.links(n).filter(|&(m, _, _)| n < m).count())
             .sum();
-        let (vertices, indices) = osm_walker::mesh::build_graph_overlay(&graph, tile);
+        let (vertices, indices) =
+            osm_walker::mesh::build_graph_overlay(&graph, tile, &GraphFilter::default());
 
         assert!(nodes.len() > 1000, "{} nodes", nodes.len());
         assert_eq!(vertices.len(), 4 * edges + 7 * nodes.len());
@@ -825,8 +827,12 @@ fn only_nodes_on_the_outer_edges_are_incomplete() {
 /// and how many edge corners (offset 0.75 px) there are of each colour.
 type Dots = HashMap<(u32, u32), ([u8; 4], f32)>;
 
-fn overlay_parts(graph: &StreetGraph, tile: TileId) -> (Dots, HashMap<[u8; 4], usize>) {
-    let (vertices, _) = osm_walker::mesh::build_graph_overlay(graph, tile);
+fn overlay_parts(
+    graph: &StreetGraph,
+    tile: TileId,
+    filter: &GraphFilter,
+) -> (Dots, HashMap<[u8; 4], usize>) {
+    let (vertices, _) = osm_walker::mesh::build_graph_overlay(graph, tile, filter);
     let mut dots = HashMap::new();
     let mut edge_corners = HashMap::new();
 
@@ -875,11 +881,11 @@ fn overlay_colours_and_sizes_follow_the_graph() {
     let (mut junctions, mut incomplete) = (0, 0);
 
     for tile in [WEST, EAST] {
-        let (dots, edge_corners) = overlay_parts(&graph, tile);
+        let (dots, edge_corners) = overlay_parts(&graph, tile, &GraphFilter::default());
         let mut want_corners: HashMap<[u8; 4], usize> = HashMap::new();
 
         for &n in graph.cell_nodes(tile) {
-            let links: Vec<(NodeId, i64)> = graph.links(n).collect();
+            let links: Vec<_> = graph.links(n).collect();
             let (color, radius) = dots[&dot_key(tile, n)];
             let want_radius = if links.len() >= 3 {
                 junctions += 1;
@@ -900,7 +906,7 @@ fn overlay_colours_and_sizes_follow_the_graph() {
                 assert_eq!(color, red, "{:?}", node_units(n));
             }
 
-            for &(m, level) in &links {
+            for &(m, level, _) in &links {
                 if n < m {
                     *want_corners.entry(level_rgba(level)).or_default() += 4;
                 }
@@ -944,10 +950,13 @@ fn a_corner_node_turns_complete_only_with_all_four_cells() {
         ways: vec![Way {
             name: String::new(),
             level: 0,
+            class: RoadClass::Minor,
             nodes: vec![inner, corner],
         }],
     });
-    let corner_color = |graph: &StreetGraph| overlay_parts(graph, WEST).0[&dot_key(WEST, corner)].0;
+    let corner_color = |graph: &StreetGraph| {
+        overlay_parts(graph, WEST, &GraphFilter::default()).0[&dot_key(WEST, corner)].0
+    };
 
     for tile in [EAST, below(WEST)] {
         graph.add_cell(empty(tile));
@@ -956,4 +965,53 @@ fn a_corner_node_turns_complete_only_with_all_four_cells() {
 
     graph.add_cell(empty(below(EAST)));
     assert_eq!(corner_color(&graph), level_rgba(0));
+}
+
+#[test]
+fn fixture_edges_carry_road_classes() {
+    let graph = graph();
+    let classes: HashSet<RoadClass> = graph
+        .nodes()
+        .flat_map(|n| graph.links(n).map(|(_, _, class)| class))
+        .collect();
+
+    for want in [RoadClass::Major, RoadClass::Minor, RoadClass::Footway] {
+        assert!(classes.contains(&want), "{classes:?}");
+    }
+}
+
+#[test]
+fn filtered_overlays_drop_hidden_edges_and_their_lone_nodes() {
+    use osm_walker::style::{GRAPH_BRIDGE, GRAPH_TUNNEL};
+
+    let graph = graph();
+    let (all, _) = osm_walker::mesh::build_graph_overlay(&graph, WEST, &GraphFilter::default());
+    let ground = GraphFilter {
+        levels: [false, true, false],
+        ..GraphFilter::default()
+    };
+    let (only_ground, _) = osm_walker::mesh::build_graph_overlay(&graph, WEST, &ground);
+    assert!(only_ground.len() < all.len());
+    assert!(
+        !only_ground
+            .iter()
+            .any(|v| v.color == rgba(GRAPH_BRIDGE) || v.color == rgba(GRAPH_TUNNEL))
+    );
+
+    let mut footway = GraphFilter {
+        classes: [false; RoadClass::ALL.len()],
+        ..GraphFilter::default()
+    };
+    footway.classes[RoadClass::Footway as usize] = true;
+    let (dots, _) = overlay_parts(&graph, WEST, &footway);
+    let with_footway: HashSet<(u32, u32)> = graph
+        .cell_nodes(WEST)
+        .iter()
+        .filter(|&&n| graph.links(n).any(|(_, _, c)| c == RoadClass::Footway))
+        .map(|&n| dot_key(WEST, n))
+        .collect();
+
+    assert!(!dots.is_empty());
+    assert!(dots.keys().all(|key| with_footway.contains(key)));
+    assert_eq!(dots.len(), with_footway.len());
 }

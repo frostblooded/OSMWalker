@@ -11,7 +11,7 @@ use macroquad::miniquad::{
 use macroquad::prelude::*;
 use osm_walker::TileId;
 use osm_walker::graph::StreetGraph;
-use osm_walker::mesh::build_graph_overlay;
+use osm_walker::mesh::{GraphFilter, build_graph_overlay};
 
 use crate::budget::Budget;
 use crate::render::{GpuMesh, TileTransform, Uniforms};
@@ -45,6 +45,8 @@ pub struct GraphOverlay {
     /// Cell -> its mesh (`None` when the cell has nothing to draw) and whether it is stale.
     /// Stale meshes stay drawn until rebuilt, so a neighbour loading never blanks a cell.
     meshes: HashMap<TileId, (Option<GpuMesh>, bool)>,
+    /// Which edges the meshes show.
+    filter: GraphFilter,
 }
 
 impl GraphOverlay {
@@ -89,6 +91,7 @@ impl GraphOverlay {
         GraphOverlay {
             pipeline,
             meshes: HashMap::new(),
+            filter: GraphFilter::default(),
         }
     }
 
@@ -104,6 +107,16 @@ impl GraphOverlay {
                 if let Some((_, stale)) = self.meshes.get_mut(&next) {
                     *stale = true;
                 }
+            }
+        }
+    }
+
+    /// A changed filter marks every mesh stale; they rebuild over the next frames like any stale mesh.
+    pub fn set_filter(&mut self, filter: GraphFilter) {
+        if filter != self.filter {
+            self.filter = filter;
+            for (_, stale) in self.meshes.values_mut() {
+                *stale = true;
             }
         }
     }
@@ -128,7 +141,7 @@ impl GraphOverlay {
                 continue;
             }
 
-            let (vertices, indices) = build_graph_overlay(graph, *tile);
+            let (vertices, indices) = build_graph_overlay(graph, *tile, &self.filter);
             let starts = vec![0, indices.len() as i32];
             let mesh = GpuMesh::from_buffers(&vertices, &indices, starts);
             self.meshes.insert(*tile, (mesh, false));

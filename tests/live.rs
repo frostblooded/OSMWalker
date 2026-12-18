@@ -114,6 +114,43 @@ fn app_keeps_running_in_normal_mode() {
     assert!(exited.is_none(), "app exited early with {exited:?}");
 }
 
+/// Debug builds only: the debug window's `debug_config.json` (in the working directory) is read at
+/// start, a corrupt one falls back to defaults without a crash, and nothing is written while
+/// the settings stay unchanged.
+#[cfg(debug_assertions)]
+#[test]
+fn debug_config_is_written_only_on_change() {
+    if !window_tests_enabled() {
+        return;
+    }
+    let run_in = |dir: &std::path::Path| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_osm_walker"))
+            .current_dir(dir)
+            .env_remove("OSM_WALKER_SMOKE_SCREENSHOT")
+            .env_remove("OSM_WALKER_BENCH")
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_secs(5));
+        let exited = child.try_wait().unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(exited.is_none(), "app exited early with {exited:?}");
+    };
+
+    let missing = fresh_dir("debug_config_missing");
+    run_in(&missing);
+    assert!(!missing.join("debug_config.json").exists());
+
+    let corrupt = fresh_dir("debug_config_corrupt");
+    let text = "{\"show_graph\": true, \"levels\": {\"Bridge\": ";
+    std::fs::write(corrupt.join("debug_config.json"), text).unwrap();
+    run_in(&corrupt);
+    assert_eq!(
+        std::fs::read_to_string(corrupt.join("debug_config.json")).unwrap(),
+        text
+    );
+}
+
 #[test]
 fn bench_mode_writes_stats_and_screenshots() {
     if !window_tests_enabled() {

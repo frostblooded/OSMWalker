@@ -86,7 +86,7 @@ async fn main() {
     let fps_size = measure_text("FPS 000", None, 16, 1.0);
     let mut fps = FpsCounter::default();
     #[cfg(debug_assertions)]
-    let mut debug_ui = show_fps.then(debug_ui::DebugUi::default);
+    let mut debug_ui = show_fps.then(debug_ui::DebugUi::load);
     #[cfg(debug_assertions)]
     let force_overlay = bench.is_some() && std::env::var_os(bench::BENCH_OVERLAY_ENV).is_some();
     #[cfg(debug_assertions)]
@@ -259,7 +259,9 @@ async fn main() {
 
         #[cfg(debug_assertions)]
         if let Some(overlay) = &mut overlay {
-            let wanted = force_overlay || debug_ui.as_ref().is_some_and(|ui| ui.show_graph);
+            let wanted = force_overlay || debug_ui.as_ref().is_some_and(|ui| ui.show_graph());
+            // Bench mode has no debug window, so it always draws every edge.
+            overlay.set_filter(debug_ui.as_ref().map(|ui| ui.filter()).unwrap_or_default());
 
             // Below z14 the visible tiles are not cells, and the graph would be a blur.
             if wanted && draw_view.zoom >= 14.0 {
