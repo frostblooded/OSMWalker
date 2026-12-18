@@ -26,7 +26,8 @@ cargo build
 cargo run
 cargo test
 cargo test --test tiles
-cargo test --test live
+cargo test --test live                # network only; window tests skip
+$env:OSM_WALKER_WINDOW_TESTS="1"; cargo test --test live   # also the tests that open the app window
 $env:OSM_WALKER_BENCH="target/bench.txt"; cargo run --release   # frame time bench, output under target/
 $env:OSM_WALKER_BENCH="target/bench.txt"; $env:OSM_WALKER_BENCH_OVERLAY="1"; cargo run   # same, debug, graph overlay on
 cargo frames                          # bench mode 3x in debug and release, median table vs the baseline
@@ -36,7 +37,7 @@ cargo clippy --all-targets
 cargo fmt
 ```
 
-`tests/tiles.rs` and `tests/graph.rs` run offline against `tests/fixtures/` (`tests/graph.rs` merges the neighbouring Sofia tiles 14/9253/6039 and 14/9254/6039). `tests/live.rs` needs the network and a display: it downloads a real tile and runs the real app in smoke mode, then checks its screenshot, and runs bench mode.
+`tests/tiles.rs` and `tests/graph.rs` run offline against `tests/fixtures/` (`tests/graph.rs` merges the neighbouring Sofia tiles 14/9253/6039 and 14/9254/6039). `tests/live.rs` needs the network: it downloads a real tile and builds a cell from it. Its window tests (the real app in smoke mode with a screenshot check, normal mode, bench mode, the bench overlay) need a display and return early unless `OSM_WALKER_WINDOW_TESTS=1`, so a plain `cargo test` opens no window. Run them when a change touches drawing, the window, input, the debug UI, smoke or bench mode.
 
 ## How to work here
 

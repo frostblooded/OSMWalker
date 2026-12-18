@@ -1,4 +1,5 @@
 //! Tests against the real OpenFreeMap servers and the real window app. They need network access.
+//! The window tests are skipped unless `OSM_WALKER_WINDOW_TESTS=1`, so a plain `cargo test` opens no window.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -13,6 +14,15 @@ const SOFIA_TILE: TileId = TileId {
     x: 9253,
     y: 6039,
 };
+
+/// Whether tests that open the app window should run; prints a note when they are skipped.
+fn window_tests_enabled() -> bool {
+    let on = std::env::var("OSM_WALKER_WINDOW_TESTS").is_ok_and(|v| v == "1");
+    if !on {
+        eprintln!("skipped: opens a window; set OSM_WALKER_WINDOW_TESTS=1 to run");
+    }
+    on
+}
 
 fn fresh_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join("osm_walker_tests").join(name);
@@ -55,6 +65,9 @@ fn fetcher_downloads_decodes_and_caches_a_tile() {
 
 #[test]
 fn app_renders_streets_in_a_window() {
+    if !window_tests_enabled() {
+        return;
+    }
     let screenshot = fresh_dir("app").join("screen.png");
 
     let status = Command::new(env!("CARGO_BIN_EXE_osm_walker"))
@@ -84,6 +97,9 @@ fn app_renders_streets_in_a_window() {
 /// Normal mode (FPS counter, debug UI in debug builds) has no exit of its own; it must keep running.
 #[test]
 fn app_keeps_running_in_normal_mode() {
+    if !window_tests_enabled() {
+        return;
+    }
     let mut child = Command::new(env!("CARGO_BIN_EXE_osm_walker"))
         .env_remove("OSM_WALKER_SMOKE_SCREENSHOT")
         .env_remove("OSM_WALKER_BENCH")
@@ -100,6 +116,9 @@ fn app_keeps_running_in_normal_mode() {
 
 #[test]
 fn bench_mode_writes_stats_and_screenshots() {
+    if !window_tests_enabled() {
+        return;
+    }
     let dir = fresh_dir("bench");
     let stats_path = dir.join("bench.txt");
 
@@ -175,6 +194,9 @@ fn near(pixel: &[u8; 4], rgb: u32) -> bool {
 #[cfg(debug_assertions)]
 #[test]
 fn bench_overlay_draws_the_graph() {
+    if !window_tests_enabled() {
+        return;
+    }
     let dir = fresh_dir("bench_overlay");
     let stats_path = dir.join("bench.txt");
 

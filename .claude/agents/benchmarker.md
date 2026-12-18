@@ -74,7 +74,7 @@ The frames baseline is specific to this PC. If any command above is missing or b
 ## Rules
 
 - The look must stay the same unless the task says otherwise. Compare bench screenshots against references taken before the change.
-- Keep `cargo test`, `cargo test --test live`, `cargo clippy --all-targets` (zero warnings) and `cargo fmt` passing.
+- Keep `cargo test`, `$env:OSM_WALKER_WINDOW_TESTS="1"; cargo test --test live` (the window and bench tests), `cargo clippy --all-targets` (zero warnings) and `cargo fmt` passing.
 - Remove temporary timers and debug code before you finish.
 - Do not commit.
 
