@@ -67,6 +67,15 @@ fn state_of(graph: &StreetGraph, tile: TileId, state: &TileState) -> CellState {
     classify(graph.has_cell(tile), Some(Fetch::of(state)))
 }
 
+/// Any z14 tile's state, requested or not.
+pub fn cell_state(
+    tiles: &HashMap<TileId, TileState>,
+    graph: &StreetGraph,
+    tile: TileId,
+) -> CellState {
+    classify(graph.has_cell(tile), tiles.get(&tile).map(Fetch::of))
+}
+
 /// What the Tiles page shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TileCounts {
@@ -250,6 +259,12 @@ mod tests {
                 on_screen: visible.len(),
             }
         );
+
+        let state = |tile| cell_state(&tiles, &graph, tile);
+        assert_eq!(state(visible[0]), CellState::InGraph);
+        assert_eq!(state(visible[1]), CellState::Failed);
+        assert_eq!(state(TileId { z: 14, x: 0, y: 0 }), CellState::Loading);
+        assert_eq!(state(TileId { z: 14, x: 1, y: 1 }), CellState::NotRequested);
 
         let far = super::counts(&tiles, &graph, &sofia(2.0), SCREEN);
         assert_eq!(far.not_requested, None);

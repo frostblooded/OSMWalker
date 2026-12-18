@@ -193,29 +193,7 @@ impl StreetGraph {
     /// True when every cell the node touches is loaded, so all its links are known.
     /// A node on a cell edge needs the cells on both sides.
     pub fn is_complete(&self, id: NodeId) -> bool {
-        let units = UNITS as i64;
-        // The cells on both sides of a coordinate on a cell edge, else its one cell (twice).
-        let around = |g: i64| {
-            let cell = g.div_euclid(units);
-            let first = if g.rem_euclid(units) == 0 {
-                cell - 1
-            } else {
-                cell
-            };
-            [first, cell]
-        };
-        let (gx, gy) = node_units(id);
-        let ys = around(gy);
-
-        around(gx).into_iter().all(|x| {
-            ys.iter().all(|&y| {
-                self.cells.contains(&TileId {
-                    z: CELL_ZOOM,
-                    x: x as u32,
-                    y: y as u32,
-                })
-            })
-        })
+        node_cells(id).iter().all(|tile| self.cells.contains(tile))
     }
 
     /// The node closest to a world fraction, or None in an empty graph.
@@ -232,6 +210,35 @@ impl StreetGraph {
     pub fn node_count(&self) -> usize {
         self.adjacency.len()
     }
+}
+
+/// The z14 cells a node touches: 1 inside a cell, 2 on a cell edge, 4 on a cell corner.
+/// Cells off the world's edge are left out (no wrapping).
+pub fn node_cells(id: NodeId) -> Vec<TileId> {
+    let units = UNITS as i64;
+    let count = 1i64 << CELL_ZOOM;
+    // The cells on both sides of a coordinate on a cell edge, else its one cell.
+    let around = |g: i64| {
+        let cell = g.div_euclid(units);
+        let mut cells = vec![cell];
+        if g.rem_euclid(units) == 0 {
+            cells.insert(0, cell - 1);
+        }
+        cells.retain(|c| (0..count).contains(c));
+        cells
+    };
+    let (gx, gy) = node_units(id);
+    let ys = around(gy);
+    around(gx)
+        .into_iter()
+        .flat_map(|x| {
+            ys.iter().map(move |&y| TileId {
+                z: CELL_ZOOM,
+                x: x as u32,
+                y: y as u32,
+            })
+        })
+        .collect()
 }
 
 /// A node's position as a world fraction.
@@ -303,6 +310,23 @@ mod tests {
 
         graph.add_cell(cell(EAST, vec![edge, node_id(9254 * 4096 + 5, y)], ""));
         assert!(graph.is_complete(edge));
+    }
+
+    #[test]
+    fn node_cells_inside_on_an_edge_and_on_a_corner() {
+        let (x0, y0) = (9253 * 4096, 6039 * 4096);
+        let south = TileId { y: 6040, ..WEST };
+        let south_east = TileId { x: 9254, ..south };
+        assert_eq!(node_cells(node_id(x0 + 5, y0 + 5)), vec![WEST]);
+        assert_eq!(node_cells(node_id(x0 + 4096, y0 + 5)), vec![WEST, EAST]);
+        assert_eq!(node_cells(node_id(x0 + 5, y0 + 4096)), vec![WEST, south]);
+        assert_eq!(
+            node_cells(node_id(x0 + 4096, y0 + 4096)),
+            vec![WEST, south, EAST, south_east]
+        );
+        // The world's corner has no cells beyond it.
+        let origin = TileId { z: 14, x: 0, y: 0 };
+        assert_eq!(node_cells(node_id(0, 0)), vec![origin]);
     }
 
     /// A line from (3000, 2000) in WEST to (1000, 2000) in EAST whose two copies cut the shared

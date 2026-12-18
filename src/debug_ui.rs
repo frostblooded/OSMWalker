@@ -3,7 +3,8 @@
 //! edge counts, a colour legend and level and road class filters. The page, the switch and the
 //! filters are saved to `debug_config.json` in the working directory whenever they change.
 //! The Pathfind page picks a start and end on the map and draws the shortest path between them
-//! over the road types it allows; its snap distance and filter are saved too.
+//! over the road types it allows, loading the z14 tiles the search reaches (up to a tile limit
+//! per press); its snap distance, tile limit and filter are saved too.
 //! The Tiles page switches the z14 tile state overlay (`tile_overlay`), shows a colour legend
 //! with a count per state, and loads every z14 tile on screen; its switch is saved too.
 
@@ -17,7 +18,9 @@ use osm_walker::graph::StreetGraph;
 use osm_walker::mesh::{BRIDGE, GROUND, GraphFilter, TUNNEL};
 use osm_walker::route::{self, MAX_SEARCH_NODES, Path, Snap, Stop};
 use osm_walker::style;
+use osm_walker::{TileId, graph};
 use serde_json::{Map, Value};
+use std::collections::HashSet;
 
 use crate::tile_overlay::{CellState, MAX_ON_SCREEN, TileCounts};
 
@@ -63,13 +66,18 @@ pub struct PathSettings {
     pub snap_m: f64,
     /// Which edges the search may use.
     pub filter: GraphFilter,
+    /// Most z14 tiles one Start pathfind press may request.
+    pub tile_limit: usize,
 }
+
+pub const DEFAULT_TILE_LIMIT: usize = 200;
 
 impl Default for PathSettings {
     fn default() -> Self {
         PathSettings {
             snap_m: 25.0,
             filter: GraphFilter::default(),
+            tile_limit: DEFAULT_TILE_LIMIT,
         }
     }
 }
@@ -128,6 +136,10 @@ fn read_filter(json: &Value, filter: &mut GraphFilter) {
 pub fn config_json(settings: &Settings) -> String {
     let mut pathfind = filter_json(&settings.pathfind.filter);
     pathfind.insert("snap_m".to_string(), settings.pathfind.snap_m.into());
+    pathfind.insert(
+        "tile_limit".to_string(),
+        settings.pathfind.tile_limit.into(),
+    );
     let mut json = Map::from_iter([
         ("page".to_string(), settings.page.label().into()),
         ("show_graph".to_string(), settings.show_graph.into()),
@@ -141,6 +153,11 @@ pub fn config_json(settings: &Settings) -> String {
 /// A snap distance from text: a finite number of metres, at least 0.
 fn parse_snap(value: Option<f64>) -> Option<f64> {
     value.filter(|m| m.is_finite() && *m >= 0.0)
+}
+
+/// A tile limit from text: a whole number, at least 0.
+fn parse_limit(text: &str) -> Option<usize> {
+    text.trim().parse().ok()
 }
 
 /// Settings from a config file's text; anything missing, mistyped or unreadable keeps its default.
@@ -161,6 +178,9 @@ pub fn parse_config(text: &str) -> Settings {
     let pathfind = &json["pathfind"];
     if let Some(snap_m) = parse_snap(pathfind["snap_m"].as_f64()) {
         settings.pathfind.snap_m = snap_m;
+    }
+    if let Some(limit) = pathfind["tile_limit"].as_u64() {
+        settings.pathfind.tile_limit = usize::try_from(limit).unwrap_or(usize::MAX);
     }
     read_filter(pathfind, &mut settings.pathfind.filter);
 
@@ -185,6 +205,9 @@ pub struct DebugUi {
 const CLICK_SLOP: f32 = 4.0;
 /// Characters per line of the Pathfind page's message.
 const MESSAGE_WIDTH: usize = 32;
+/// Width of the progress and share bars, and where right-aligned counts end.
+const BAR_WIDTH: f32 = 260.0;
+const ROW_END: f32 = BAR_WIDTH;
 
 pub fn is_click(press: Vec2, release: Vec2) -> bool {
     press.distance(release) <= CLICK_SLOP
@@ -211,14 +234,214 @@ pub struct Run {
 #[derive(Default)]
 pub struct Pathfind {
     snap_text: String,
+    limit_text: String,
     /// The point the next map click sets.
     picking: Option<End>,
     /// Start and end as clicked, in world fractions.
     pub points: [Option<(f64, f64)>; 2],
     pub run: Option<Run>,
+    /// The run still loading tiles, if any.
+    loader: Option<Loader>,
+    /// Tiles the last run requested and its limit, for the progress bar.
+    progress: Option<(usize, usize)>,
+    /// Every tile pathfind requested this session, for the Tiles page.
+    requested: HashSet<TileId>,
+}
+
+/// What the run needs next.
+#[derive(Debug, PartialEq)]
+pub enum Step {
+    /// Tiles it waits for are still loading.
+    Wait,
+    /// Request these tiles, then wait for them.
+    Fetch(Vec<TileId>),
+    /// The run is over; its message says why.
+    Done,
+}
+
+/// A Start pathfind press that keeps loading the z14 tiles its search stops at, with the
+/// settings and points it was started with.
+#[derive(Debug)]
+pub struct Loader {
+    settings: PathSettings,
+    points: [(f64, f64); 2],
+    /// Tiles this run requested or re-requested; counted against the tile limit.
+    fetched: HashSet<TileId>,
+    /// Failed tiles already re-requested once.
+    retried: HashSet<TileId>,
+    /// Tiles the next search needs; it runs once none of them is loading.
+    waiting: Vec<TileId>,
+}
+
+/// " (partial path)" when `run` has a path to show, else "".
+fn partial(run: &Run) -> &'static str {
+    if run.path.as_ref().is_some_and(|p| !p.points.is_empty()) {
+        " (partial path)"
+    } else {
+        ""
+    }
+}
+
+const LOADING: &str = "Loading tiles";
+
+impl Loader {
+    pub fn new(settings: PathSettings, points: [(f64, f64); 2]) -> Self {
+        Loader {
+            settings,
+            points,
+            fetched: HashSet::new(),
+            retried: HashSet::new(),
+            waiting: Vec::new(),
+        }
+    }
+
+    /// Searches again once nothing it waits for is loading, then works out which tiles the
+    /// search lacks: those under the snap radius of a point that found no road, else the cells
+    /// around the incomplete node it stopped at. A failed tile it waits for is re-requested once
+    /// (on the next search that needs it). `run` gets the latest path and message.
+    pub fn step(
+        &mut self,
+        graph: &StreetGraph,
+        state: impl Fn(TileId) -> CellState,
+        run: &mut Run,
+    ) -> Step {
+        if self.waiting.iter().any(|&t| state(t) == CellState::Loading) {
+            return Step::Wait;
+        }
+        *run = run_pathfind(graph, &self.settings, self.points.map(Some));
+
+        let mut missing: Vec<TileId> = match &run.path {
+            None => {
+                let unsnapped = self.points.iter().zip(&run.snaps);
+                let mut cells: Vec<TileId> = unsnapped
+                    .filter(|(_, snap)| snap.is_none())
+                    .flat_map(|(&p, _)| route::snap_cells(p, self.settings.snap_m))
+                    .collect();
+                cells.sort_unstable_by_key(|t| (t.x, t.y));
+                cells.dedup();
+                cells
+            }
+            Some(path) if path.stop == Stop::Incomplete => {
+                path.last.map(graph::node_cells).unwrap_or_default()
+            }
+            Some(_) => Vec::new(),
+        };
+        missing.retain(|&t| state(t) != CellState::InGraph);
+        if missing.is_empty() {
+            return Step::Done;
+        }
+
+        let failed_twice = missing
+            .iter()
+            .find(|&&t| state(t) == CellState::Failed && self.retried.contains(&t));
+        if let Some(t) = failed_twice {
+            run.message = format!(
+                "Tile {}/{}/{} failed to load{}",
+                t.z,
+                t.x,
+                t.y,
+                partial(run)
+            );
+            return Step::Done;
+        }
+
+        let to_fetch: Vec<TileId> = missing
+            .iter()
+            .copied()
+            .filter(|&t| matches!(state(t), CellState::NotRequested | CellState::Failed))
+            .collect();
+        let new = to_fetch
+            .iter()
+            .filter(|t| !self.fetched.contains(t))
+            .count();
+        let limit = self.settings.tile_limit;
+        if self.fetched.len() + new > limit {
+            run.message = format!("Tile limit of {limit} reached{}", partial(run));
+            return Step::Done;
+        }
+
+        for &t in &to_fetch {
+            if state(t) == CellState::Failed {
+                self.retried.insert(t);
+            }
+            self.fetched.insert(t);
+        }
+        self.waiting = missing;
+        run.message = LOADING.to_string();
+        if to_fetch.is_empty() {
+            Step::Wait
+        } else {
+            Step::Fetch(to_fetch)
+        }
+    }
 }
 
 impl Pathfind {
+    /// Start pathfind: with both points set, a run that loads tiles as it goes, searching first
+    /// on the next `step`; else the "set start and end" message.
+    fn start(&mut self, graph: &StreetGraph, settings: &PathSettings) {
+        self.loader = None;
+        self.progress = None;
+        let [Some(start), Some(end)] = self.points else {
+            self.run = Some(run_pathfind(graph, settings, self.points));
+            return;
+        };
+        self.loader = Some(Loader::new(*settings, [start, end]));
+        self.progress = Some((0, settings.tile_limit));
+        self.run = Some(Run {
+            snaps: [None, None],
+            path: None,
+            message: LOADING.to_string(),
+        });
+    }
+
+    /// One step of the loading run, if there is one; returns the tiles to request.
+    fn step(&mut self, graph: &StreetGraph, state: impl Fn(TileId) -> CellState) -> Vec<TileId> {
+        let (Some(loader), Some(run)) = (&mut self.loader, &mut self.run) else {
+            return Vec::new();
+        };
+        let step = loader.step(graph, state, run);
+        self.progress = Some((loader.fetched.len(), loader.settings.tile_limit));
+        match step {
+            Step::Wait => Vec::new(),
+            Step::Fetch(tiles) => {
+                self.requested.extend(&tiles);
+                tiles
+            }
+            Step::Done => {
+                self.loader = None;
+                Vec::new()
+            }
+        }
+    }
+
+    /// Cancel: stops loading and keeps the path so far.
+    fn cancel(&mut self) {
+        if self.loader.take().is_some()
+            && let Some(run) = &mut self.run
+        {
+            run.message = format!("Cancelled{}", partial(run));
+        }
+    }
+
+    /// Clear path: stops the run and wipes its result; the points stay.
+    fn clear_path(&mut self) {
+        self.loader = None;
+        self.run = None;
+        self.progress = None;
+    }
+
+    /// Clear path, start, end.
+    fn clear_all(&mut self) {
+        self.clear_path();
+        self.points = [None, None];
+        self.picking = None;
+    }
+
+    pub fn loading(&self) -> bool {
+        self.loader.is_some()
+    }
+
     /// The Set start / Set end button: picks `end`, or stops picking if it already was.
     fn toggle_pick(&mut self, end: End) {
         self.picking = (self.picking != Some(end)).then_some(end);
@@ -411,6 +634,7 @@ impl DebugUi {
             skin: None,
             pathfind: Pathfind {
                 snap_text: settings.pathfind.snap_m.to_string(),
+                limit_text: settings.pathfind.tile_limit.to_string(),
                 ..Pathfind::default()
             },
             load_visible: false,
@@ -460,6 +684,16 @@ impl DebugUi {
     /// Start and end as clicked, and the last pathfind result, for drawing on the map.
     pub fn pathfind(&self) -> &Pathfind {
         &self.pathfind
+    }
+
+    /// Advances a loading pathfind run; returns the z14 tiles to request now. `state` gives
+    /// any z14 tile's state. The search runs only once no tile it waits for is loading.
+    pub fn step_pathfind(
+        &mut self,
+        graph: &StreetGraph,
+        state: impl Fn(TileId) -> CellState,
+    ) -> Vec<TileId> {
+        self.pathfind.step(graph, state)
     }
 
     /// Takes this frame's input for picking: Esc or a right press cancels, `map_click` (a world
@@ -515,7 +749,10 @@ impl DebugUi {
                     match settings.page {
                         Page::Graph => graph_page(ui, settings, graph, zoom),
                         Page::Pathfind => pathfind_page(ui, settings, pathfind, graph),
-                        Page::Tiles => *load_visible |= tiles_page(ui, settings, tiles),
+                        Page::Tiles => {
+                            let by_pathfind = pathfind.requested.len();
+                            *load_visible |= tiles_page(ui, settings, tiles, by_pathfind)
+                        }
                     }
                     ui.pop_skin();
                 });
@@ -549,57 +786,140 @@ fn filter_sections(ui: &mut Ui, filter: &mut GraphFilter) {
     filter_section(ui, "Paths", &mut filter.classes, &class_items[FIRST_PATH..]);
 }
 
-/// Searches only when Start pathfind is pressed; the result stays until the next press or Clear.
-fn pathfind_page(ui: &mut Ui, settings: &mut Settings, state: &mut Pathfind, graph: &StreetGraph) {
-    if ui.button(None, "Set start") {
-        state.toggle_pick(End::Start);
-    }
-    ui.same_line(0.0);
-    if ui.button(None, "Set end") {
-        state.toggle_pick(End::End);
-    }
-    ui.label(
-        None,
-        &format!(
-            "Start: {}   End: {}",
-            state.status(End::Start),
-            state.status(End::End)
-        ),
-    );
-
-    InputText::new(hash!())
-        .label("Snap distance (m)")
+/// A text field for a saved setting: `parse` turns its text into the value, else "invalid".
+fn setting_field<T>(
+    ui: &mut Ui,
+    id: u64,
+    label: &str,
+    text: &mut String,
+    value: &mut T,
+    parse: impl Fn(&str) -> Option<T>,
+) {
+    InputText::new(id)
+        .label(label)
         .size(vec2(200.0, 19.0))
         .ratio(0.35)
-        .ui(ui, &mut state.snap_text);
-    match parse_snap(state.snap_text.trim().parse().ok()) {
-        Some(snap_m) => settings.pathfind.snap_m = snap_m,
+        .ui(ui, text);
+    match parse(text) {
+        Some(parsed) => *value = parsed,
         None => {
             ui.same_line(220.0);
             ui.label(None, "invalid");
         }
     }
+}
 
+/// A thin bar `BAR_WIDTH` wide split into `parts` (share, colour); an empty bar is grey.
+fn share_bar(ui: &mut Ui, parts: &[(f32, u32)]) {
+    let at = ui.canvas().request_space(vec2(BAR_WIDTH, 8.0));
+    let total: f32 = parts.iter().map(|p| p.0).sum();
+    let back = Rect::new(at.x, at.y + 1.0, BAR_WIDTH, 6.0);
+    ui.canvas().rect(back, None, LIGHTGRAY);
+    let mut x = at.x;
+    for &(share, rgb) in parts.iter().filter(|_| total > 0.0) {
+        let w = BAR_WIDTH * share / total;
+        ui.canvas()
+            .rect(Rect::new(x, at.y + 1.0, w, 6.0), None, style::hex(rgb));
+        x += w;
+    }
+}
+
+/// `text` right-aligned at `ROW_END` on the current line.
+fn right_label(ui: &mut Ui, text: &str) {
+    let width = ui.calc_size(text).x;
+    ui.same_line(ROW_END - width);
+    ui.label(None, text);
+}
+
+/// Numbered steps: points, settings, run. Searches only on Start pathfind; then the run loads
+/// tiles each frame (`DebugUi::step_pathfind`) until it ends, is cancelled or cleared.
+fn pathfind_page(ui: &mut Ui, settings: &mut Settings, state: &mut Pathfind, graph: &StreetGraph) {
+    ui.label(None, "1 Points");
+    for (end, label) in [(End::Start, "Set start"), (End::End, "Set end")] {
+        if ui.button(None, label) {
+            state.toggle_pick(end);
+        }
+        ui.same_line(80.0);
+        ui.label(None, state.status(end));
+    }
+
+    ui.separator();
+    ui.label(None, "2 Settings");
+    let path = &mut settings.pathfind;
+    setting_field(
+        ui,
+        hash!(),
+        "Snap (m)",
+        &mut state.snap_text,
+        &mut path.snap_m,
+        |t| parse_snap(t.trim().parse().ok()),
+    );
+    let limit = &mut path.tile_limit;
+    setting_field(
+        ui,
+        hash!(),
+        "Tile limit",
+        &mut state.limit_text,
+        limit,
+        parse_limit,
+    );
+
+    ui.separator();
+    ui.label(None, "3 Run");
     if ui.button(None, "Start pathfind") {
-        state.run = Some(run_pathfind(graph, &settings.pathfind, state.points));
+        state.start(graph, &settings.pathfind);
     }
-    ui.same_line(0.0);
-    if ui.button(None, "Clear") {
-        state.points = [None, None];
-        state.picking = None;
-        state.run = None;
+    if state.loading() {
+        ui.same_line(0.0);
+        if ui.button(None, "Cancel") {
+            state.cancel();
+        }
     }
-
+    if let Some((n, limit)) = state.progress {
+        let arrived = state
+            .run
+            .as_ref()
+            .and_then(|run| run.path.as_ref())
+            .is_some_and(|path| path.stop == Stop::Arrived);
+        let rgb = if state.loading() {
+            style::TILE_LOADING
+        } else if arrived {
+            style::TILE_IN_GRAPH
+        } else {
+            // Cancelled, limit, failed tile, no route or budget: macroquad's GRAY.
+            0x828282
+        };
+        let done = n.min(limit) as f32;
+        // The rest in macroquad's LIGHTGRAY, the bar's empty colour.
+        share_bar(ui, &[(done, rgb), (limit as f32 - done, 0xc7c7c7)]);
+        let loading = if state.loading() { "  loading" } else { "" };
+        ui.label(None, &format!("{n} / {limit} tiles{loading}"));
+    }
     if let Some(run) = &state.run {
         for line in wrap(&run.message, MESSAGE_WIDTH) {
             ui.label(None, &line);
         }
         if let Some(path) = run.path.as_ref().filter(|p| !p.points.is_empty()) {
+            let partial = if path.stop == Stop::Arrived {
+                ""
+            } else {
+                " (partial)"
+            };
+            let (length, nodes) = (path.length_m, path.nodes);
             ui.label(
                 None,
-                &format!("Length {:.0} m, {} nodes", path.length_m, path.nodes),
+                &format!("Length {length:.0} m, {nodes} nodes{partial}"),
             );
         }
+    }
+
+    ui.separator();
+    if ui.button(None, "Clear path") {
+        state.clear_path();
+    }
+    ui.same_line(0.0);
+    if ui.button(None, "Clear path, start, end") {
+        state.clear_all();
     }
 
     ui.separator();
@@ -612,30 +932,43 @@ fn pathfind_page(ui: &mut Ui, settings: &mut Settings, state: &mut Pathfind, gra
 }
 
 /// Returns whether "Load visible z14" was pressed; over `MAX_ON_SCREEN` tiles it is hidden.
-fn tiles_page(ui: &mut Ui, settings: &mut Settings, tiles: &TileCounts) -> bool {
+/// `by_pathfind` is how many tiles pathfind requested this session.
+fn tiles_page(
+    ui: &mut Ui,
+    settings: &mut Settings,
+    tiles: &TileCounts,
+    by_pathfind: usize,
+) -> bool {
     ui.checkbox(hash!(), "Show tiles", &mut settings.show_tiles);
 
     ui.separator();
     ui.label(None, "z14 tiles (graph cells)");
-    let not_requested = tiles
-        .not_requested
-        .map_or("-".to_string(), |n| n.to_string());
     let rows = [
-        (CellState::InGraph, format!("In graph {}", tiles.in_graph)),
-        (CellState::Loading, format!("Loading {}", tiles.loading)),
-        (CellState::Failed, format!("Failed {}", tiles.failed)),
+        (CellState::InGraph, "In graph", Some(tiles.in_graph)),
+        (CellState::Loading, "Loading", Some(tiles.loading)),
+        (CellState::Failed, "Failed", Some(tiles.failed)),
         (
             CellState::NotRequested,
-            format!("Not requested (on screen) {not_requested}"),
+            "Not requested (on screen)",
+            tiles.not_requested,
         ),
     ];
-    for (state, text) in rows {
-        legend_item(ui, &text, |ui, at| dot_swatch(ui, at, state.rgb(), 7.0));
+    let parts = rows.map(|(state, _, n)| (n.unwrap_or(0) as f32, state.rgb()));
+    share_bar(ui, &parts);
+    for (state, label, n) in rows {
+        legend_item(ui, label, |ui, at| dot_swatch(ui, at, state.rgb(), 7.0));
+        right_label(ui, &n.map_or("-".to_string(), |n| n.to_string()));
     }
+    // Muted: a hollow swatch, as it overlaps the rows above rather than adding to them.
+    legend_item(ui, "Requested by pathfind", |ui, at| {
+        let rect = Rect::new(at.x + 4.0, at.y + 2.5, 14.0, 14.0);
+        ui.canvas().rect(rect, GRAY, None);
+    });
+    right_label(ui, &by_pathfind.to_string());
 
     ui.separator();
-    if tiles.not_requested.is_some() {
-        ui.button(None, "Load visible z14")
+    if let Some(n) = tiles.not_requested {
+        ui.button(None, format!("Load visible z14 ({n})").as_str())
     } else {
         let on_screen = tiles.on_screen;
         ui.label(
@@ -689,6 +1022,7 @@ fn graph_page(ui: &mut Ui, settings: &mut Settings, graph: &StreetGraph, zoom: f
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
 
     #[test]
     fn button_hugs_the_top_right_corner() {
@@ -873,20 +1207,24 @@ mod tests {
 
     type Ways = Vec<(RoadClass, Vec<osm_walker::cell::NodeId>)>;
 
+    fn cell_of(tile: TileId, ways: Ways) -> osm_walker::cell::Cell {
+        let ways = ways
+            .into_iter()
+            .map(|(class, nodes)| osm_walker::cell::Way {
+                name: String::new(),
+                level: 0,
+                class,
+                nodes,
+            })
+            .collect();
+        osm_walker::cell::Cell { tile, ways }
+    }
+
     /// A graph of one cell per entry (adding a tile twice would replace it).
     fn graph_of(cells: Vec<(osm_walker::TileId, Ways)>) -> StreetGraph {
         let mut graph = StreetGraph::default();
         for (tile, ways) in cells {
-            let ways = ways
-                .into_iter()
-                .map(|(class, nodes)| osm_walker::cell::Way {
-                    name: String::new(),
-                    level: 0,
-                    class,
-                    nodes,
-                })
-                .collect();
-            graph.add_cell(osm_walker::cell::Cell { tile, ways });
+            graph.add_cell(cell_of(tile, ways));
         }
         graph
     }
@@ -966,17 +1304,7 @@ mod tests {
         assert!(path.length_m > 0.0);
 
         // A snake over MAX_SEARCH_NODES nodes in one cell: the search runs out of budget.
-        let mut snake = Vec::new();
-        for row in 0..200 {
-            let xs: Vec<i64> = (0..202).map(|i| 10 + i * 20).collect();
-            let y = 10 + row * 20;
-            if row % 2 == 0 {
-                snake.extend(xs.iter().map(|&x| at(x, y).0));
-            } else {
-                snake.extend(xs.iter().rev().map(|&x| at(x, y).0));
-            }
-        }
-        assert!(snake.len() > MAX_SEARCH_NODES);
+        let snake = snake();
         let end = osm_walker::graph::node_world(*snake.last().unwrap());
         let start = osm_walker::graph::node_world(snake[0]);
         let graph = graph_of(vec![(CELL, vec![(RoadClass::Minor, snake)])]);
@@ -988,6 +1316,379 @@ mod tests {
         let path = run.path.unwrap();
         assert_eq!(path.stop, Stop::Budget);
         assert!(path.length_m > 0.0);
+    }
+
+    /// A road zigzagging over more than MAX_SEARCH_NODES nodes inside `CELL`.
+    fn snake() -> Vec<osm_walker::cell::NodeId> {
+        let mut snake = Vec::new();
+        for row in 0..200 {
+            let xs: Vec<i64> = (0..202).map(|i| 10 + i * 20).collect();
+            let y = 10 + row * 20;
+            if row % 2 == 0 {
+                snake.extend(xs.iter().map(|&x| at(x, y).0));
+            } else {
+                snake.extend(xs.iter().rev().map(|&x| at(x, y).0));
+            }
+        }
+        assert!(snake.len() > MAX_SEARCH_NODES);
+        snake
+    }
+
+    /// The cell `dx` cells east of `CELL`.
+    fn east(dx: u32) -> TileId {
+        TileId {
+            x: CELL.x + dx,
+            ..CELL
+        }
+    }
+
+    /// Tile states as main.rs sees them: in the graph, else as `fetch` says, else not requested.
+    fn states<'a>(
+        graph: &'a StreetGraph,
+        fetch: &'a HashMap<TileId, CellState>,
+    ) -> impl Fn(TileId) -> CellState + 'a {
+        |t| match fetch.get(&t) {
+            _ if graph.has_cell(t) => CellState::InGraph,
+            Some(&state) => state,
+            None => CellState::NotRequested,
+        }
+    }
+
+    fn empty_run() -> Run {
+        Run {
+            snaps: [None, None],
+            path: None,
+            message: String::new(),
+        }
+    }
+
+    /// A road east along y = 1000 from `CELL` (3000) to its edge with `east(1)`, and on from the
+    /// `east(1)`/`east(2)` edge to 8600 in `east(2)`; start and end on it.
+    struct Road {
+        west: Ways,
+        middle: Ways,
+        far: Ways,
+        start: (f64, f64),
+        end: (f64, f64),
+    }
+
+    fn sample_road() -> Road {
+        let (a, start) = at(3000, 1000);
+        let (b, _) = at(3500, 1000);
+        let (cut, _) = at(4096, 1000);
+        let (cut2, _) = at(8192, 1000);
+        let (e, end) = at(8500, 1000);
+        let (e2, _) = at(8600, 1000);
+        Road {
+            west: vec![(RoadClass::Minor, vec![a, b, cut])],
+            middle: vec![(RoadClass::Minor, vec![cut, cut2])],
+            far: vec![(RoadClass::Minor, vec![cut2, e, e2])],
+            start,
+            end,
+        }
+    }
+
+    #[test]
+    fn loader_requests_incomplete_cells_and_waits_for_them() {
+        let road = sample_road();
+        let mut graph = graph_of(vec![(CELL, road.west), (east(2), road.far)]);
+        let mut fetch = HashMap::new();
+        let mut loader = Loader::new(PathSettings::default(), [road.start, road.end]);
+        let mut run = empty_run();
+
+        let step = loader.step(&graph, states(&graph, &fetch), &mut run);
+        assert_eq!(step, Step::Fetch(vec![east(1)]));
+        assert_eq!(run.message, LOADING);
+        let path = run.path.as_ref().unwrap();
+        assert_eq!((path.stop, path.points.len()), (Stop::Incomplete, 3));
+        assert_eq!(loader.fetched.len(), 1);
+
+        // While it loads, no search: the run stays as it was left.
+        fetch.insert(east(1), CellState::Loading);
+        run.message = "untouched".to_string();
+        let step = loader.step(&graph, states(&graph, &fetch), &mut run);
+        assert_eq!((step, run.message.as_str()), (Step::Wait, "untouched"));
+
+        graph.add_cell(cell_of(east(1), road.middle));
+        let step = loader.step(&graph, states(&graph, &fetch), &mut run);
+        assert_eq!((step, run.message.as_str()), (Step::Done, ""));
+        assert_eq!(run.path.unwrap().stop, Stop::Arrived);
+        assert_eq!(loader.fetched.len(), 1);
+    }
+
+    #[test]
+    fn loader_loads_snap_tiles_and_counts_only_its_requests_against_the_limit() {
+        // Limit 1: the end's tile uses it up, so the cell between cannot be requested.
+        let road = sample_road();
+        let settings = PathSettings {
+            tile_limit: 1,
+            ..PathSettings::default()
+        };
+        let mut graph = graph_of(vec![(CELL, road.west.clone())]);
+        let fetch = HashMap::new();
+        let mut loader = Loader::new(settings, [road.start, road.end]);
+        let mut run = empty_run();
+        let step = loader.step(&graph, states(&graph, &fetch), &mut run);
+        assert_eq!(step, Step::Fetch(vec![east(2)]));
+        assert_eq!(run.message, LOADING);
+        assert!(run.snaps[0].is_some() && run.snaps[1].is_none());
+
+        graph.add_cell(cell_of(east(2), road.far.clone()));
+        let step = loader.step(&graph, states(&graph, &fetch), &mut run);
+        assert_eq!(step, Step::Done);
+        assert_eq!(run.message, "Tile limit of 1 reached (partial path)");
+
+        // The same, but the map already requested the cell between: waiting for it is free.
+        let mut graph = graph_of(vec![(CELL, road.west), (east(2), road.far)]);
+        let mut fetch = HashMap::from([(east(1), CellState::Loading)]);
+        let mut loader = Loader::new(settings, [road.start, road.end]);
+        loader.fetched.insert(east(2));
+        let step = loader.step(&graph, states(&graph, &fetch), &mut run);
+        assert_eq!((step, run.message.as_str()), (Step::Wait, LOADING));
+        graph.add_cell(cell_of(east(1), road.middle));
+        fetch.clear();
+        let step = loader.step(&graph, states(&graph, &fetch), &mut run);
+        assert_eq!((step, run.message.as_str()), (Step::Done, ""));
+        assert_eq!(loader.fetched.len(), 1);
+
+        // Limit 0 stops before the first request, with nothing to show yet.
+        let graph = graph_of(vec![(CELL, sample_road().west)]);
+        let settings = PathSettings {
+            tile_limit: 0,
+            ..settings
+        };
+        let mut loader = Loader::new(settings, [road.start, road.end]);
+        let step = loader.step(&graph, states(&graph, &fetch), &mut run);
+        assert_eq!(step, Step::Done);
+        assert_eq!(run.message, "Tile limit of 0 reached");
+    }
+
+    #[test]
+    fn loader_retries_a_failed_tile_once() {
+        let road = sample_road();
+        let graph = graph_of(vec![(CELL, road.west), (east(2), road.far)]);
+        // Failed before the run, e.g. by Load visible z14.
+        let mut fetch = HashMap::from([(east(1), CellState::Failed)]);
+        let mut loader = Loader::new(PathSettings::default(), [road.start, road.end]);
+        let mut run = empty_run();
+
+        let step = loader.step(&graph, states(&graph, &fetch), &mut run);
+        assert_eq!(step, Step::Fetch(vec![east(1)]));
+        fetch.insert(east(1), CellState::Loading);
+        let step = loader.step(&graph, states(&graph, &fetch), &mut run);
+        assert_eq!(step, Step::Wait);
+
+        fetch.insert(east(1), CellState::Failed);
+        let step = loader.step(&graph, states(&graph, &fetch), &mut run);
+        assert_eq!(step, Step::Done);
+        assert_eq!(
+            run.message,
+            format!("Tile 14/{}/6039 failed to load (partial path)", CELL.x + 1)
+        );
+        assert_eq!(run.path.unwrap().stop, Stop::Incomplete);
+        assert_eq!(loader.fetched.len(), 1);
+    }
+
+    #[test]
+    fn loader_retries_a_tile_that_fails_during_the_run_once() {
+        let road = sample_road();
+        let graph = graph_of(vec![(CELL, road.west), (east(2), road.far)]);
+        let mut fetch = HashMap::new();
+        let mut loader = Loader::new(PathSettings::default(), [road.start, road.end]);
+        let mut run = empty_run();
+
+        let step = loader.step(&graph, states(&graph, &fetch), &mut run);
+        assert_eq!(step, Step::Fetch(vec![east(1)]));
+        // First attempt fails: requested again, still one tile against the limit.
+        fetch.insert(east(1), CellState::Failed);
+        let step = loader.step(&graph, states(&graph, &fetch), &mut run);
+        assert_eq!(step, Step::Fetch(vec![east(1)]));
+        assert_eq!(loader.fetched.len(), 1);
+        // Second attempt fails: the run ends and keeps its partial path.
+        fetch.insert(east(1), CellState::Failed);
+        let step = loader.step(&graph, states(&graph, &fetch), &mut run);
+        assert_eq!(step, Step::Done);
+        assert_eq!(
+            run.message,
+            format!("Tile 14/{}/6039 failed to load (partial path)", CELL.x + 1)
+        );
+        assert!(!run.path.unwrap().points.is_empty());
+    }
+
+    #[test]
+    fn loader_may_use_exactly_the_tile_limit() {
+        let road = sample_road();
+        let settings = PathSettings {
+            tile_limit: 2,
+            ..PathSettings::default()
+        };
+        let mut graph = graph_of(vec![(CELL, road.west)]);
+        let fetch = HashMap::new();
+        let mut loader = Loader::new(settings, [road.start, road.end]);
+        let mut run = empty_run();
+
+        let step = loader.step(&graph, states(&graph, &fetch), &mut run);
+        assert_eq!(step, Step::Fetch(vec![east(2)]));
+        graph.add_cell(cell_of(east(2), road.far));
+        let step = loader.step(&graph, states(&graph, &fetch), &mut run);
+        assert_eq!(step, Step::Fetch(vec![east(1)]));
+        graph.add_cell(cell_of(east(1), road.middle));
+        let step = loader.step(&graph, states(&graph, &fetch), &mut run);
+        assert_eq!((step, run.message.as_str()), (Step::Done, ""));
+        assert_eq!(run.path.unwrap().stop, Stop::Arrived);
+    }
+
+    #[test]
+    fn a_run_keeps_the_points_of_its_press() {
+        let road = sample_road();
+        let graph = graph_of(vec![(CELL, road.west)]);
+        let fetch = HashMap::new();
+        let mut state = Pathfind {
+            points: [Some(road.start), Some(road.end)],
+            ..Pathfind::default()
+        };
+        state.start(&graph, &PathSettings::default());
+        // Moving the end onto the loaded road mid-run must not change what the run loads.
+        state.points[1] = Some(at(3200, 1000).1);
+        assert_eq!(state.step(&graph, states(&graph, &fetch)), vec![east(2)]);
+        assert!(state.loading());
+    }
+
+    #[test]
+    fn loader_says_no_road_only_once_the_snap_tiles_are_in() {
+        let road = sample_road();
+        let graph = graph_of(vec![(CELL, road.west.clone())]);
+        let mut loader = Loader::new(PathSettings::default(), [road.start, at(6000, 2000).1]);
+        let mut run = empty_run();
+        let fetch = HashMap::new();
+        let step = loader.step(&graph, states(&graph, &fetch), &mut run);
+        assert_eq!(
+            (step, run.message.as_str()),
+            (Step::Fetch(vec![east(1)]), LOADING)
+        );
+
+        let mut graph = graph;
+        graph.add_cell(cell_of(east(1), Vec::new()));
+        let step = loader.step(&graph, states(&graph, &fetch), &mut run);
+        assert_eq!(step, Step::Done);
+        assert_eq!(run.message, "No road within 25 m of end");
+    }
+
+    #[test]
+    fn loader_stops_at_no_route_and_budget_without_fetching() {
+        let (a, pa) = at(100, 100);
+        let (b, _) = at(300, 100);
+        let (c, pc) = at(100, 300);
+        let (d, _) = at(300, 300);
+        let graph = graph_of(vec![(
+            CELL,
+            vec![
+                (RoadClass::Minor, vec![a, b]),
+                (RoadClass::Minor, vec![c, d]),
+            ],
+        )]);
+        let fetch = HashMap::new();
+        let mut run = empty_run();
+        let mut loader = Loader::new(PathSettings::default(), [pa, pc]);
+        let step = loader.step(&graph, states(&graph, &fetch), &mut run);
+        assert_eq!(step, Step::Done);
+        assert_eq!(run.path.as_ref().unwrap().stop, Stop::NoRoute);
+
+        let snake = snake();
+        let ends = [snake[0], *snake.last().unwrap()].map(osm_walker::graph::node_world);
+        let graph = graph_of(vec![(CELL, vec![(RoadClass::Minor, snake)])]);
+        let mut loader = Loader::new(PathSettings::default(), ends);
+        let step = loader.step(&graph, states(&graph, &fetch), &mut run);
+        assert_eq!(step, Step::Done);
+        assert_eq!(run.path.unwrap().stop, Stop::Budget);
+        assert!(loader.fetched.is_empty());
+    }
+
+    #[test]
+    fn start_cancel_and_clears() {
+        let road = sample_road();
+        let graph = graph_of(vec![(CELL, road.west)]);
+        let fetch = HashMap::new();
+        let mut settings = PathSettings::default();
+        let mut state = Pathfind::default();
+
+        state.start(&graph, &settings);
+        assert!(!state.loading());
+        assert_eq!(
+            state.run.as_ref().unwrap().message,
+            "Set start and end first"
+        );
+
+        state.points = [Some(road.start), Some(road.end)];
+        state.start(&graph, &settings);
+        assert!(state.loading());
+        assert_eq!(state.progress, Some((0, DEFAULT_TILE_LIMIT)));
+        assert_eq!(state.run.as_ref().unwrap().message, LOADING);
+        // Settings changed mid-run do not reach it.
+        settings.snap_m = 1.0;
+        assert_eq!(state.loader.as_ref().unwrap().settings.snap_m, 25.0);
+
+        let fetched = state.step(&graph, states(&graph, &fetch));
+        assert_eq!(fetched, vec![east(2)]);
+        assert_eq!(state.progress, Some((1, DEFAULT_TILE_LIMIT)));
+        assert!(state.requested.contains(&east(2)));
+        state.cancel();
+        assert!(!state.loading());
+        assert_eq!(state.run.as_ref().unwrap().message, "Cancelled");
+        assert!(state.step(&graph, states(&graph, &fetch)).is_empty());
+
+        // Start again counts from 0; after a search there is a partial path to keep.
+        state.start(&graph, &settings);
+        assert_eq!(state.progress, Some((0, DEFAULT_TILE_LIMIT)));
+        let more = graph_of(vec![
+            (CELL, sample_road().west),
+            (east(2), sample_road().far),
+        ]);
+        assert_eq!(state.step(&more, states(&more, &fetch)), vec![east(1)]);
+        state.cancel();
+        let run = state.run.as_ref().unwrap();
+        assert_eq!(run.message, "Cancelled (partial path)");
+        assert!(!run.path.as_ref().unwrap().points.is_empty());
+
+        state.picking = Some(End::End);
+        state.start(&graph, &settings);
+        state.clear_path();
+        assert!(!state.loading() && state.run.is_none() && state.progress.is_none());
+        assert!(state.points.iter().all(Option::is_some));
+        assert_eq!(state.picking, Some(End::End));
+
+        state.start(&graph, &settings);
+        state.clear_all();
+        assert!(!state.loading() && state.run.is_none());
+        assert_eq!((state.points, state.picking), ([None, None], None));
+        // Tiles requested this session stay counted for the Tiles page.
+        assert_eq!(state.requested.len(), 2);
+    }
+
+    #[test]
+    fn tile_limit_parses_whole_numbers_only() {
+        assert_eq!(parse_limit("200"), Some(200));
+        assert_eq!(parse_limit(" 0 "), Some(0));
+        for bad in ["", "-1", "1.5", "abc", "2e3"] {
+            assert_eq!(parse_limit(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn tile_limit_round_trips_and_falls_back() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.pathfind.tile_limit, 200);
+        settings.pathfind.tile_limit = 7;
+        let text = config_json(&settings);
+        assert!(text.contains("\"tile_limit\": 7"), "{text}");
+        assert_eq!(parse_config(&text), settings);
+
+        for bad in ["-1", "1.5", "\"x\"", "null"] {
+            let text = format!(r#"{{"pathfind":{{"tile_limit":{bad},"snap_m":12.0}}}}"#);
+            let parsed = parse_config(&text);
+            assert_eq!(parsed.pathfind.tile_limit, DEFAULT_TILE_LIMIT, "{bad}");
+            assert_eq!(parsed.pathfind.snap_m, 12.0, "{bad}");
+        }
     }
 
     #[test]

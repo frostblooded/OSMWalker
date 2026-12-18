@@ -183,6 +183,16 @@ async fn main() {
         let mut any_failed = false;
         let mut unprepared = false;
 
+        // A pathfind run searches once the tiles it waits for are merged, then asks for more.
+        #[cfg(debug_assertions)]
+        if let Some(ui) = &mut debug_ui {
+            let fetch = ui.step_pathfind(&graph, |t| tile_overlay::cell_state(&tiles, &graph, t));
+            for tile in fetch {
+                tiles.insert(tile, TileState::Loading);
+                fetcher.request(tile);
+            }
+        }
+
         #[cfg(debug_assertions)]
         if let Some(ui) = &mut debug_ui
             && ui.take_load_visible()

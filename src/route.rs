@@ -90,6 +90,25 @@ pub struct Path {
     pub nodes: usize,
     pub length_m: f64,
     pub stop: Stop,
+    /// The last graph node walked (the incomplete one on Incomplete); None on a one-edge
+    /// shortcut and on NoRoute.
+    pub last: Option<NodeId>,
+}
+
+/// The z14 cells within `max_m` metres of `world`, which `snap` searches.
+pub fn snap_cells(world: (f64, f64), max_m: f64) -> Vec<TileId> {
+    let reach = max_m / distance_m(world, (world.0 + 1.0, world.1));
+    let cells = 2f64.powi(CELL_ZOOM as i32);
+    let index = |w: f64| (w * cells).floor().clamp(0.0, cells - 1.0) as u32;
+    (index(world.1 - reach)..=index(world.1 + reach))
+        .flat_map(|y| {
+            (index(world.0 - reach)..=index(world.0 + reach)).map(move |x| TileId {
+                z: CELL_ZOOM,
+                x,
+                y,
+            })
+        })
+        .collect()
 }
 
 /// The nearest point on an edge `filter` allows within `max_m` metres of `world`.
@@ -99,25 +118,19 @@ pub fn snap(
     filter: &GraphFilter,
     max_m: f64,
 ) -> Option<Snap> {
-    let reach = max_m / distance_m(world, (world.0 + 1.0, world.1));
-    let cells = 2f64.powi(CELL_ZOOM as i32);
-    let index = |w: f64| (w * cells).floor().clamp(0.0, cells - 1.0) as u32;
     let mut best: Option<(f64, Snap)> = None;
 
-    for y in index(world.1 - reach)..=index(world.1 + reach) {
-        for x in index(world.0 - reach)..=index(world.0 + reach) {
-            let tile = TileId { z: CELL_ZOOM, x, y };
-            for &n in graph.cell_nodes(tile) {
-                let a = node_world(n);
-                for (m, level, class) in graph.links(n) {
-                    if !filter.shows(level, class) {
-                        continue;
-                    }
-                    let at = closest_point(world, a, node_world(m));
-                    let d = distance_m(world, at);
-                    if d <= max_m && best.is_none_or(|(b, _)| d < b) {
-                        best = Some((d, Snap { at, edge: (n, m) }));
-                    }
+    for tile in snap_cells(world, max_m) {
+        for &n in graph.cell_nodes(tile) {
+            let a = node_world(n);
+            for (m, level, class) in graph.links(n) {
+                if !filter.shows(level, class) {
+                    continue;
+                }
+                let at = closest_point(world, a, node_world(m));
+                let d = distance_m(world, at);
+                if d <= max_m && best.is_none_or(|(b, _)| d < b) {
+                    best = Some((d, Snap { at, edge: (n, m) }));
                 }
             }
         }
@@ -142,6 +155,7 @@ pub fn find_path(
             nodes: 0,
             length_m: distance_m(from.at, to.at),
             stop: Stop::Arrived,
+            last: None,
         };
     }
 
@@ -161,11 +175,13 @@ pub fn find_path(
     }
     let length_m = points.windows(2).map(|w| distance_m(w[0], w[1])).sum();
 
+    let walked = !points.is_empty();
     Path {
-        nodes: if points.is_empty() { 0 } else { nodes.len() },
+        nodes: if walked { nodes.len() } else { 0 },
         points,
         length_m,
         stop,
+        last: nodes.last().copied().filter(|_| walked),
     }
 }
 
@@ -495,7 +511,7 @@ mod tests {
             MAX_SEARCH_NODES,
         );
         assert_eq!(path.points, vec![from.at, to.at]);
-        assert_eq!((path.nodes, path.stop), (0, Stop::Arrived));
+        assert_eq!((path.nodes, path.stop, path.last), (0, Stop::Arrived, None));
         assert!((path.length_m - distance_m(from.at, to.at)).abs() < 1e-9);
     }
 
@@ -538,7 +554,7 @@ mod tests {
         let none = find_path(&graph, &from, &to, &filter, MAX_SEARCH_NODES);
         assert_eq!(none.stop, Stop::NoRoute);
         assert!(none.points.is_empty());
-        assert_eq!((none.nodes, none.length_m), (0, 0.0));
+        assert_eq!((none.nodes, none.length_m, none.last), (0, 0.0, None));
     }
 
     #[test]
@@ -573,5 +589,20 @@ mod tests {
         assert_eq!(path.stop, Stop::Incomplete);
         assert_eq!(path.points, vec![from.at, node_world(b), node_world(cut)]);
         assert_eq!(path.nodes, 2);
+        assert_eq!(path.last, Some(cut));
+        assert_eq!(budget.last.map(node_world), budget.points.last().copied());
+    }
+
+    #[test]
+    fn snap_cells_cross_a_cell_edge() {
+        // 5 m west of WEST's east edge: 10 m reaches into EAST, 3 m does not.
+        let edge = node_world(n(4096, 1000));
+        let per_world = distance_m(edge, (edge.0 + 1.0, edge.1));
+        let p = (edge.0 - 5.0 / per_world, edge.1);
+        assert_eq!(snap_cells(p, 3.0), vec![WEST]);
+        assert_eq!(snap_cells(p, 10.0), vec![WEST, EAST]);
+        // The world's corner clamps instead of wrapping.
+        let corner = TileId { z: 14, x: 0, y: 0 };
+        assert_eq!(snap_cells((0.0, 0.0), 10.0), vec![corner]);
     }
 }

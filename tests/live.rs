@@ -326,3 +326,69 @@ fn a_downloaded_tile_builds_a_routable_cell() {
     assert_eq!(path.points.first(), Some(&from.at));
     assert_eq!(path.points.last(), Some(&to.at));
 }
+
+/// The debug pathfind's tile loading, without the window: start and end ~1.5 km apart in
+/// different z14 tiles, and the graph grows by the cells each search stops at.
+#[test]
+fn pathfind_grows_over_real_tiles() {
+    use osm_walker::graph::{StreetGraph, distance_m, node_cells};
+    use osm_walker::mesh::GraphFilter;
+    use osm_walker::route::{MAX_SEARCH_NODES, Stop, find_path, snap, snap_cells};
+    use osm_walker::world_fraction;
+    use std::collections::HashSet;
+
+    let fetcher = TileFetcher::start(fresh_dir("pathfind_grows"));
+    let (start, end) = (
+        world_fraction(42.6977, 23.3219),
+        world_fraction(42.6977, 23.3399),
+    );
+    let d = distance_m(start, end);
+    assert!((1300.0..1700.0).contains(&d), "{d} m apart");
+
+    let all = GraphFilter::default();
+    let mut graph = StreetGraph::default();
+    let mut requested = HashSet::new();
+    let mut load = |graph: &mut StreetGraph, tiles: Vec<TileId>| {
+        let new: Vec<TileId> = tiles
+            .into_iter()
+            .filter(|t| !graph.has_cell(*t) && requested.insert(*t))
+            .collect();
+        assert!(!new.is_empty(), "needs tiles it already loaded");
+        for &tile in &new {
+            fetcher.request(tile);
+        }
+        for _ in &new {
+            let (tile, decoded) = fetcher
+                .wait(Duration::from_secs(30))
+                .expect("no answer in 30 s");
+            let cell = decoded.unwrap_or_else(|e| panic!("{tile:?}: {e}")).1;
+            graph.add_cell(cell.expect("a z14 tile builds a cell"));
+        }
+        assert!(requested.len() <= 30, "over 30 tiles");
+    };
+
+    let stop = loop {
+        let snaps = [start, end].map(|p| snap(&graph, p, &all, 25.0));
+        let [Some(from), Some(to)] = snaps else {
+            let missing = [start, end]
+                .iter()
+                .zip(&snaps)
+                .filter(|(_, s)| s.is_none())
+                .flat_map(|(&p, _)| snap_cells(p, 25.0))
+                .collect();
+            load(&mut graph, missing);
+            continue;
+        };
+        let path = find_path(&graph, &from, &to, &all, MAX_SEARCH_NODES);
+        if path.stop != Stop::Incomplete {
+            break path.stop;
+        }
+        load(
+            &mut graph,
+            node_cells(path.last.expect("an incomplete node")),
+        );
+    };
+
+    assert_eq!(stop, Stop::Arrived, "after {} tiles", requested.len());
+    assert!(requested.len() >= 2);
+}
