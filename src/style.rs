@@ -15,6 +15,11 @@ pub const GRAPH_GROUND: u32 = 0xff00ff;
 pub const GRAPH_BRIDGE: u32 = 0x00b0ff;
 pub const GRAPH_TUNNEL: u32 = 0x00d000;
 pub const GRAPH_INCOMPLETE: u32 = 0xff0000;
+/// Debug pathfind: an arrived route, a partial one, and the start and end markers.
+pub const PATH_ROUTE: u32 = 0x101010;
+pub const PATH_PARTIAL: u32 = 0xff6000;
+pub const PATH_START: u32 = 0x00a000;
+pub const PATH_END: u32 = 0xe00000;
 
 /// Fill colour of an area feature, `None` when Carto leaves it unfilled.
 pub fn area_color(layer: &str, feature: &Feature) -> Option<Color> {

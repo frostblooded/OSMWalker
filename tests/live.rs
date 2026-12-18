@@ -149,6 +149,16 @@ fn debug_config_is_written_only_on_change() {
         std::fs::read_to_string(corrupt.join("debug_config.json")).unwrap(),
         text
     );
+
+    // The Pathfind page's saved settings load without counting as a change.
+    let pathfind = fresh_dir("debug_config_pathfind");
+    let text = "{\"page\": \"Pathfind\", \"pathfind\": {\"snap_m\": 12.5, \"classes\": {\"Steps\": false}}}";
+    std::fs::write(pathfind.join("debug_config.json"), text).unwrap();
+    run_in(&pathfind);
+    assert_eq!(
+        std::fs::read_to_string(pathfind.join("debug_config.json")).unwrap(),
+        text
+    );
 }
 
 #[test]
@@ -291,4 +301,18 @@ fn a_downloaded_tile_builds_a_routable_cell() {
     let route = plan_route(&graph, node((0.4, 0.4)), node((0.6, 0.6)), MAX_SEARCH_NODES);
 
     assert!(route.arrives, "stopped after {} nodes", route.nodes.len());
+
+    // The debug pathfind between the same spots, snapped from clicks off the nodes.
+    use osm_walker::mesh::GraphFilter;
+    use osm_walker::route::{Stop, find_path, snap};
+    let all = GraphFilter::default();
+    let near = |at| {
+        let p = osm_walker::graph::node_world(node(at));
+        snap(&graph, (p.0 + 1e-7, p.1), &all, 25.0).expect("a road within 25 m")
+    };
+    let (from, to) = (near((0.4, 0.4)), near((0.6, 0.6)));
+    let path = find_path(&graph, &from, &to, &all, MAX_SEARCH_NODES);
+    assert_eq!(path.stop, Stop::Arrived, "{} nodes", path.nodes);
+    assert_eq!(path.points.first(), Some(&from.at));
+    assert_eq!(path.points.last(), Some(&to.at));
 }

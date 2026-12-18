@@ -3,9 +3,9 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use osm_walker::cell::{Cell, NodeId, RoadClass, UNITS, build_cell, node_units};
-use osm_walker::graph::{StreetGraph, distance_m, node_world};
+use osm_walker::graph::{StreetGraph, closest_point, distance_m, node_world};
 use osm_walker::mesh::GraphFilter;
-use osm_walker::route::{MAX_SEARCH_NODES, plan_route};
+use osm_walker::route::{MAX_SEARCH_NODES, Stop, find_path, plan_route, snap};
 use osm_walker::{Shape, TileId, decode_tile, tile_point_to_world};
 
 const WEST: TileId = TileId {
@@ -1071,4 +1071,223 @@ fn hovering_a_fixture_junction_and_its_longest_link() {
         hit_test(&graph, &filter, &view, screen, (400.0, 300.0));
     }
     println!("hit test at z14: {:?} each", started.elapsed() / 10);
+}
+
+/// Points 3 m north of the nodes nearest the two fixture tiles' middles: off road, but near one.
+fn pathfind_points() -> ((f64, f64), (f64, f64)) {
+    let graph = graph();
+    let off_road = |world| {
+        let at = node_world(graph.nearest_node(world).unwrap());
+        (at.0, at.1 - 3.0 / distance_m(at, (at.0 + 1.0, at.1)))
+    };
+    (
+        off_road(tile_point_to_world(WEST, (0.3, 0.5))),
+        off_road(tile_point_to_world(EAST, (0.7, 0.5))),
+    )
+}
+
+#[test]
+fn pathfind_across_both_tiles_with_snapping() {
+    let graph = graph();
+    let filter = GraphFilter::default();
+    let (start, end) = pathfind_points();
+    let from = snap(&graph, start, &filter, 25.0).expect("a road near start");
+    let to = snap(&graph, end, &filter, 25.0).expect("a road near end");
+    assert!(distance_m(start, from.at) <= 25.0 && distance_m(end, to.at) <= 25.0);
+
+    let path = find_path(&graph, &from, &to, &filter, MAX_SEARCH_NODES);
+    let straight = distance_m(from.at, to.at);
+    println!(
+        "{} nodes, {:.0} m, {straight:.0} m straight",
+        path.nodes, path.length_m
+    );
+    assert_eq!(path.stop, Stop::Arrived);
+    assert_eq!(path.points.first(), Some(&from.at));
+    assert_eq!(path.points.last(), Some(&to.at));
+    assert_eq!(path.points.len(), path.nodes + 2);
+    assert!((1.0..=2.0).contains(&(path.length_m / straight)));
+}
+
+#[test]
+fn pathfind_filters_and_reasons() {
+    let (start, end) = pathfind_points();
+    let all = GraphFilter::default();
+
+    // Only WEST loaded: the search runs into its eastern edge.
+    let mut west = StreetGraph::default();
+    west.add_cell(cell(WEST).0);
+    let full = graph();
+    let from = snap(&west, start, &all, 25.0).unwrap();
+    let to = snap(&full, end, &all, 25.0).unwrap();
+    let partial = find_path(&west, &from, &to, &all, MAX_SEARCH_NODES);
+    assert_eq!(partial.stop, Stop::Incomplete);
+    assert!(partial.length_m > 0.0 && partial.points[0] == from.at);
+
+    let mut no_levels = all;
+    no_levels.levels = [false; 3];
+    assert_eq!(snap(&full, start, &no_levels, 25.0), None);
+
+    // Rail only, between a fixture rail network that never leaves the loaded tiles and another
+    // rail line: the search runs out of rail without reaching it.
+    let mut rail = GraphFilter {
+        classes: [false; RoadClass::ALL.len()],
+        ..all
+    };
+    rail.classes[RoadClass::Rail as usize] = true;
+    let nets = filtered_components(&full, &rail);
+    let closed = nets
+        .iter()
+        .find(|net| net.iter().all(|&id| full.is_complete(id)))
+        .expect("a rail network inside the fixture");
+    let other = nets.iter().find(|net| !net.contains(&closed[0])).unwrap();
+    let from = snap(&full, node_world(closed[0]), &rail, 25.0).unwrap();
+    let to = snap(&full, node_world(other[0]), &rail, 25.0).unwrap();
+    assert!(closed.contains(&from.edge.0) && other.contains(&to.edge.0));
+    let path = find_path(&full, &from, &to, &rail, MAX_SEARCH_NODES);
+    assert_eq!(path.stop, Stop::NoRoute);
+    assert!(path.points.is_empty());
+    assert_eq!((path.nodes, path.length_m), (0, 0.0));
+}
+
+/// The nodes of each connected component over the edges `filter` allows.
+fn filtered_components(graph: &StreetGraph, filter: &GraphFilter) -> Vec<Vec<NodeId>> {
+    let mut seen = HashSet::new();
+    let mut nets = Vec::new();
+    let mut starts: Vec<NodeId> = graph.nodes().collect();
+    starts.sort_unstable();
+    for start in starts {
+        if !graph.links(start).any(|(_, l, c)| filter.shows(l, c)) || !seen.insert(start) {
+            continue;
+        }
+        let mut net = vec![start];
+        let mut queue = VecDeque::from([start]);
+        while let Some(id) = queue.pop_front() {
+            for (n, l, c) in graph.links(id) {
+                if filter.shows(l, c) && seen.insert(n) {
+                    net.push(n);
+                    queue.push_back(n);
+                }
+            }
+        }
+        nets.push(net);
+    }
+    nets
+}
+
+#[test]
+fn pathfind_budget_stops_with_a_partial_path_on_the_fixtures() {
+    let graph = graph();
+    let all = GraphFilter::default();
+    let (start, end) = pathfind_points();
+    let from = snap(&graph, start, &all, 25.0).unwrap();
+    let to = snap(&graph, end, &all, 25.0).unwrap();
+
+    let path = find_path(&graph, &from, &to, &all, 50);
+    assert_eq!(path.stop, Stop::Budget);
+    assert_eq!(path.points[0], from.at);
+    assert_eq!(path.points.len(), path.nodes + 1);
+    assert!(path.length_m > 0.0 && !path.points.contains(&to.at));
+}
+
+fn way(class: RoadClass, nodes: &[NodeId]) -> osm_walker::cell::Way {
+    osm_walker::cell::Way {
+        name: String::new(),
+        level: 0,
+        class,
+        nodes: nodes.to_vec(),
+    }
+}
+
+/// A WEST node `x`, `y` z18 pixels from the cell's corner.
+fn west(x: i64, y: i64) -> NodeId {
+    osm_walker::cell::node_id(
+        WEST.x as i64 * UNITS as i64 + x,
+        WEST.y as i64 * UNITS as i64 + y,
+    )
+}
+
+#[test]
+fn pathfind_leaves_by_the_cheaper_end_of_the_goal_edge() {
+    // The goal sits near d on edge c-d. c is reached first, but going on via d is shorter.
+    let (s, a) = (west(100, 100), west(200, 100));
+    let (c, d) = (west(1200, 100), west(1200, 1100));
+    let mut graph = StreetGraph::default();
+    graph.add_cell(Cell {
+        tile: WEST,
+        ways: vec![
+            way(RoadClass::Minor, &[s, a]),
+            way(RoadClass::Minor, &[a, c]),
+            way(RoadClass::Minor, &[c, d]),
+            way(RoadClass::Minor, &[a, d]),
+        ],
+    });
+    let all = GraphFilter::default();
+    let from = snap(&graph, node_world(west(150, 100)), &all, 5.0).unwrap();
+    let to = snap(&graph, node_world(west(1200, 1050)), &all, 5.0).unwrap();
+
+    let path = find_path(&graph, &from, &to, &all, MAX_SEARCH_NODES);
+    assert_eq!(path.stop, Stop::Arrived);
+    assert_eq!(
+        path.points,
+        vec![from.at, node_world(a), node_world(d), to.at]
+    );
+    let via_d = distance_m(from.at, node_world(a))
+        + distance_m(node_world(a), node_world(d))
+        + distance_m(node_world(d), to.at);
+    assert!((path.length_m - via_d).abs() < 1e-6);
+}
+
+#[test]
+fn snap_finds_a_road_in_the_neighbouring_cell() {
+    // A road 6 px inside WEST; the point is 20 px into EAST (about 12 m away).
+    let (a, b) = (west(4090, 1000), west(4090, 1200));
+    let mut graph = StreetGraph::default();
+    graph.add_cell(Cell {
+        tile: WEST,
+        ways: vec![way(RoadClass::Minor, &[a, b])],
+    });
+    let point = node_world(west(4096 + 20, 1100));
+    let all = GraphFilter::default();
+
+    let hit = snap(&graph, point, &all, 25.0).expect("the WEST road");
+    assert!(distance_m(hit.at, node_world(west(4090, 1100))) < 0.01);
+    let gap = distance_m(point, hit.at);
+    assert_eq!(snap(&graph, point, &all, gap - 0.5), None);
+}
+
+#[test]
+fn closest_point_clamps_to_the_segment() {
+    let (a, b) = ((0.0, 0.0), (10.0, 0.0));
+    assert_eq!(closest_point((4.0, 3.0), a, b), (4.0, 0.0));
+    assert_eq!(closest_point((-5.0, 1.0), a, b), a);
+    assert_eq!(closest_point((15.0, -1.0), a, b), b);
+    assert_eq!(closest_point((3.0, 3.0), a, a), a);
+}
+
+#[test]
+fn a_start_edge_into_an_unloaded_cell_stops_there_not_no_route() {
+    // The start snaps onto a-cut, where cut sits on the edge to EAST, which is not loaded. The end
+    // is two cells east, so the only way on is through EAST.
+    let (a, cut) = (west(3000, 1000), west(4096, 1000));
+    let (e, e2) = (west(8500, 1000), west(8600, 1000));
+    let mut graph = StreetGraph::default();
+    graph.add_cell(Cell {
+        tile: WEST,
+        ways: vec![way(RoadClass::Minor, &[a, cut])],
+    });
+    graph.add_cell(Cell {
+        tile: TileId {
+            x: WEST.x + 2,
+            ..WEST
+        },
+        ways: vec![way(RoadClass::Minor, &[e, e2])],
+    });
+    assert!(!graph.is_complete(cut));
+    let all = GraphFilter::default();
+    let from = snap(&graph, node_world(west(3500, 1003)), &all, 25.0).unwrap();
+    let to = snap(&graph, node_world(e), &all, 25.0).unwrap();
+
+    let path = find_path(&graph, &from, &to, &all, MAX_SEARCH_NODES);
+    assert_eq!(path.stop, Stop::Incomplete, "{path:?}");
+    assert_eq!(path.points.last(), Some(&node_world(cut)));
 }

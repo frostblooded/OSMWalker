@@ -93,6 +93,9 @@ async fn main() {
     let mut overlay = (show_fps || force_overlay).then(graph_overlay::GraphOverlay::new);
     // Whether the current left-button drag started on the map, so it may pan.
     let mut dragging = false;
+    // Where that press was, to tell a click (debug pathfind picking) from a drag.
+    #[cfg(debug_assertions)]
+    let mut press_at: Option<Vec2> = None;
     // Label collision for the zoom it was worked out at.
     let mut placement: Option<(f64, Placement)> = None;
 
@@ -114,7 +117,21 @@ async fn main() {
 
         if is_mouse_button_pressed(MouseButton::Left) {
             dragging = !over_ui;
+            #[cfg(debug_assertions)]
+            {
+                press_at = dragging.then_some(mouse.into());
+            }
         }
+        // The click is taken before this frame pans, so it lands where the user saw it.
+        #[cfg(debug_assertions)]
+        let map_click = if is_mouse_button_released(MouseButton::Left) {
+            press_at
+                .take()
+                .filter(|&press| debug_ui::is_click(press, mouse.into()))
+                .map(|_| view.snapped(screen).screen_to_world(mouse_pixel, screen))
+        } else {
+            None
+        };
 
         if dragging && is_mouse_button_down(MouseButton::Left) {
             let scale = view.world_pixels();
@@ -257,6 +274,9 @@ async fn main() {
             &boxes,
         );
 
+        // The hover card to draw on top of the pathfind, with the filter it was picked with.
+        #[cfg(debug_assertions)]
+        let mut hover_card = None;
         #[cfg(debug_assertions)]
         if let Some(overlay) = &mut overlay {
             let wanted = force_overlay || debug_ui.as_ref().is_some_and(|ui| ui.show_graph());
@@ -283,19 +303,36 @@ async fn main() {
                         screen,
                         mouse_pixel,
                     );
-                    if let Some(hover) = hover {
-                        graph_overlay::draw_hover(
-                            &graph,
-                            &filter,
-                            &hover,
-                            &draw_view,
-                            mouse.into(),
-                            &font,
-                            ui.rect(),
-                        );
-                    }
+                    hover_card = hover.map(|hover| (hover, filter, ui.rect()));
                 }
             }
+        }
+
+        // At every zoom, whatever page the debug window shows.
+        #[cfg(debug_assertions)]
+        if let Some(ui) = &mut debug_ui {
+            ui.pick(map_click);
+            let pathfind = ui.pathfind();
+            let run = pathfind.run.as_ref();
+            graph_overlay::draw_pathfind(
+                &draw_view,
+                &pathfind.points,
+                run.map_or(&[None, None], |run| &run.snaps),
+                run.and_then(|run| run.path.as_ref()),
+            );
+        }
+
+        #[cfg(debug_assertions)]
+        if let Some((hover, filter, rect)) = hover_card {
+            graph_overlay::draw_hover(
+                &graph,
+                &filter,
+                &hover,
+                &draw_view,
+                mouse.into(),
+                &font,
+                rect,
+            );
         }
 
         #[cfg(debug_assertions)]

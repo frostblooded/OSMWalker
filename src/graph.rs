@@ -237,6 +237,19 @@ pub fn node_world(id: NodeId) -> (f64, f64) {
     (gx as f64 / size, gy as f64 / size)
 }
 
+/// The point on segment `a`-`b` closest to `p`.
+pub fn closest_point(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let length2 = dx * dx + dy * dy;
+    let t = if length2 == 0.0 {
+        0.0
+    } else {
+        (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / length2).clamp(0.0, 1.0)
+    };
+
+    (a.0 + t * dx, a.1 + t * dy)
+}
+
 /// Metres between two world fractions, at the scale of their middle latitude (fine for city distances).
 pub fn distance_m(a: (f64, f64), b: (f64, f64)) -> f64 {
     let mid_y = (a.1 + b.1) / 2.0;

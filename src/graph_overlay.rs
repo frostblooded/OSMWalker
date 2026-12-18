@@ -14,6 +14,7 @@ use osm_walker::hover::{Hover, card, card_position};
 use osm_walker::mesh::{
     GraphFilter, JUNCTION_RADIUS, NODE_RADIUS, OVERLAY_HALF_WIDTH, build_graph_overlay,
 };
+use osm_walker::route::{Path, Snap, Stop};
 use osm_walker::style::{self, hex};
 use osm_walker::{TileId, View};
 
@@ -300,5 +301,58 @@ pub fn draw_hover(
     for line in &card.lines {
         text(line, x + CARD_PAD, line_y, TEXT_SIZE, DARKGRAY);
         line_y += ROW_HEIGHT;
+    }
+}
+
+/// Whether segment `a`-`b`'s bounding box, grown by `pad`, touches the screen.
+pub fn segment_on_screen(a: Vec2, b: Vec2, screen: Vec2, pad: f32) -> bool {
+    a.x.max(b.x) >= -pad
+        && a.y.max(b.y) >= -pad
+        && a.x.min(b.x) <= screen.x + pad
+        && a.y.min(b.y) <= screen.y + pad
+}
+
+/// The debug pathfind: `path` (dark when it arrived, orange when partial), then for start and end
+/// a dot on each snap with a thin line from the point it snapped from (`snaps`), and a ring on
+/// each clicked point (`points`, which may have moved since).
+pub fn draw_pathfind(
+    view: &View,
+    points: &[Option<(f64, f64)>; 2],
+    snaps: &[Option<((f64, f64), Snap)>; 2],
+    path: Option<&Path>,
+) {
+    let size = vec2(screen_width(), screen_height());
+    let pixel = |world| {
+        let (x, y) = view.world_to_screen(world, (size.x as f64, size.y as f64));
+        vec2(x as f32, y as f32)
+    };
+
+    if let Some(path) = path {
+        let rgb = if path.stop == Stop::Arrived {
+            style::PATH_ROUTE
+        } else {
+            style::PATH_PARTIAL
+        };
+        let pixels: Vec<Vec2> = path.points.iter().map(|&p| pixel(p)).collect();
+        for w in pixels.windows(2) {
+            if segment_on_screen(w[0], w[1], size, 4.0) {
+                draw_line(w[0].x, w[0].y, w[1].x, w[1].y, 4.0, hex(rgb));
+            }
+        }
+    }
+
+    let colours = [style::PATH_START, style::PATH_END];
+    for (snap, rgb) in snaps.iter().zip(colours) {
+        if let Some((from, snap)) = snap {
+            let (from, on) = (pixel(*from), pixel(snap.at));
+            draw_line(from.x, from.y, on.x, on.y, 1.0, hex(rgb));
+            draw_circle(on.x, on.y, 4.0, hex(rgb));
+        }
+    }
+    for (point, rgb) in points.iter().zip(colours) {
+        if let Some(point) = point {
+            let at = pixel(*point);
+            draw_circle_lines(at.x, at.y, 6.0, 2.0, hex(rgb));
+        }
     }
 }

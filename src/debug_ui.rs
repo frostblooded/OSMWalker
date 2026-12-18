@@ -2,17 +2,20 @@
 //! top picks the page; the Graph page has the street graph overlay switch, the graph's node and
 //! edge counts, a colour legend and level and road class filters. The page, the switch and the
 //! filters are saved to `debug_config.json` in the working directory whenever they change.
+//! The Pathfind page picks a start and end on the map and draws the shortest path between them
+//! over the road types it allows; its snap distance and filter are saved too.
 
 use macroquad::prelude::*;
 use macroquad::ui::{
     Skin, Ui, hash, root_ui,
-    widgets::{Button, Checkbox, ComboBox, Window},
+    widgets::{Button, Checkbox, ComboBox, InputText, Window},
 };
 use osm_walker::cell::RoadClass;
 use osm_walker::graph::StreetGraph;
 use osm_walker::mesh::{BRIDGE, GROUND, GraphFilter, TUNNEL};
+use osm_walker::route::{self, MAX_SEARCH_NODES, Path, Snap, Stop};
 use osm_walker::style;
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
 const BUTTON_SIZE: Vec2 = vec2(60.0, 24.0);
 const MARGIN: f32 = 4.0;
@@ -33,14 +36,34 @@ const FIRST_PATH: usize = RoadClass::Footway as usize;
 pub enum Page {
     #[default]
     Graph,
+    Pathfind,
 }
 
 impl Page {
-    const ALL: [Page; 1] = [Page::Graph];
+    const ALL: [Page; 2] = [Page::Graph, Page::Pathfind];
 
     fn label(self) -> &'static str {
         match self {
             Page::Graph => "Graph",
+            Page::Pathfind => "Pathfind",
+        }
+    }
+}
+
+/// The Pathfind page's saved settings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PathSettings {
+    /// How far (metres) a clicked point may be from the road it snaps to.
+    pub snap_m: f64,
+    /// Which edges the search may use.
+    pub filter: GraphFilter,
+}
+
+impl Default for PathSettings {
+    fn default() -> Self {
+        PathSettings {
+            snap_m: 25.0,
+            filter: GraphFilter::default(),
         }
     }
 }
@@ -52,27 +75,63 @@ pub struct Settings {
     /// Whether the street graph overlay is on.
     pub show_graph: bool,
     pub filter: GraphFilter,
+    pub pathfind: PathSettings,
 }
 
-pub fn config_json(settings: &Settings) -> String {
+impl Settings {
+    /// Copy from Graph: the Pathfind filter takes the Graph page's flags, once.
+    fn copy_graph_filter(&mut self) {
+        self.pathfind.filter = self.filter;
+    }
+}
+
+/// A filter as `{"levels": {..}, "classes": {..}}`.
+fn filter_json(filter: &GraphFilter) -> Map<String, Value> {
     let levels: Map<String, Value> = LEVELS
         .iter()
-        .map(|&(label, i)| (label.to_string(), settings.filter.levels[i].into()))
+        .map(|&(label, i)| (label.to_string(), filter.levels[i].into()))
         .collect();
     let classes: Map<String, Value> = RoadClass::ALL
         .iter()
         .map(|&class| {
-            let on = settings.filter.classes[class as usize];
+            let on = filter.classes[class as usize];
             (class.label().to_string(), on.into())
         })
         .collect();
-    let json = json!({
-        "page": settings.page.label(),
-        "show_graph": settings.show_graph,
-        "levels": levels,
-        "classes": classes,
-    });
+    Map::from_iter([
+        ("levels".to_string(), levels.into()),
+        ("classes".to_string(), classes.into()),
+    ])
+}
+
+/// Reads `json`'s "levels" and "classes" into `filter`; flags missing or mistyped stay as they are.
+fn read_filter(json: &Value, filter: &mut GraphFilter) {
+    let flag = |value: &Value, default: bool| value.as_bool().unwrap_or(default);
+    for (label, i) in LEVELS {
+        let on = &mut filter.levels[i];
+        *on = flag(&json["levels"][label], *on);
+    }
+    for class in RoadClass::ALL {
+        let on = &mut filter.classes[class as usize];
+        *on = flag(&json["classes"][class.label()], *on);
+    }
+}
+
+pub fn config_json(settings: &Settings) -> String {
+    let mut pathfind = filter_json(&settings.pathfind.filter);
+    pathfind.insert("snap_m".to_string(), settings.pathfind.snap_m.into());
+    let mut json = Map::from_iter([
+        ("page".to_string(), settings.page.label().into()),
+        ("show_graph".to_string(), settings.show_graph.into()),
+    ]);
+    json.extend(filter_json(&settings.filter));
+    json.insert("pathfind".to_string(), pathfind.into());
     serde_json::to_string_pretty(&json).expect("plain JSON") + "\n"
+}
+
+/// A snap distance from text: a finite number of metres, at least 0.
+fn parse_snap(value: Option<f64>) -> Option<f64> {
+    value.filter(|m| m.is_finite() && *m >= 0.0)
 }
 
 /// Settings from a config file's text; anything missing, mistyped or unreadable keeps its default.
@@ -88,14 +147,12 @@ pub fn parse_config(text: &str) -> Settings {
         settings.page = page;
     }
     settings.show_graph = flag(&json["show_graph"], settings.show_graph);
-    for (label, i) in LEVELS {
-        let on = &mut settings.filter.levels[i];
-        *on = flag(&json["levels"][label], *on);
+    read_filter(&json, &mut settings.filter);
+    let pathfind = &json["pathfind"];
+    if let Some(snap_m) = parse_snap(pathfind["snap_m"].as_f64()) {
+        settings.pathfind.snap_m = snap_m;
     }
-    for class in RoadClass::ALL {
-        let on = &mut settings.filter.classes[class as usize];
-        *on = flag(&json["classes"][class.label()], *on);
-    }
+    read_filter(pathfind, &mut settings.pathfind.filter);
 
     settings
 }
@@ -109,6 +166,112 @@ pub struct DebugUi {
     anchored_width: f32,
     /// The default skin with a check mark in ticked checkboxes; built on the first draw.
     skin: Option<Skin>,
+    pathfind: Pathfind,
+}
+
+/// A press and release this close (pixels) is a click, not a drag.
+const CLICK_SLOP: f32 = 4.0;
+/// Characters per line of the Pathfind page's message.
+const MESSAGE_WIDTH: usize = 32;
+
+pub fn is_click(press: Vec2, release: Vec2) -> bool {
+    press.distance(release) <= CLICK_SLOP
+}
+
+/// Which pathfind point: index into `Pathfind::points`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum End {
+    Start,
+    End,
+}
+
+/// The result of the last Start pathfind press.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Run {
+    /// Start and end as clicked for this run, and where they snapped, when they did.
+    pub snaps: [Option<((f64, f64), Snap)>; 2],
+    pub path: Option<Path>,
+    /// Why there is no (whole) path; empty when it arrived.
+    pub message: String,
+}
+
+/// The Pathfind page's state that is not saved.
+#[derive(Default)]
+pub struct Pathfind {
+    snap_text: String,
+    /// The point the next map click sets.
+    picking: Option<End>,
+    /// Start and end as clicked, in world fractions.
+    pub points: [Option<(f64, f64)>; 2],
+    pub run: Option<Run>,
+}
+
+impl Pathfind {
+    /// The Set start / Set end button: picks `end`, or stops picking if it already was.
+    fn toggle_pick(&mut self, end: End) {
+        self.picking = (self.picking != Some(end)).then_some(end);
+    }
+
+    fn status(&self, end: End) -> &'static str {
+        if self.picking == Some(end) {
+            "picking"
+        } else if self.points[end as usize].is_some() {
+            "set"
+        } else {
+            "not set"
+        }
+    }
+}
+
+/// Snaps `points` onto roads `settings` allows and searches between them.
+pub fn run_pathfind(
+    graph: &StreetGraph,
+    settings: &PathSettings,
+    points: [Option<(f64, f64)>; 2],
+) -> Run {
+    let fail = |snaps, message: String| Run {
+        snaps,
+        path: None,
+        message,
+    };
+    let [Some(start), Some(end)] = points else {
+        return fail([None, None], "Set start and end first".to_string());
+    };
+    let snap = |p| route::snap(graph, p, &settings.filter, settings.snap_m).map(|s| (p, s));
+    let snaps = [snap(start), snap(end)];
+    let [Some((_, from)), Some((_, to))] = snaps else {
+        let which = if snaps[0].is_none() { "start" } else { "end" };
+        let message = format!("No road within {} m of {which}", settings.snap_m);
+        return fail(snaps, message);
+    };
+
+    let path = route::find_path(graph, &from, &to, &settings.filter, MAX_SEARCH_NODES);
+    let message = match path.stop {
+        Stop::Arrived => String::new(),
+        Stop::NoRoute => "No route between these points with the selected road types".to_string(),
+        Stop::Incomplete => "Stopped at tiles not loaded yet (partial path)".to_string(),
+        Stop::Budget => format!("Search budget of {MAX_SEARCH_NODES} nodes reached (partial path)"),
+    };
+    Run {
+        snaps,
+        path: Some(path),
+        message,
+    }
+}
+
+/// `text` broken at spaces into lines of at most `width` characters (longer words stay whole).
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match lines.last_mut() {
+            Some(line) if line.len() + 1 + word.len() <= width => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => lines.push(word.to_string()),
+        }
+    }
+    lines
 }
 
 /// A checkbox sprite: light box with a grey border, plus a dark check mark when `checked`.
@@ -234,6 +397,10 @@ impl DebugUi {
             saved: settings,
             anchored_width: 0.0,
             skin: None,
+            pathfind: Pathfind {
+                snap_text: settings.pathfind.snap_m.to_string(),
+                ..Pathfind::default()
+            },
         }
     }
 
@@ -263,6 +430,25 @@ impl DebugUi {
         }
     }
 
+    /// Start and end as clicked, and the last pathfind result, for drawing on the map.
+    pub fn pathfind(&self) -> &Pathfind {
+        &self.pathfind
+    }
+
+    /// Takes this frame's input for picking: Esc or a right press cancels, `map_click` (a world
+    /// point clicked on the map, if any) sets the point being picked. Call before drawing the
+    /// pathfind, so a new marker shows the same frame.
+    pub fn pick(&mut self, map_click: Option<(f64, f64)>) {
+        let pathfind = &mut self.pathfind;
+        if is_key_pressed(KeyCode::Escape) || is_mouse_button_pressed(MouseButton::Right) {
+            pathfind.picking = None;
+        }
+        if let (Some(end), Some(world)) = (pathfind.picking, map_click) {
+            pathfind.points[end as usize] = Some(world);
+            pathfind.picking = None;
+        }
+    }
+
     pub fn draw(&mut self, graph: &StreetGraph, zoom: f64) {
         let skin = self.skin.get_or_insert_with(checkbox_skin);
         let button = button_rect(screen_width());
@@ -287,6 +473,7 @@ impl DebugUi {
                 self.anchored_width = screen_width();
             }
             let settings = &mut self.settings;
+            let pathfind = &mut self.pathfind;
             Window::new(id, position, WINDOW_SIZE)
                 .label("Debug")
                 .ui(&mut ui, |ui| {
@@ -299,6 +486,7 @@ impl DebugUi {
                     ui.push_skin(skin);
                     match settings.page {
                         Page::Graph => graph_page(ui, settings, graph, zoom),
+                        Page::Pathfind => pathfind_page(ui, settings, pathfind, graph),
                     }
                     ui.pop_skin();
                 });
@@ -311,6 +499,87 @@ impl DebugUi {
             }
         }
     }
+}
+
+/// Levels, Classes and Paths sections for `filter`.
+fn filter_sections(ui: &mut Ui, filter: &mut GraphFilter) {
+    let class_items: Vec<(&str, usize)> = RoadClass::ALL
+        .iter()
+        .map(|&class| (class.label(), class as usize))
+        .collect();
+    ui.separator();
+    filter_section(ui, "Levels", &mut filter.levels, &LEVELS);
+    ui.separator();
+    filter_section(
+        ui,
+        "Classes",
+        &mut filter.classes,
+        &class_items[..FIRST_PATH],
+    );
+    ui.separator();
+    filter_section(ui, "Paths", &mut filter.classes, &class_items[FIRST_PATH..]);
+}
+
+/// Searches only when Start pathfind is pressed; the result stays until the next press or Clear.
+fn pathfind_page(ui: &mut Ui, settings: &mut Settings, state: &mut Pathfind, graph: &StreetGraph) {
+    if ui.button(None, "Set start") {
+        state.toggle_pick(End::Start);
+    }
+    ui.same_line(0.0);
+    if ui.button(None, "Set end") {
+        state.toggle_pick(End::End);
+    }
+    ui.label(
+        None,
+        &format!(
+            "Start: {}   End: {}",
+            state.status(End::Start),
+            state.status(End::End)
+        ),
+    );
+
+    InputText::new(hash!())
+        .label("Snap distance (m)")
+        .size(vec2(200.0, 19.0))
+        .ratio(0.35)
+        .ui(ui, &mut state.snap_text);
+    match parse_snap(state.snap_text.trim().parse().ok()) {
+        Some(snap_m) => settings.pathfind.snap_m = snap_m,
+        None => {
+            ui.same_line(220.0);
+            ui.label(None, "invalid");
+        }
+    }
+
+    if ui.button(None, "Start pathfind") {
+        state.run = Some(run_pathfind(graph, &settings.pathfind, state.points));
+    }
+    ui.same_line(0.0);
+    if ui.button(None, "Clear") {
+        state.points = [None, None];
+        state.picking = None;
+        state.run = None;
+    }
+
+    if let Some(run) = &state.run {
+        for line in wrap(&run.message, MESSAGE_WIDTH) {
+            ui.label(None, &line);
+        }
+        if let Some(path) = run.path.as_ref().filter(|p| !p.points.is_empty()) {
+            ui.label(
+                None,
+                &format!("Length {:.0} m, {} nodes", path.length_m, path.nodes),
+            );
+        }
+    }
+
+    ui.separator();
+    ui.label(None, "Road types");
+    ui.same_line(COLUMN - 50.0);
+    if ui.button(None, "Copy from Graph") {
+        settings.copy_graph_filter();
+    }
+    filter_sections(ui, &mut settings.pathfind.filter);
 }
 
 /// Below z14 the page says to zoom in, as the overlay is hidden there.
@@ -349,22 +618,7 @@ fn graph_page(ui: &mut Ui, settings: &mut Settings, graph: &StreetGraph, zoom: f
         legend_item(ui, node, |ui, at| dot_swatch(ui, at, node_rgb, radius));
     }
 
-    let filter = &mut settings.filter;
-    let class_items: Vec<(&str, usize)> = RoadClass::ALL
-        .iter()
-        .map(|&class| (class.label(), class as usize))
-        .collect();
-    ui.separator();
-    filter_section(ui, "Levels", &mut filter.levels, &LEVELS);
-    ui.separator();
-    filter_section(
-        ui,
-        "Classes",
-        &mut filter.classes,
-        &class_items[..FIRST_PATH],
-    );
-    ui.separator();
-    filter_section(ui, "Paths", &mut filter.classes, &class_items[FIRST_PATH..]);
+    filter_sections(ui, &mut settings.filter);
 }
 
 #[cfg(test)]
@@ -405,10 +659,20 @@ mod tests {
         settings.filter.levels[BRIDGE] = false;
         settings.filter.classes[RoadClass::Rail as usize] = false;
         settings.filter.classes[RoadClass::Steps as usize] = false;
+        settings.pathfind.snap_m = 40.0;
+        settings.pathfind.filter.levels[TUNNEL] = false;
+        settings.pathfind.filter.classes[RoadClass::Major as usize] = false;
 
         let text = config_json(&settings);
         assert!(text.contains("\"Rail/transit\": false"), "{text}");
         assert!(text.contains("\"page\": \"Graph\""), "{text}");
+        assert!(text.contains("\"pathfind\": {"), "{text}");
+        assert!(text.contains("\"snap_m\": 40.0"), "{text}");
+        assert_eq!(parse_config(&text), settings);
+
+        settings.page = Page::Pathfind;
+        let text = config_json(&settings);
+        assert!(text.contains("\"page\": \"Pathfind\""), "{text}");
         assert_eq!(parse_config(&text), settings);
         assert_eq!(
             parse_config(&config_json(&Settings::default())),
@@ -425,6 +689,9 @@ mod tests {
             "null",
             r#"{"show_graph":1}"#,
             r#"{"page":"Nope"}"#,
+            r#"{"pathfind":[]}"#,
+            r#"{"pathfind":{"snap_m":-3}}"#,
+            r#"{"pathfind":{"snap_m":"x","levels":7}}"#,
         ] {
             assert_eq!(parse_config(text), Settings::default(), "{text}");
         }
@@ -438,6 +705,207 @@ mod tests {
         };
         want.filter.levels[TUNNEL] = false;
         assert_eq!(partial, want);
+
+        let partial = parse_config(
+            r#"{"pathfind":{"snap_m":12.5,"levels":{"Bridge":false},"classes":{"Steps":false,"Path":0}}}"#,
+        );
+        let mut want = Settings::default();
+        want.pathfind.snap_m = 12.5;
+        want.pathfind.filter.levels[BRIDGE] = false;
+        want.pathfind.filter.classes[RoadClass::Steps as usize] = false;
+        assert_eq!(partial, want);
+        assert_eq!(Settings::default().pathfind.snap_m, 25.0);
+    }
+
+    #[test]
+    fn copy_from_graph_is_a_saved_change() {
+        let mut settings = Settings::default();
+        settings.filter.classes[RoadClass::Rail as usize] = false;
+        let saved = settings;
+
+        settings.copy_graph_filter();
+        assert_eq!(settings.pathfind.filter, settings.filter);
+        assert_ne!(settings, saved);
+        // A copy, not a link.
+        settings.filter.levels[GROUND] = false;
+        assert!(settings.pathfind.filter.levels[GROUND]);
+        assert!(config_json(&settings).contains("\"pathfind\""));
+    }
+
+    #[test]
+    fn is_click_allows_small_jitter() {
+        let at = vec2(100.0, 100.0);
+        assert!(is_click(at, at));
+        assert!(is_click(at, at + vec2(4.0, 0.0)));
+        assert!(!is_click(at, at + vec2(0.0, 5.0)));
+        assert!(!is_click(at, at + vec2(80.0, 60.0)));
+    }
+
+    #[test]
+    fn picking_toggles_and_switches() {
+        let mut state = Pathfind::default();
+        assert_eq!(state.status(End::Start), "not set");
+        state.toggle_pick(End::Start);
+        assert_eq!(state.status(End::Start), "picking");
+        state.toggle_pick(End::End);
+        assert_eq!(state.picking, Some(End::End));
+        state.toggle_pick(End::End);
+        assert_eq!(state.picking, None);
+        state.points[End::End as usize] = Some((0.5, 0.5));
+        assert_eq!(state.status(End::End), "set");
+    }
+
+    #[test]
+    fn pathfind_explains_missing_points_and_roads() {
+        let graph = StreetGraph::default();
+        let settings = PathSettings::default();
+        let run = run_pathfind(&graph, &settings, [Some((0.5, 0.5)), None]);
+        assert_eq!(run.message, "Set start and end first");
+        assert_eq!(run.path, None);
+
+        let run = run_pathfind(&graph, &settings, [Some((0.5, 0.5)), Some((0.6, 0.5))]);
+        assert_eq!(run.message, "No road within 25 m of start");
+        assert_eq!(run.snaps, [None, None]);
+    }
+
+    #[test]
+    fn messages_wrap_at_spaces() {
+        let text = "No route between these points with the selected road types";
+        let lines = wrap(text, MESSAGE_WIDTH);
+        assert_eq!(lines.join(" "), text);
+        assert!(lines.len() == 2 && lines.iter().all(|l| l.len() <= MESSAGE_WIDTH));
+        assert!(wrap("", MESSAGE_WIDTH).is_empty());
+    }
+
+    const CELL: osm_walker::TileId = osm_walker::TileId {
+        z: 14,
+        x: 9253,
+        y: 6039,
+    };
+
+    /// A node `x`, `y` z18 pixels from `CELL`'s corner, and its world point.
+    fn at(x: i64, y: i64) -> (osm_walker::cell::NodeId, (f64, f64)) {
+        let id = osm_walker::cell::node_id(CELL.x as i64 * 4096 + x, CELL.y as i64 * 4096 + y);
+        (id, osm_walker::graph::node_world(id))
+    }
+
+    type Ways = Vec<(RoadClass, Vec<osm_walker::cell::NodeId>)>;
+
+    /// A graph of one cell per entry (adding a tile twice would replace it).
+    fn graph_of(cells: Vec<(osm_walker::TileId, Ways)>) -> StreetGraph {
+        let mut graph = StreetGraph::default();
+        for (tile, ways) in cells {
+            let ways = ways
+                .into_iter()
+                .map(|(class, nodes)| osm_walker::cell::Way {
+                    name: String::new(),
+                    level: 0,
+                    class,
+                    nodes,
+                })
+                .collect();
+            graph.add_cell(osm_walker::cell::Cell { tile, ways });
+        }
+        graph
+    }
+
+    #[test]
+    fn pathfind_messages_for_each_outcome() {
+        let (a, pa) = at(100, 100);
+        let (b, _) = at(300, 100);
+        let (c, pc) = at(100, 300);
+        let (d, _) = at(300, 300);
+        let (_, far) = at(2000, 2000);
+        let graph = graph_of(vec![(
+            CELL,
+            vec![
+                (RoadClass::Minor, vec![a, b]),
+                (RoadClass::Footway, vec![c, d]),
+            ],
+        )]);
+        let mut settings = PathSettings {
+            snap_m: 12.5,
+            ..PathSettings::default()
+        };
+
+        let run = run_pathfind(&graph, &settings, [Some(pa), Some(far)]);
+        assert_eq!(run.message, "No road within 12.5 m of end");
+        assert!(run.snaps[0].is_some() && run.snaps[1].is_none() && run.path.is_none());
+
+        let run = run_pathfind(&graph, &settings, [None, Some(pa)]);
+        assert_eq!(run.message, "Set start and end first");
+
+        let run = run_pathfind(&graph, &settings, [Some(pa), Some(pc)]);
+        assert_eq!(
+            run.message,
+            "No route between these points with the selected road types"
+        );
+        assert_eq!(run.path.as_ref().map(|p| p.points.len()), Some(0));
+        assert_eq!(run.snaps[0].map(|(clicked, _)| clicked), Some(pa));
+
+        // Without footways the end has nothing to snap to.
+        settings.filter.classes[RoadClass::Footway as usize] = false;
+        let run = run_pathfind(&graph, &settings, [Some(pa), Some(pc)]);
+        assert_eq!(run.message, "No road within 12.5 m of end");
+
+        let run = run_pathfind(&graph, &settings, [Some(pa), Some(at(250, 102).1)]);
+        assert_eq!(run.message, "");
+        assert_eq!(run.path.map(|p| p.stop), Some(Stop::Arrived));
+    }
+
+    #[test]
+    fn pathfind_messages_for_partial_paths() {
+        // A road running off the east edge of CELL, with the next cell not loaded.
+        let (a, pa) = at(3000, 1000);
+        let (b, _) = at(3500, 1000);
+        let (cut, _) = at(4096, 1000);
+        // The end is two cells east; the cell between is not loaded, so `cut` stays incomplete.
+        let (e, pe) = at(8500, 1000);
+        let (e2, _) = at(8600, 1000);
+        let further = osm_walker::TileId {
+            x: CELL.x + 2,
+            ..CELL
+        };
+        let graph = graph_of(vec![
+            (CELL, vec![(RoadClass::Minor, vec![a, b, cut])]),
+            (further, vec![(RoadClass::Minor, vec![e, e2])]),
+        ]);
+        let run = run_pathfind(&graph, &PathSettings::default(), [Some(pa), Some(pe)]);
+        assert_eq!(
+            run.message,
+            "Stopped at tiles not loaded yet (partial path)"
+        );
+        let path = run.path.unwrap();
+        assert_eq!(path.stop, Stop::Incomplete);
+        assert_eq!(
+            path.points.last(),
+            Some(&osm_walker::graph::node_world(cut))
+        );
+        assert!(path.length_m > 0.0);
+
+        // A snake over MAX_SEARCH_NODES nodes in one cell: the search runs out of budget.
+        let mut snake = Vec::new();
+        for row in 0..200 {
+            let xs: Vec<i64> = (0..202).map(|i| 10 + i * 20).collect();
+            let y = 10 + row * 20;
+            if row % 2 == 0 {
+                snake.extend(xs.iter().map(|&x| at(x, y).0));
+            } else {
+                snake.extend(xs.iter().rev().map(|&x| at(x, y).0));
+            }
+        }
+        assert!(snake.len() > MAX_SEARCH_NODES);
+        let end = osm_walker::graph::node_world(*snake.last().unwrap());
+        let start = osm_walker::graph::node_world(snake[0]);
+        let graph = graph_of(vec![(CELL, vec![(RoadClass::Minor, snake)])]);
+        let run = run_pathfind(&graph, &PathSettings::default(), [Some(start), Some(end)]);
+        assert_eq!(
+            run.message,
+            "Search budget of 40000 nodes reached (partial path)"
+        );
+        let path = run.path.unwrap();
+        assert_eq!(path.stop, Stop::Budget);
+        assert!(path.length_m > 0.0);
     }
 
     #[test]
