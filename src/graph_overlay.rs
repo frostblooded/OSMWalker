@@ -9,11 +9,16 @@ use macroquad::miniquad::{
     UniformsSource, VertexAttribute, VertexFormat,
 };
 use macroquad::prelude::*;
-use osm_walker::TileId;
-use osm_walker::graph::StreetGraph;
-use osm_walker::mesh::{GraphFilter, build_graph_overlay};
+use osm_walker::graph::{StreetGraph, node_world};
+use osm_walker::hover::{Hover, card, card_position};
+use osm_walker::mesh::{
+    GraphFilter, JUNCTION_RADIUS, NODE_RADIUS, OVERLAY_HALF_WIDTH, build_graph_overlay,
+};
+use osm_walker::style::{self, hex};
+use osm_walker::{TileId, View};
 
 use crate::budget::Budget;
+use crate::label_draw::{LabelFont, text_width};
 use crate::render::{GpuMesh, TileTransform, Uniforms};
 
 const VERTEX_SHADER: &str = r#"#version 100
@@ -171,5 +176,129 @@ impl GraphOverlay {
 
         context.end_render_pass();
         all_drawn
+    }
+}
+
+/// Hover highlight colour.
+const AMBER: u32 = 0xffb000;
+const CARD_PAD: f32 = 6.0;
+const HEADER_HEIGHT: f32 = 20.0;
+const ROW_HEIGHT: f32 = 16.0;
+/// Title and values, and the smaller keys.
+const TEXT_SIZE: u16 = 13;
+const KEY_SIZE: u16 = 11;
+
+/// Highlights `hover` on the overlay drawn with `view` and shows its card by the cursor, clear
+/// of `ui` (drawn later, on top).
+pub fn draw_hover(
+    graph: &StreetGraph,
+    filter: &GraphFilter,
+    hover: &Hover,
+    view: &View,
+    cursor: Vec2,
+    font: &LabelFont,
+    ui: Rect,
+) {
+    let screen = (screen_width() as f64, screen_height() as f64);
+    let pixel = |n| {
+        let (x, y) = view.world_to_screen(node_world(n), screen);
+        vec2(x as f32, y as f32)
+    };
+
+    match *hover {
+        Hover::Edge(a, b) => {
+            let level = graph.edge(a, b).map_or(0, |e| e.1);
+            let color = [
+                style::GRAPH_TUNNEL,
+                style::GRAPH_GROUND,
+                style::GRAPH_BRIDGE,
+            ][(level.signum() + 1) as usize];
+            let (a, b) = (pixel(a), pixel(b));
+            draw_line(a.x, a.y, b.x, b.y, 5.0, hex(AMBER));
+            draw_line(a.x, a.y, b.x, b.y, OVERLAY_HALF_WIDTH * 2.0, hex(color));
+        }
+        Hover::Node(n) => {
+            let radius = if graph.links(n).count() >= 3 {
+                JUNCTION_RADIUS
+            } else {
+                NODE_RADIUS
+            };
+            let at = pixel(n);
+            draw_circle_lines(at.x, at.y, radius + 2.0, 2.0, hex(AMBER));
+        }
+    }
+
+    let card = card(graph, filter, hover);
+    let width = |text: &str, size| text_width(text, font, size);
+    let key_width = card
+        .rows
+        .iter()
+        .map(|row| width(row.0, KEY_SIZE))
+        .fold(0.0, f32::max)
+        + 8.0;
+    let inner = card
+        .rows
+        .iter()
+        .map(|row| key_width + width(&row.1, TEXT_SIZE))
+        .chain(card.lines.iter().map(|line| width(line, TEXT_SIZE)))
+        .chain([width(&card.title, TEXT_SIZE)])
+        .fold(0.0, f32::max);
+    let separator = if card.lines.is_empty() { 0.0 } else { 6.0 };
+    let size = vec2(
+        inner + 2.0 * CARD_PAD,
+        HEADER_HEIGHT
+            + CARD_PAD
+            + (card.rows.len() + card.lines.len()) as f32 * ROW_HEIGHT
+            + separator
+            + CARD_PAD,
+    );
+    let (x, y) = card_position(
+        cursor.into(),
+        size.into(),
+        (screen.0 as f32, screen.1 as f32),
+        Some((ui.x, ui.y, ui.w, ui.h)),
+    );
+    let text = |s: &str, x: f32, y: f32, size: u16, color: Color| {
+        draw_text_ex(
+            s,
+            x,
+            y,
+            TextParams {
+                font: Some(font.for_text(s)),
+                font_size: size,
+                color,
+                ..Default::default()
+            },
+        );
+    };
+
+    draw_rectangle(x, y, size.x, size.y, WHITE);
+    draw_rectangle(x, y, size.x, HEADER_HEIGHT, hex(card.header_rgb));
+    draw_rectangle_lines(x, y, size.x, size.y, 1.0, GRAY);
+    text(&card.title, x + CARD_PAD, y + 14.0, TEXT_SIZE, WHITE);
+
+    // Baseline of the first row.
+    let mut line_y = y + HEADER_HEIGHT + CARD_PAD + 11.0;
+    for (key, value, rgb) in &card.rows {
+        text(key, x + CARD_PAD, line_y, KEY_SIZE, GRAY);
+        let color = rgb.map_or(DARKGRAY, hex);
+        text(value, x + CARD_PAD + key_width, line_y, TEXT_SIZE, color);
+        line_y += ROW_HEIGHT;
+    }
+    if !card.lines.is_empty() {
+        let rule = line_y - 11.0 + separator / 2.0;
+        draw_line(
+            x + CARD_PAD,
+            rule,
+            x + size.x - CARD_PAD,
+            rule,
+            1.0,
+            LIGHTGRAY,
+        );
+        line_y += separator;
+    }
+    for line in &card.lines {
+        text(line, x + CARD_PAD, line_y, TEXT_SIZE, DARKGRAY);
+        line_y += ROW_HEIGHT;
     }
 }

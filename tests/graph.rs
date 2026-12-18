@@ -1015,3 +1015,60 @@ fn filtered_overlays_drop_hidden_edges_and_their_lone_nodes() {
     assert!(dots.keys().all(|key| with_footway.contains(key)));
     assert_eq!(dots.len(), with_footway.len());
 }
+
+#[test]
+fn hovering_a_fixture_junction_and_its_longest_link() {
+    use osm_walker::View;
+    use osm_walker::hover::{Hover, card, hit_test};
+
+    let graph = graph();
+    let filter = GraphFilter::default();
+    let screen = (800.0, 600.0);
+    let junction = graph
+        .cell_nodes(WEST)
+        .iter()
+        .copied()
+        .filter(|&n| graph.links(n).count() >= 3)
+        .max_by_key(|&n| graph.links(n).count())
+        .unwrap();
+    let view = View {
+        center: node_world(junction),
+        zoom: 17.0,
+    }
+    .snapped(screen);
+    let pixel = |n| view.world_to_screen(node_world(n), screen);
+
+    assert_eq!(
+        hit_test(&graph, &filter, &view, screen, pixel(junction)),
+        Some(Hover::Node(junction))
+    );
+
+    let longest = graph
+        .links(junction)
+        .map(|(m, _, _)| m)
+        .max_by(|&a, &b| {
+            let d = |m| distance_m(node_world(junction), node_world(m));
+            d(a).total_cmp(&d(b))
+        })
+        .unwrap();
+    let (a, b) = (pixel(junction), pixel(longest));
+    let middle = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+    assert_eq!(
+        hit_test(&graph, &filter, &view, screen, middle),
+        Some(Hover::Edge(junction.min(longest), junction.max(longest)))
+    );
+
+    let card = card(&graph, &filter, &Hover::Node(junction));
+    assert_eq!(card.lines.len(), graph.links(junction).count());
+
+    // The worst case the app hits per frame: z14, every cell of the window scanned.
+    let view = View {
+        center: tile_point_to_world(WEST, (1.0, 0.5)),
+        zoom: 14.0,
+    };
+    let started = std::time::Instant::now();
+    for _ in 0..10 {
+        hit_test(&graph, &filter, &view, screen, (400.0, 300.0));
+    }
+    println!("hit test at z14: {:?} each", started.elapsed() / 10);
+}

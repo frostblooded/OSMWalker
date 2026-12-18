@@ -165,6 +165,12 @@ impl StreetGraph {
             .map(|(&n, &(_, level, class))| (n, level, class))
     }
 
+    /// The name, level and class of the edge from `a` to `b`, if there is one.
+    pub fn edge(&self, a: NodeId, b: NodeId) -> Option<(&str, i64, RoadClass)> {
+        let (name, level, class) = self.adjacency.get(&a)?.get(&b)?;
+        Some((name.as_str(), *level, *class))
+    }
+
     /// The nodes of a loaded cell's ways, sorted; empty when the cell is not loaded.
     pub fn cell_nodes(&self, tile: TileId) -> &[NodeId] {
         self.cell_nodes.get(&tile).map_or(&[], Vec::as_slice)
@@ -399,6 +405,8 @@ mod tests {
         assert_eq!(graph.edge_count(), 1);
         assert_eq!(graph.cell_nodes(WEST), &[a, b]);
         assert!(graph.cell_nodes(EAST).is_empty());
+        assert_eq!(graph.edge(b, a), Some(("", 1, RoadClass::Steps)));
+        assert_eq!(graph.edge(a, a), None);
 
         graph.add_cell(cell(WEST, vec![a, b], ""));
         assert_eq!(graph.edge_count(), 1);

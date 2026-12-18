@@ -261,7 +261,8 @@ async fn main() {
         if let Some(overlay) = &mut overlay {
             let wanted = force_overlay || debug_ui.as_ref().is_some_and(|ui| ui.show_graph());
             // Bench mode has no debug window, so it always draws every edge.
-            overlay.set_filter(debug_ui.as_ref().map(|ui| ui.filter()).unwrap_or_default());
+            let filter = debug_ui.as_ref().map(|ui| ui.filter()).unwrap_or_default();
+            overlay.set_filter(filter);
 
             // Below z14 the visible tiles are not cells, and the graph would be a blur.
             if wanted && draw_view.zoom >= 14.0 {
@@ -271,6 +272,29 @@ async fn main() {
                     .map(|&tile| (tile, TileTransform::new(tile, &draw_view, screen)))
                     .collect();
                 all_ready &= overlay.draw(&graph, &cells, &mut budget);
+
+                // Only with the debug window (so not in smoke or bench mode), off it and not panning.
+                let panning = dragging && is_mouse_button_down(MouseButton::Left);
+                if let Some(ui) = debug_ui.as_ref().filter(|_| !over_ui && !panning) {
+                    let hover = osm_walker::hover::hit_test(
+                        &graph,
+                        &filter,
+                        &draw_view,
+                        screen,
+                        mouse_pixel,
+                    );
+                    if let Some(hover) = hover {
+                        graph_overlay::draw_hover(
+                            &graph,
+                            &filter,
+                            &hover,
+                            &draw_view,
+                            mouse.into(),
+                            &font,
+                            ui.rect(),
+                        );
+                    }
+                }
             }
         }
 

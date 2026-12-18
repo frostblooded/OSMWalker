@@ -251,6 +251,18 @@ impl DebugUi {
         button_rect(screen_width()).contains(mouse) || root_ui().is_mouse_over(mouse)
     }
 
+    /// The button and, when open, the window: what the hover card keeps clear of.
+    /// shortcut: assumes the window sits where it was anchored; track its real rect if it gets dragged elsewhere.
+    pub fn rect(&self) -> Rect {
+        let button = button_rect(screen_width());
+        if self.open {
+            let at = window_position(screen_width());
+            button.combine_with(Rect::new(at.x, at.y, WINDOW_SIZE.x, WINDOW_SIZE.y))
+        } else {
+            button
+        }
+    }
+
     pub fn draw(&mut self, graph: &StreetGraph, zoom: f64) {
         let skin = self.skin.get_or_insert_with(checkbox_skin);
         let button = button_rect(screen_width());

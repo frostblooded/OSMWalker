@@ -1,6 +1,7 @@
 pub mod cell;
 pub mod fetch;
 pub mod graph;
+pub mod hover;
 pub mod labels;
 pub mod mesh;
 pub mod route;
@@ -33,6 +34,14 @@ pub fn world_fraction(lat: f64, lon: f64) -> (f64, f64) {
     let y = (1.0 - mercator_y / PI) / 2.0;
 
     (x, y)
+}
+
+/// Latitude and longitude of a world fraction; the inverse of `world_fraction`.
+pub fn world_lat_lon(world: (f64, f64)) -> (f64, f64) {
+    let lon = world.0 * 360.0 - 180.0;
+    let lat = (PI * (1.0 - 2.0 * world.1)).sinh().atan().to_degrees();
+
+    (lat, lon)
 }
 
 /// What part of the world the window shows.
@@ -146,6 +155,19 @@ mod tests {
     fn corner(view: &View) -> (f64, f64) {
         let tile = view.visible_tiles(SCREEN)[0];
         view.world_to_screen(tile_point_to_world(tile, (0.0, 0.0)), SCREEN)
+    }
+
+    #[test]
+    fn world_lat_lon_inverts_world_fraction() {
+        for (lat, lon) in [
+            (42.6977, 23.3219),
+            (0.0, 0.0),
+            (-33.9, -70.6),
+            (70.0, 179.0),
+        ] {
+            let (back_lat, back_lon) = world_lat_lon(world_fraction(lat, lon));
+            assert!((back_lat - lat).abs() < 1e-9 && (back_lon - lon).abs() < 1e-9);
+        }
     }
 
     #[test]
