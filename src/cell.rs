@@ -123,9 +123,51 @@ pub struct Way {
     pub nodes: Vec<NodeId>,
 }
 
+/// A named area point (OpenMapTiles `place`: neighbourhood, suburb, town…) on the node grid.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Place {
+    pub name: String,
+    pub at: NodeId,
+}
+
 pub struct Cell {
     pub tile: TileId,
     pub ways: Vec<Way>,
+    /// The tile's places, with those in its buffer up to about a tile past its edges.
+    pub places: Vec<Place>,
+}
+
+/// The tile's named `place` points of the area classes, buffer included.
+fn places(tile: TileId, decoded: &DecodedTile) -> Vec<Place> {
+    const AREAS: [&str; 7] = [
+        "neighbourhood",
+        "quarter",
+        "suburb",
+        "hamlet",
+        "village",
+        "town",
+        "city",
+    ];
+    let mut out = Vec::new();
+    for feature in decoded.layers.get("place").into_iter().flatten() {
+        let Shape::Points(points) = &feature.shape else {
+            continue;
+        };
+        if feature.name.is_empty() || !AREAS.contains(&feature.class.as_str()) {
+            continue;
+        }
+        for &(x, y) in points {
+            let gx = tile.x as i64 * UNITS as i64 + (x as f64 * UNITS).round() as i64;
+            let gy = tile.y as i64 * UNITS as i64 + (y as f64 * UNITS).round() as i64;
+            if gx >= 0 && gy >= 0 {
+                out.push(Place {
+                    name: feature.name.clone(),
+                    at: node_id(gx, gy),
+                });
+            }
+        }
+    }
+    out
 }
 
 type Pt = (f64, f64);
@@ -157,7 +199,11 @@ pub fn build_cell(tile: TileId, decoded: &DecodedTile) -> Cell {
     let ways = join_crossings(ways, tile);
     let ways = join_dead_ends(ways, tile);
 
-    Cell { tile, ways }
+    Cell {
+        tile,
+        ways,
+        places: places(tile, decoded),
+    }
 }
 
 fn units(point: Point) -> Pt {

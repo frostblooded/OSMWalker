@@ -495,3 +495,17 @@ fn z14_tile_range_lies_under_the_visible_tiles() {
         assert_eq!(parents, visible, "zoom {zoom}");
     }
 }
+
+#[test]
+fn buffer_places_decode_but_only_the_tiles_own_are_labelled() {
+    let (candidates, _) = fixture_placement();
+    let has = |name: &str| candidates.iter().any(|c| c.text == name);
+    // Център sits in the tile, ж.к. Сердика in the buffer west of it.
+    assert!(has("Център") && !has("ж.к. Сердика"));
+    let tile = decode_tile(std::fs::read("tests/fixtures/14_9253_6039.pbf").unwrap()).unwrap();
+    assert!(
+        tile.layers["place"]
+            .iter()
+            .any(|f| f.name == "ж.к. Сердика")
+    );
+}

@@ -296,6 +296,7 @@ mod tests {
 
     fn ways(tile: TileId, list: &[&[NodeId]]) -> Cell {
         Cell {
+            places: Vec::new(),
             tile,
             ways: list
                 .iter()
@@ -408,6 +409,7 @@ mod tests {
 
     fn classed(tile: TileId, list: &[(RoadClass, &[NodeId])]) -> Cell {
         Cell {
+            places: Vec::new(),
             tile,
             ways: list
                 .iter()

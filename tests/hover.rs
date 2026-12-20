@@ -56,10 +56,12 @@ fn a_node_in_the_diagonal_cell_is_picked_across_the_corner() {
     let (n, m) = (at(2, 2), at(100, 100));
     let mut graph = StreetGraph::default();
     graph.add_cell(Cell {
+        places: Vec::new(),
         tile: SE,
         ways: vec![way(0, RoadClass::Minor, vec![n, m])],
     });
     graph.add_cell(Cell {
+        places: Vec::new(),
         tile: NW,
         ways: vec![way(0, RoadClass::Minor, vec![at(-100, -50), at(-50, -100)])],
     });
@@ -74,6 +76,7 @@ fn a_small_dot_is_picked_within_6_px_of_its_drawn_edge_only() {
     let (end, other) = (at(-200, -200), at(-300, -200));
     let mut graph = StreetGraph::default();
     graph.add_cell(Cell {
+        places: Vec::new(),
         tile: NW,
         ways: vec![way(0, RoadClass::Minor, vec![other, end])],
     });
@@ -90,6 +93,7 @@ fn headers_take_the_level_colour_of_a_complete_node_and_of_an_edge() {
     let (a, b, c) = (at(-2000, -2000), at(-1900, -2000), at(-2100, -2000));
     let mut graph = StreetGraph::default();
     graph.add_cell(Cell {
+        places: Vec::new(),
         tile: NW,
         ways: vec![way(-1, RoadClass::Major, vec![b, a, c])],
     });

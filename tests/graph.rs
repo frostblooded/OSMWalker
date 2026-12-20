@@ -938,6 +938,7 @@ fn a_corner_node_turns_complete_only_with_all_four_cells() {
     let inner = node_id(WEST.x as i64 * 4096 + 2000, WEST.y as i64 * 4096 + 2000);
     let red = rgba(osm_walker::style::GRAPH_INCOMPLETE);
     let empty = |tile| Cell {
+        places: Vec::new(),
         tile,
         ways: Vec::new(),
     };
@@ -948,6 +949,7 @@ fn a_corner_node_turns_complete_only_with_all_four_cells() {
 
     let mut graph = StreetGraph::default();
     graph.add_cell(Cell {
+        places: Vec::new(),
         tile: WEST,
         ways: vec![Way {
             name: String::new(),
@@ -1215,6 +1217,7 @@ fn pathfind_leaves_by_the_cheaper_end_of_the_goal_edge() {
     let (c, d) = (west(1200, 100), west(1200, 1100));
     let mut graph = StreetGraph::default();
     graph.add_cell(Cell {
+        places: Vec::new(),
         tile: WEST,
         ways: vec![
             way(RoadClass::Minor, &[s, a]),
@@ -1245,6 +1248,7 @@ fn snap_finds_a_road_in_the_neighbouring_cell() {
     let (a, b) = (west(4090, 1000), west(4090, 1200));
     let mut graph = StreetGraph::default();
     graph.add_cell(Cell {
+        places: Vec::new(),
         tile: WEST,
         ways: vec![way(RoadClass::Minor, &[a, b])],
     });
@@ -1274,10 +1278,12 @@ fn a_start_edge_into_an_unloaded_cell_stops_there_not_no_route() {
     let (e, e2) = (west(8500, 1000), west(8600, 1000));
     let mut graph = StreetGraph::default();
     graph.add_cell(Cell {
+        places: Vec::new(),
         tile: WEST,
         ways: vec![way(RoadClass::Minor, &[a, cut])],
     });
     graph.add_cell(Cell {
+        places: Vec::new(),
         tile: TileId {
             x: WEST.x + 2,
             ..WEST
@@ -1427,4 +1433,24 @@ fn a_walker_never_takes_a_rail_shortcut() {
         }
     }
     assert!(arrived > 0, "no rail pair had a street route to check");
+}
+
+#[test]
+fn a_cell_keeps_the_places_around_it() {
+    let (cell, _) = cell(WEST);
+    let names: HashSet<&str> = cell.places.iter().map(|p| p.name.as_str()).collect();
+    assert!(
+        names.contains("Център") && names.contains("ж.к. Сердика"),
+        "{names:?}"
+    );
+    // The same place from both tiles lands on one grid point.
+    let graph = graph();
+    let centre = cell.places.iter().find(|p| p.name == "Център").unwrap();
+    let (east, _) = self::cell(EAST);
+    assert!(east.places.contains(centre));
+    assert_eq!(
+        graph.nearest_place(node_world(centre.at), 1.0),
+        Some("Център")
+    );
+    assert_eq!(graph.nearest_place((0.0, 0.0), 2000.0), None);
 }

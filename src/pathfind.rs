@@ -277,7 +277,11 @@ mod tests {
                 nodes,
             })
             .collect();
-        crate::cell::Cell { tile, ways }
+        crate::cell::Cell {
+            places: Vec::new(),
+            tile,
+            ways,
+        }
     }
 
     /// A graph of one cell per entry (adding a tile twice would replace it).

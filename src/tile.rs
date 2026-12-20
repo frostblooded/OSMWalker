@@ -105,22 +105,15 @@ pub fn decode_tile(bytes: Vec<u8>) -> Result<DecodedTile, String> {
 
 fn to_shape(geometry: Geometry<f32>, extent: f32) -> Option<Shape> {
     let scale = |x: f32, y: f32| (x / extent, y / extent);
-    // Tiles repeat points that sit in the buffer past their edges; keep only this tile's own.
-    let inside = |&(x, y): &Point| (0.0..1.0).contains(&x) && (0.0..1.0).contains(&y);
     let line = |line: &LineString<f32>| line.coords().map(|c| scale(c.x, c.y)).collect();
 
     let shape = match geometry {
-        Geometry::Point(point) => Shape::Points(
-            Some(scale(point.x(), point.y()))
-                .filter(inside)
-                .into_iter()
-                .collect(),
-        ),
+        // Points outside 0..1 sit in the buffer past the tile's edges; they are kept.
+        Geometry::Point(point) => Shape::Points(vec![scale(point.x(), point.y())]),
         Geometry::MultiPoint(points) => Shape::Points(
             points
                 .iter()
                 .map(|point| scale(point.x(), point.y()))
-                .filter(inside)
                 .collect(),
         ),
         Geometry::LineString(single) => Shape::Lines(vec![line(&single)]),

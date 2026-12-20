@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 
 use crate::TileId;
-use crate::cell::{Cell, NodeId, RoadClass, UNITS, node_units};
+use crate::cell::{Cell, NodeId, Place, RoadClass, UNITS, node_units};
 
 /// Equator length in metres.
 const EARTH_CIRCUMFERENCE_M: f64 = 40_075_016.7;
@@ -52,6 +52,8 @@ pub struct StreetGraph {
     directed_links: usize,
     /// Loaded cell -> its nodes on the cell boundary.
     edges: HashMap<TileId, Vec<EdgeNode>>,
+    /// Every loaded cell's places, once each.
+    places: HashSet<Place>,
 }
 
 impl StreetGraph {
@@ -67,6 +69,7 @@ impl StreetGraph {
         }
 
         let tile = cell.tile;
+        self.places.extend(cell.places);
         let mut nodes: Vec<NodeId> = cell.ways.iter().flat_map(|way| way.nodes.clone()).collect();
         nodes.sort_unstable();
         nodes.dedup();
@@ -221,6 +224,16 @@ impl StreetGraph {
             .collect()
     }
 
+    /// The name of the place closest to `world` within `max_m` metres.
+    pub fn nearest_place(&self, world: (f64, f64), max_m: f64) -> Option<&str> {
+        self.places
+            .iter()
+            .map(|p| (distance_m(node_world(p.at), world), p.name.as_str()))
+            .filter(|&(d, _)| d <= max_m)
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(b.1)))
+            .map(|(_, name)| name)
+    }
+
     pub fn node_count(&self) -> usize {
         self.adjacency.len()
     }
@@ -312,6 +325,7 @@ mod tests {
 
     fn cell(tile: TileId, nodes: Vec<NodeId>, name: &str) -> Cell {
         Cell {
+            places: Vec::new(),
             tile,
             ways: vec![Way {
                 name: name.into(),
@@ -366,6 +380,7 @@ mod tests {
             nodes,
         };
         let west = Cell {
+            places: Vec::new(),
             tile: WEST,
             ways: vec![way(
                 west_level,
@@ -376,6 +391,7 @@ mod tests {
             )],
         };
         let east = Cell {
+            places: Vec::new(),
             tile: EAST,
             ways: vec![way(
                 east_level,
@@ -438,6 +454,7 @@ mod tests {
     fn a_walkable_copy_beats_a_named_rail_copy_in_either_order() {
         let (a, b) = (node_id(10, 10), node_id(20, 10));
         let rail = || Cell {
+            places: Vec::new(),
             tile: WEST,
             ways: vec![Way {
                 name: "Line 1".into(),
@@ -481,6 +498,7 @@ mod tests {
     fn links_carry_the_level_and_counts_ignore_readding() {
         let (a, b) = (node_id(10, 10), node_id(20, 10));
         let bridge = Cell {
+            places: Vec::new(),
             tile: WEST,
             ways: vec![Way {
                 name: String::new(),

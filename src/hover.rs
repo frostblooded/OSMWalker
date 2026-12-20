@@ -258,7 +258,11 @@ mod tests {
 
     fn graph(ways: Vec<Way>) -> StreetGraph {
         let mut graph = StreetGraph::default();
-        graph.add_cell(Cell { tile: TILE, ways });
+        graph.add_cell(Cell {
+            places: Vec::new(),
+            tile: TILE,
+            ways,
+        });
         graph
     }
 

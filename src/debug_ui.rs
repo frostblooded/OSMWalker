@@ -1294,7 +1294,11 @@ mod tests {
                 nodes,
             })
             .collect();
-        osm_walker::cell::Cell { tile, ways }
+        osm_walker::cell::Cell {
+            places: Vec::new(),
+            tile,
+            ways,
+        }
     }
 
     /// A graph of one cell per entry (adding a tile twice would replace it).

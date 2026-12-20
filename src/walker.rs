@@ -2,11 +2,13 @@
 //! (loading the z14 tiles the search stops at, like the debug Pathfind), walks it at `SPEED_MPS`,
 //! and on arrival picks the next goal. Rail edges are never walked.
 
+use std::collections::HashMap;
+
 use crate::cell::{NodeId, RoadClass};
-use crate::graph::{StreetGraph, distance_m, node_world};
+use crate::graph::{StreetGraph, closest_point, distance_m, node_world};
 use crate::mesh::GraphFilter;
 use crate::pathfind::{CellState, Loader, PathSettings, Run, Step};
-use crate::route::{Path, Stop};
+use crate::route::{Path, Stop, snap_cells};
 use crate::{TileId, world_lat_lon};
 
 pub const SPEED_MPS: f64 = 10.0;
@@ -51,6 +53,12 @@ pub struct Walker {
     /// The node he last stood on.
     pub at: NodeId,
     pub goal: Option<NodeId>,
+    /// `goal_text` of the goal; empty with no goal. Worked out when it is picked and again once
+    /// he walks and `name_cells` have loaded or failed.
+    pub goal_name: String,
+    /// The z14 cells within `NAME_RADIUS_M` of the goal that were not loaded at the pick; cleared
+    /// once all have loaded or failed.
+    pub name_cells: Vec<TileId>,
     pub state: State,
     /// Most tiles one goal's search may request.
     pub tile_limit: usize,
@@ -61,6 +69,8 @@ impl Walker {
         Walker {
             at,
             goal: None,
+            goal_name: String::new(),
+            name_cells: Vec::new(),
             state: State::Idle,
             tile_limit: TILE_LIMIT,
         }
@@ -79,7 +89,7 @@ impl Walker {
         let mut fetch = Vec::new();
         match &mut self.state {
             State::Idle => {}
-            State::Searching { loader, run } => match loader.step(graph, state, run) {
+            State::Searching { loader, run } => match loader.step(graph, &state, run) {
                 Step::Wait => {}
                 Step::Fetch(tiles) => fetch = tiles,
                 Step::Done => {
@@ -104,6 +114,13 @@ impl Walker {
 
         if matches!(self.state, State::Idle) {
             self.goal = pick(graph, self.at);
+            self.goal_name = self.goal.map_or(String::new(), |g| goal_text(graph, g));
+            self.name_cells = self.goal.map_or(Vec::new(), |g| {
+                snap_cells(node_world(g), NAME_RADIUS_M)
+                    .into_iter()
+                    .filter(|&t| state(t) != CellState::InGraph)
+                    .collect()
+            });
             if let Some(goal) = self.goal {
                 let settings = PathSettings {
                     snap_m: SNAP_M,
@@ -120,6 +137,27 @@ impl Walker {
                     message: String::new(),
                 };
                 self.state = State::Searching { loader, run };
+            }
+        }
+
+        // Once the route search is over, the name cells load and the goal is named again.
+        if let (Some(goal), State::Walking { .. }) = (self.goal, &self.state)
+            && !self.name_cells.is_empty()
+        {
+            let mut waiting = false;
+            for &tile in &self.name_cells {
+                match state(tile) {
+                    CellState::NotRequested => {
+                        fetch.push(tile);
+                        waiting = true;
+                    }
+                    CellState::Loading => waiting = true,
+                    CellState::InGraph | CellState::Failed => {}
+                }
+            }
+            if !waiting {
+                self.goal_name = goal_text(graph, goal);
+                self.name_cells.clear();
             }
         }
         fetch
@@ -177,22 +215,80 @@ pub fn point_along(points: &[(f64, f64)], m: f64) -> ((f64, f64), usize) {
     )
 }
 
-/// The name of a walkable street at `goal`, else its latitude and longitude.
+/// How far `goal_text` looks for a street name: walked along unnamed paths, then straight out.
+pub const NAME_RADIUS_M: f64 = 100.0;
+/// How far `goal_text` looks for a place point (neighbourhood, suburb…); a loaded cell knows
+/// those up to about a cell (1.8 km in Sofia) past its edges.
+pub const PLACE_RADIUS_M: f64 = 2000.0;
+
+/// A walkable street name at `goal`, else the first one its unnamed paths reach within
+/// `NAME_RADIUS_M`, else "Close to" the nearest named street that close, else "Somewhere in" the
+/// nearest place within `PLACE_RADIUS_M`, else its latitude and longitude.
 pub fn goal_text(graph: &StreetGraph, goal: NodeId) -> String {
-    let name = graph
-        .neighbors(goal)
-        .filter(|&(n, name)| {
-            !name.is_empty() && graph.edge(goal, n).is_some_and(|e| e.2 != RoadClass::Rail)
-        })
-        .map(|(_, name)| name)
-        .min();
-    match name {
-        Some(name) => name.to_string(),
-        None => {
-            let (lat, lon) = world_lat_lon(node_world(goal));
-            format!("{lat:.5}, {lon:.5}")
+    if let Some(name) = name_along_paths(graph, goal) {
+        return name.to_string();
+    }
+    if let Some(name) = name_nearby(graph, node_world(goal)) {
+        return format!("Close to {name}");
+    }
+    // shortcut: the nearest place point, not the area that contains the goal; tiles carry no
+    // place outlines, so use boundary polygons if names come out wrong at area edges.
+    if let Some(place) = graph.nearest_place(node_world(goal), PLACE_RADIUS_M) {
+        return format!("Somewhere in {place}");
+    }
+    let (lat, lon) = world_lat_lon(node_world(goal));
+    format!("{lat:.5}, {lon:.5}")
+}
+
+/// Breadth-first out of `goal` over unnamed walkable edges, at most `NAME_RADIUS_M` walked: the
+/// first ring of nodes with a named walkable edge gives its smallest name.
+fn name_along_paths(graph: &StreetGraph, goal: NodeId) -> Option<&str> {
+    let mut walked = HashMap::from([(goal, 0.0)]);
+    let mut ring = vec![goal];
+    while !ring.is_empty() {
+        let mut best: Option<&str> = None;
+        let mut next = Vec::new();
+        for &n in &ring {
+            for (m, name) in graph.neighbors(n) {
+                if graph.edge(n, m).is_none_or(|e| e.2 == RoadClass::Rail) {
+                    continue;
+                }
+                if !name.is_empty() {
+                    best = Some(best.map_or(name, |b| b.min(name)));
+                    continue;
+                }
+                let d = walked[&n] + distance_m(node_world(n), node_world(m));
+                if d <= NAME_RADIUS_M && !walked.contains_key(&m) {
+                    walked.insert(m, d);
+                    next.push(m);
+                }
+            }
+        }
+        if best.is_some() {
+            return best;
+        }
+        ring = next;
+    }
+    None
+}
+
+/// The name of the closest named walkable edge within `NAME_RADIUS_M` of `world`.
+fn name_nearby(graph: &StreetGraph, world: (f64, f64)) -> Option<&str> {
+    let mut best: Option<(f64, &str)> = None;
+    for tile in snap_cells(world, NAME_RADIUS_M) {
+        for &n in graph.cell_nodes(tile) {
+            for (m, name) in graph.neighbors(n) {
+                if name.is_empty() || graph.edge(n, m).is_none_or(|e| e.2 == RoadClass::Rail) {
+                    continue;
+                }
+                let d = distance_m(world, closest_point(world, node_world(n), node_world(m)));
+                if d <= NAME_RADIUS_M && best.is_none_or(|b| (d, name) < b) {
+                    best = Some((d, name));
+                }
+            }
         }
     }
+    best.map(|(_, name)| name)
 }
 
 /// Whole metres under a kilometre, else kilometres with 2 decimals.
@@ -207,7 +303,7 @@ pub fn distance_text(m: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cell::{Cell, Way, node_id};
+    use crate::cell::{Cell, Place, Way, node_id};
 
     const CELL: TileId = TileId {
         z: 14,
@@ -232,7 +328,11 @@ mod tests {
     fn graph_of(cells: Vec<(TileId, Vec<Way>)>) -> StreetGraph {
         let mut graph = StreetGraph::default();
         for (tile, ways) in cells {
-            graph.add_cell(Cell { tile, ways });
+            graph.add_cell(Cell {
+                places: Vec::new(),
+                tile,
+                ways,
+            });
         }
         graph
     }
@@ -405,11 +505,138 @@ mod tests {
             ],
         )]);
         assert_eq!(goal_text(&graph, b), "ул. Граф Игнатиев");
+        // Unnamed, but its path reaches the named footway.
+        assert_eq!(goal_text(&graph, d), "ул. Граф Игнатиев");
+    }
+
+    #[test]
+    fn goal_text_walks_unnamed_paths_up_to_the_radius() {
+        let m = |a: NodeId, b: NodeId| distance_m(node_world(a), node_world(b));
+        // Two unnamed footway hops, then a named street.
+        let (p0, p1, p2, p3) = (at(1000, 0), at(1000, 100), at(1000, 200), at(1100, 200));
+        // Too far along the path; a disconnected named street is near in a straight line, a
+        // named tram line nearer still, and the tram links to a named street it must not cross.
+        let (q0, q1, q2) = (at(2000, 0), at(2000, 400), at(2000, 410));
+        let (r0, r1) = (at(2150, 0), at(2150, 100));
+        let (t0, t1) = (at(2050, 0), at(2050, 100));
+        let graph = graph_of(vec![(
+            CELL,
+            vec![
+                way(RoadClass::Footway, "", vec![p0, p1, p2]),
+                way(RoadClass::Minor, "ул. Шипка", vec![p2, p3]),
+                way(RoadClass::Footway, "", vec![q0, q1]),
+                way(RoadClass::Minor, "ул. Далечна", vec![q1, q2]),
+                way(RoadClass::Minor, "ул. Близка", vec![r0, r1]),
+                way(RoadClass::Rail, "Tram 5", vec![t0, t1]),
+                way(RoadClass::Rail, "", vec![q0, t0]),
+            ],
+        )]);
+        assert!(m(p0, p2) < NAME_RADIUS_M && m(q0, q1) > NAME_RADIUS_M);
+        assert!(m(q0, r0) < NAME_RADIUS_M && m(q0, t0) < m(q0, r0));
+        assert_eq!(goal_text(&graph, p0), "ул. Шипка");
+        assert_eq!(goal_text(&graph, q0), "Close to ул. Близка");
+    }
+
+    #[test]
+    fn goal_text_falls_back_to_lat_lon_with_no_name_near() {
+        let (a, b, c) = (at(100, 3000), at(100, 3100), at(400, 3000));
+        let graph = graph_of(vec![(
+            CELL,
+            vec![
+                way(RoadClass::Footway, "", vec![a, b]),
+                way(RoadClass::Minor, "ул. Далечна", vec![c, at(400, 3100)]),
+            ],
+        )]);
+        assert!(distance_m(node_world(a), node_world(c)) > NAME_RADIUS_M);
         let (lat, lon) = world_lat_lon(node_world(a));
-        assert_eq!(goal_text(&graph, a), format!("{lat:.5}, {lon:.5}"));
-        let text = goal_text(&graph, d);
+        let text = goal_text(&graph, a);
+        assert_eq!(text, format!("{lat:.5}, {lon:.5}"));
         assert!(text.starts_with("42.") && text.contains(", 23."), "{text}");
         assert_eq!(text.split(", ").next().unwrap().len(), "42.12345".len());
+    }
+
+    #[test]
+    fn goal_text_names_the_nearest_place_with_no_street_near() {
+        let (a, b) = (at(100, 3000), at(100, 3100));
+        let place = |name: &str, at: NodeId| Place {
+            name: name.to_string(),
+            at,
+        };
+        let (near, nearer, far) = (at(3000, 3000), at(2500, 3000), at(100, 9000));
+        let mut graph = StreetGraph::default();
+        graph.add_cell(Cell {
+            tile: CELL,
+            ways: vec![way(RoadClass::Footway, "", vec![a, b])],
+            places: vec![place("ж.к. Лозенец", near), place("Far", far)],
+        });
+        let m = |p| distance_m(node_world(a), node_world(p));
+        assert!(m(near) < PLACE_RADIUS_M && m(far) > PLACE_RADIUS_M);
+        assert_eq!(goal_text(&graph, a), "Somewhere in ж.к. Лозенец");
+        graph.add_cell(Cell {
+            tile: TileId {
+                x: CELL.x + 1,
+                ..CELL
+            },
+            ways: Vec::new(),
+            places: vec![place("кв. Иван Вазов", nearer)],
+        });
+        assert_eq!(goal_text(&graph, a), "Somewhere in кв. Иван Вазов");
+    }
+
+    #[test]
+    fn walking_he_loads_the_cells_near_the_goal_and_renames_it() {
+        let east = TileId {
+            x: CELL.x + 1,
+            ..CELL
+        };
+        let (a, goal) = (at(3000, 2000), at(4090, 2000));
+        let mut graph = graph_of(vec![(
+            CELL,
+            vec![way(RoadClass::Footway, "", vec![a, goal])],
+        )]);
+        let mut east_state = CellState::NotRequested;
+        let mut walker = Walker::new(a);
+        let state = |east_state| {
+            move |t: TileId| match t {
+                CELL => CellState::InGraph,
+                t if t == east => east_state,
+                _ => CellState::NotRequested,
+            }
+        };
+
+        let fetch = walker.update(&graph, state(east_state), 0.0, |_, _| Some(goal));
+        assert!(
+            fetch.is_empty(),
+            "searching asks for no name tile: {fetch:?}"
+        );
+        let first = walker.goal_name.clone();
+        assert!(first.contains(", "), "{first}");
+        assert_eq!(walker.name_cells, vec![east]);
+
+        let fetch = walker.update(&graph, state(east_state), 0.0, |_, _| None);
+        assert!(matches!(walker.state, State::Walking { .. }));
+        assert_eq!(fetch, vec![east]);
+        east_state = CellState::Loading;
+        assert!(
+            walker
+                .update(&graph, state(east_state), 0.0, |_, _| None)
+                .is_empty()
+        );
+        assert_eq!(walker.goal_name, first);
+
+        graph.add_cell(Cell {
+            tile: east,
+            ways: vec![way(
+                RoadClass::Minor,
+                "ул. Оборище",
+                vec![at(4150, 1900), at(4150, 2100)],
+            )],
+            places: Vec::new(),
+        });
+        east_state = CellState::InGraph;
+        walker.update(&graph, state(east_state), 0.0, |_, _| None);
+        assert_eq!(walker.goal_name, "Close to ул. Оборище");
+        assert!(walker.name_cells.is_empty());
     }
 
     #[test]

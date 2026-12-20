@@ -580,6 +580,7 @@ mod tests {
         };
         let mut graph = StreetGraph::default();
         graph.add_cell(Cell {
+            places: Vec::new(),
             tile: west,
             ways: vec![
                 way(0, RoadClass::Steps, vec![left, centre]),
@@ -627,6 +628,7 @@ mod tests {
         assert_ne!(dot(vec2(0.5, 0.5))[0].color, incomplete);
 
         graph.add_cell(Cell {
+            places: Vec::new(),
             tile: east,
             ways: vec![way(
                 1,

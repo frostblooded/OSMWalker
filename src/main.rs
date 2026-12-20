@@ -161,7 +161,7 @@ async fn main() {
         let measure = |s: &str, size, weight| font.measure(s, size, weight);
         let corners = ui::corners(screen_size, &measure);
         if let Some(panel) = &mut panel {
-            let text = walker.as_ref().map(|w| game_panel::text(w, &graph));
+            let text = walker.as_ref().map(game_panel::text);
             panel.layout(screen_size, text.as_ref(), corners.attribution);
         }
 
@@ -365,7 +365,7 @@ async fn main() {
         let offset = TileTransform::new(placement.reference(), &draw_view, screen).origin;
         let screen_rect = Rect::new(0.0, 0.0, screen.0 as f32, screen.1 as f32);
         // The walker moved since the input layout: lay the panel out again for what it now says.
-        let panel_text = walker.as_ref().map(|w| game_panel::text(w, &graph));
+        let panel_text = walker.as_ref().map(game_panel::text);
         let mut blocked = chrome.clone();
         if let Some(panel) = &mut panel {
             blocked.extend(panel.layout(screen_size, panel_text.as_ref(), corners.attribution));

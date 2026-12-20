@@ -10,7 +10,7 @@ use osm_walker::cell::{Cell, NodeId, RoadClass, Way, node_id};
 use osm_walker::graph::{StreetGraph, closest_point, distance_m, node_world};
 use osm_walker::mesh::GraphFilter;
 use osm_walker::pathfind::{CellState, PathSettings, run_pathfind};
-use osm_walker::route::{MAX_SEARCH_NODES, Path, Snap, Stop, find_path, snap};
+use osm_walker::route::{MAX_SEARCH_NODES, Path, Snap, Stop, find_path, snap, snap_cells};
 use osm_walker::walker::{self, State, Walker};
 
 /// The corner shared by the 2x2 block NW, NE, SW, SE, in world grid units.
@@ -113,6 +113,7 @@ fn check_orders(cells: &[Vec<Way>; 4], what: &str) -> usize {
         let add = |graph: &mut StreetGraph| {
             for &i in &order {
                 graph.add_cell(Cell {
+                    places: Vec::new(),
                     tile: BLOCK[i],
                     ways: cells[i].clone(),
                 });
@@ -487,7 +488,11 @@ fn route_cases(loaded: &[TileId]) -> (usize, Outcomes) {
                     way(("", 0, class), &[a, b])
                 })
                 .collect();
-            graph.add_cell(Cell { tile, ways });
+            graph.add_cell(Cell {
+                places: Vec::new(),
+                tile,
+                ways,
+            });
         }
         let edge_list = allowed_edges(&graph, &filter);
         let edges: HashSet<_> = edge_list.iter().copied().collect();
@@ -650,6 +655,8 @@ struct WalkStats {
     budget: usize,
     tile_limit: usize,
     failed_twice: usize,
+    /// Cells requested to name a goal.
+    name_tiles: usize,
 }
 
 /// The graph of the `init` tiles that start in it.
@@ -658,6 +665,7 @@ fn initial_graph(world: &HashMap<TileId, Vec<Way>>, init: &[(TileId, CellState)]
     for &(tile, state) in init {
         if state == CellState::InGraph {
             graph.add_cell(Cell {
+                places: Vec::new(),
                 tile,
                 ways: world.get(&tile).cloned().unwrap_or_default(),
             });
@@ -678,6 +686,7 @@ fn walk_branch(
     stats: &mut WalkStats,
 ) -> bool {
     let cell = |tile| Cell {
+        places: Vec::new(),
         tile,
         ways: world.get(&tile).cloned().unwrap_or_default(),
     };
@@ -767,8 +776,21 @@ fn walk_branch(
                 Picks::Fixed(goal) => (picked_total == 0).then_some(*goal),
             }
         });
+        // Walking, he only asks for the cells near his goal that name it, each once.
+        let naming = matches!(walker.state, State::Walking { .. });
         for &t in &requested {
             assert!(!graph.has_cell(t), "requested a loaded tile: {ctx}");
+            if naming {
+                let goal = node_world(walker.goal.unwrap());
+                assert!(
+                    snap_cells(goal, walker::NAME_RADIUS_M).contains(&t),
+                    "name tile off the goal: {ctx}"
+                );
+                assert!(!fetch.contains_key(&(t.x, t.y)), "name tile again: {ctx}");
+                fetch.insert((t.x, t.y), Fetch::Loading { stayed: false });
+                stats.name_tiles += 1;
+                continue;
+            }
             if fetch.get(&(t.x, t.y)) == Some(&Fetch::Failed) {
                 goal_retried.insert(t);
             }
@@ -1025,7 +1047,8 @@ fn the_walker_keeps_his_promises() {
             && stats.arrivals > 0
             && stats.no_route > 0
             && stats.tile_limit > 0
-            && stats.failed_twice > 0,
+            && stats.failed_twice > 0
+            && stats.name_tiles > 0,
         "an outcome never happened: {stats:?}"
     );
     println!(

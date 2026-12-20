@@ -240,7 +240,12 @@ pub fn collect(
     let mut out = Vec::new();
     let points = |feature: &Feature| -> Vec<Vec2> {
         match &feature.shape {
-            Shape::Points(points) => points.iter().map(|&(x, y)| vec2(x, y) * scale).collect(),
+            // Tiles repeat points that sit in the buffer past their edges; label only their own.
+            Shape::Points(points) => points
+                .iter()
+                .filter(|&&(x, y)| (0.0..1.0).contains(&x) && (0.0..1.0).contains(&y))
+                .map(|&(x, y)| vec2(x, y) * scale)
+                .collect(),
             _ => Vec::new(),
         }
     };

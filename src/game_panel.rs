@@ -4,9 +4,9 @@
 //! `settings.json` in the working directory whenever they change.
 
 use macroquad::prelude::*;
-use osm_walker::graph::{StreetGraph, distance_m, node_world};
+use osm_walker::graph::{distance_m, node_world};
 use osm_walker::style::{self, hex};
-use osm_walker::walker::{Walker, distance_text, goal_text};
+use osm_walker::walker::{Walker, distance_text};
 use serde_json::Value;
 
 use crate::label_draw::{LabelFont, Weight};
@@ -88,7 +88,7 @@ impl PanelText {
     }
 }
 
-pub fn text(walker: &Walker, graph: &StreetGraph) -> PanelText {
+pub fn text(walker: &Walker) -> PanelText {
     let Some(goal) = walker.goal else {
         return PanelText {
             goal: String::new(),
@@ -97,7 +97,7 @@ pub fn text(walker: &Walker, graph: &StreetGraph) -> PanelText {
         };
     };
     PanelText {
-        goal: goal_text(graph, goal),
+        goal: walker.goal_name.clone(),
         route: walker.remaining_m().map(distance_text),
         straight: distance_text(distance_m(walker.position(), node_world(goal))),
     }
@@ -359,6 +359,7 @@ mod tests {
     use super::*;
     use crate::ui::{corners, tests::fake_measure};
     use osm_walker::cell::{Cell, RoadClass, Way, node_id};
+    use osm_walker::graph::StreetGraph;
     use osm_walker::pathfind::CellState;
 
     fn settings(show_path: bool, camera: Camera) -> Settings {
@@ -529,6 +530,7 @@ mod tests {
         let (a, b, c) = (at(100, 100), at(4000, 100), at(4000, 2000));
         let mut graph = StreetGraph::default();
         graph.add_cell(Cell {
+            places: Vec::new(),
             tile,
             ways: vec![
                 Way {
@@ -547,13 +549,13 @@ mod tests {
         });
         let state = |_| CellState::InGraph;
         let mut walker = Walker::new(a);
-        let none = text(&walker, &graph);
+        let none = text(&walker);
         assert!(!none.has_goal() && none.route.is_none() && none.straight.is_empty());
 
         walker.update(&graph, state, 0.0, |_, _| Some(b));
         let straight = distance_text(distance_m(node_world(a), node_world(b)));
         assert!(straight.ends_with(" km"), "{straight}");
-        let searching = text(&walker, &graph);
+        let searching = text(&walker);
         assert_eq!(
             searching,
             PanelText {
@@ -564,12 +566,12 @@ mod tests {
         );
 
         walker.update(&graph, state, 0.0, |_, _| None);
-        assert_eq!(text(&walker, &graph).route, Some(straight));
+        assert_eq!(text(&walker).route, Some(straight));
 
-        // A goal on unnamed roads only shows its coordinates.
+        // A goal with no street name within 100 m shows its coordinates.
         let mut walker = Walker::new(b);
         walker.update(&graph, state, 0.0, |_, _| Some(c));
-        let goal = text(&walker, &graph).goal;
+        let goal = text(&walker).goal;
         assert!(
             goal.contains(", ")
                 && goal

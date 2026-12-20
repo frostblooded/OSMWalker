@@ -175,6 +175,7 @@ mod tests {
         tiles.insert(TileId { z: 13, x: 1, y: 1 }, TileState::Failed);
         let mut graph = StreetGraph::default();
         graph.add_cell(osm_walker::cell::Cell {
+            places: Vec::new(),
             tile: visible[0],
             ways: Vec::new(),
         });
