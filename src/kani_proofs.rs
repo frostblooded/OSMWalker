@@ -2,10 +2,7 @@
 //! not just the ones tests try. Run with the formal-verify-osm-walker skill (`cargo kani` in Docker).
 
 use crate::cell::{UNITS, node_id, node_units};
-use crate::graph::cells_around;
-
-/// The graph's cell zoom (private `graph::CELL_ZOOM`); `tests/graph.rs` and the unit tests pin it.
-const CELL_ZOOM: u8 = 14;
+use crate::graph::{CELL_ZOOM, cells_around};
 
 /// World size in grid units: 2^14 cells of 4096 units. Node coordinates lie in `0..=WORLD`.
 const WORLD: i64 = (1 << CELL_ZOOM) * UNITS as i64;

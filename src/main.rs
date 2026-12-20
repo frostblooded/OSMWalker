@@ -40,7 +40,7 @@ const CACHE_DIR: &str = "cache/tiles";
 /// visible tile has loaded, then exits (code 1 on a failed tile or timeout).
 const SMOKE_ENV: &str = "OSM_WALKER_SMOKE_SCREENSHOT";
 const SMOKE_TIMEOUT: Duration = Duration::from_secs(60);
-/// With smoke mode, also draw the UI (FPS, game panel, Debug button) and wait for a route, for
+/// With smoke mode, also draw the UI (FPS, game panel, Debug pill) and wait for a route, for
 /// design screenshots. A debug page name (`graph`, `pathfind`, `tiles`) also opens the debug window on it.
 const SMOKE_UI_ENV: &str = "OSM_WALKER_SMOKE_UI";
 
@@ -198,8 +198,13 @@ async fn main() {
             None
         };
 
-        // Once the player walks the camera follows him, so a drag does not pan.
-        if walker.is_none() && dragging && is_mouse_button_down(MouseButton::Left) {
+        // Smoke and bench mode always follow, whatever settings.json says.
+        let follow = smoke_screenshot.is_some()
+            || panel
+                .as_ref()
+                .is_none_or(|p| p.settings.camera == game_panel::Camera::Follow);
+        // Once the player walks a following camera stays on him, so a drag does not pan.
+        if (walker.is_none() || !follow) && dragging && is_mouse_button_down(MouseButton::Left) {
             let scale = view.world_pixels();
             view.center.0 -= (mouse.0 - last_mouse.0) as f64 / scale;
             view.center.1 -= (mouse.1 - last_mouse.1) as f64 / scale;
@@ -212,7 +217,7 @@ async fn main() {
             let new_zoom = view.zoom + ZOOM_STEP * wheel.signum() as f64;
             let new_zoom = new_zoom.clamp(MIN_ZOOM, MAX_ZOOM);
             // Around the player the camera follows, else around the cursor.
-            let anchor = if walker.is_some() {
+            let anchor = if walker.is_some() && follow {
                 (screen.0 / 2.0, screen.1 / 2.0)
             } else {
                 mouse_pixel
@@ -267,7 +272,7 @@ async fn main() {
         }
 
         // He picks goals, waits for the tiles his route needs, and walks; the camera follows him
-        // unless the bench flies it.
+        // unless the bench flies it or it is free.
         if let Some(walker) = &mut walker {
             let fetch = walker.update(
                 &graph,
@@ -279,7 +284,7 @@ async fn main() {
                 tiles.insert(tile, TileState::Loading);
                 fetcher.request(tile);
             }
-            if bench.is_none() {
+            if bench.is_none() && follow {
                 view.center = walker.position();
             }
         }
@@ -419,7 +424,7 @@ async fn main() {
         // Under the debug pathfind and the player; always on in smoke and bench mode.
         if let Some(walker) = walker
             .as_ref()
-            .filter(|_| panel.as_ref().is_none_or(|panel| panel.show_path))
+            .filter(|_| panel.as_ref().is_none_or(|panel| panel.settings.show_path))
         {
             draw_walk(
                 &draw_view,
@@ -465,7 +470,7 @@ async fn main() {
         }
         ui::draw_attribution(&font, corners.attribution);
         if let (Some(panel), Some(text)) = (&mut panel, &panel_text) {
-            panel.draw(text, &font);
+            panel.draw(text, &font, mouse.into());
         }
 
         #[cfg(debug_assertions)]

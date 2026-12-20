@@ -178,10 +178,6 @@ impl Placement {
             );
         }
 
-        if candidates.is_empty() {
-            return;
-        }
-
         // Stable, so equal labels keep the (y, x) tile order.
         candidates.sort_by(|(_, _, a, _), (_, _, b, _)| {
             a.key.cmp(&b.key).then_with(|| a.text.cmp(&b.text))

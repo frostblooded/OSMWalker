@@ -12,7 +12,7 @@ The app is a single desktop window. There is no web UI, API or CLI surface. Thre
 - **Bench mode** (`OSM_WALKER_BENCH=<txt>`): flies zoom 2 to 19 around the spawn, writes frame stats to the file and `<stem>_z13.png`, `_z14.5.png`, `_z16.png`, `_z18.png` next to it, exits 0. Add `OSM_WALKER_BENCH_OVERLAY=1` (debug build) to force the street-graph overlay on.
 - **Session** (`scripts/session.ps1`): normal mode, with posted mouse clicks at window pixels. Its proof is files and the exit state, not pixels. Screenshots of a normal-mode window come out all black (PrintWindow can't read the OpenGL surface on a hidden desktop). Smoke and bench mode hide the game panel and the debug UI, so clicks on them can only be proven by the files they write: `settings.json` (game panel) and `debug_config.json` (debug UI).
 
-**Never open the window on the user's screen.** The user works while agents run, and the window steals focus. Run every app launch, `cargo run`, bench, `cargo frames` and `$env:OSM_WALKER_WINDOW_TESTS="1"; cargo test --test live` through `scripts/hidden.ps1`. Never start `osm_walker.exe`, or a copy of it, directly, not even in the background.
+**Never open the window on the user's screen.** The user works while agents run, and the window steals focus. Run every app launch, `cargo run`, bench, `cargo frames` and `$env:OSM_WALKER_WINDOW_TESTS="1"; cargo test --test live` through `scripts/hidden.ps1`. Never start `osm_walker.exe`, or a copy of it, directly, not even in the background. Call `hidden.ps1` with `&` from the PowerShell tool, so no new console starts, and never start `powershell.exe` or another console program from the Bash tool: it opens a console window in front of the user's apps.
 
 All commands below run from the repo root in PowerShell. Every run writes its evidence to `target\verify\<run>\` (gitignored). Pick a new `<run>` name each time, such as `20261220-show-path`.
 
@@ -29,13 +29,13 @@ Use `cargo build --release` and `target\release\osm_walker.exe` only for release
 Smoke (ready = the process exits 0 and the PNG exists; takes ~5-30 s with a warm tile cache):
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .claude\skills\verify-osm-walker\scripts\hidden.ps1 -Log target\verify\<run>\smoke.log -Cmd "set OSM_WALKER_SMOKE_SCREENSHOT=target\verify\<run>\smoke.png&& target\debug\osm_walker.exe"
+& .claude\skills\verify-osm-walker\scripts\hidden.ps1 -Log target\verify\<run>\smoke.log -Cmd "set OSM_WALKER_SMOKE_SCREENSHOT=target\verify\<run>\smoke.png&& target\debug\osm_walker.exe"
 ```
 
 Bench (debug takes a few minutes; ready = exit 0 plus the txt and four PNGs):
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .claude\skills\verify-osm-walker\scripts\hidden.ps1 -Log target\verify\<run>\bench.log -Cmd "set OSM_WALKER_BENCH=target\verify\<run>\bench.txt&& target\debug\osm_walker.exe"
+& .claude\skills\verify-osm-walker\scripts\hidden.ps1 -Log target\verify\<run>\bench.log -Cmd "set OSM_WALKER_BENCH=target\verify\<run>\bench.txt&& target\debug\osm_walker.exe"
 ```
 
 Write `set VAR=value&&` with no space before `&&`, or cmd puts a trailing space into the value.
@@ -43,7 +43,7 @@ Write `set VAR=value&&` with no space before `&&`, or cmd puts a trailing space 
 Session (normal mode, clicks; the script waits for the window titled `OSM Walker`, runs the steps, then kills only the process it started):
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .claude\skills\verify-osm-walker\scripts\hidden.ps1 -Log target\verify\<run>\session.log -Cmd "powershell -NoProfile -ExecutionPolicy Bypass -File .claude\skills\verify-osm-walker\scripts\session.ps1 -Out target\verify\<run> -Steps `"wait:20;click:130,562;wait:1;files`""
+& .claude\skills\verify-osm-walker\scripts\hidden.ps1 -Log target\verify\<run>\session.log -Cmd "powershell -NoProfile -ExecutionPolicy Bypass -File .claude\skills\verify-osm-walker\scripts\session.ps1 -Out target\verify\<run> -Steps `"wait:20;click:220,560;wait:1;files`""
 ```
 
 Steps are separated by `;`: `wait:<s>`, `click:<x>,<y>` (client pixels; the window is 800x600, origin top left), `files` (prints `settings.json` and `debug_config.json` from the run folder). The app runs with `target\verify\<run>` as its working directory, so it starts from defaults (no `settings.json`, no `debug_config.json`) and never touches the repo's own copies. The repo's `cache\` is linked in for the session and unlinked afterwards. Wait about 20 s before the first click: the game panel shows only once the player has spawned. The script exits 1 and prints `FAILED: ...` if the window never appears or the app dies before the steps finish.
@@ -68,9 +68,10 @@ Window landmarks (800x600, from `src/game_panel.rs`, `src/debug_ui.rs`, `tests/l
 
 | Target | Pixel | Effect |
 |---|---|---|
-| Game panel "Show path" switch row | `130,562` | toggles Show path; writes `settings.json` |
-| Game panel goal text row | `40,476` | nothing (no file written) |
-| Map centre | `400,300` | nothing after spawn (the camera follows the player) |
+| Game panel "Path" switch (label and switch, x 160-248, y 544-576) | `220,560` | toggles the route; writes `settings.json` |
+| Game panel camera "Free" / "Follow" cell | `118,560` / `57,560` | selects that camera; writes `settings.json` (Follow snaps back to the player) |
+| Game panel goal text row (y 459-483) | `40,472` | nothing (no file written) |
+| Map centre | `400,300` | nothing after spawn while following (a drag there pans in Free) |
 | "Debug" pill (debug build) | `766,16` | opens the debug window in its place (x 488-788 from y 12); the pill hides while it is open |
 | Debug window close (X) | `762,38` | closes the window |
 | Debug page tabs Graph / Pathfind / Tiles | `546,76` / `638,76` / `730,76` | switch the page; writes `debug_config.json` |
@@ -108,5 +109,5 @@ Never kill by process name: the user may have their own window open. Leave `targ
 - The full window test suite, also hidden:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .claude\skills\verify-osm-walker\scripts\hidden.ps1 -Log target\verify\<run>\live.log -Cmd "set OSM_WALKER_WINDOW_TESTS=1&& cargo test --test live"
+& .claude\skills\verify-osm-walker\scripts\hidden.ps1 -Log target\verify\<run>\live.log -Cmd "set OSM_WALKER_WINDOW_TESTS=1&& cargo test --test live"
 ```

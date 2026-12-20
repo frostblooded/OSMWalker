@@ -274,20 +274,36 @@ pub fn segment_rects(track: Rect, n: usize) -> Vec<Rect> {
         .collect()
 }
 
-pub fn segmented(font: &LabelFont, track: Rect, labels: &[&str], selected: usize) {
+/// A segment's label weight and ink: SemiBold `TEXT` when selected, else Regular, in `TEXT` when
+/// hovered and `TEXT_MUTED` otherwise.
+pub fn segment_ink(i: usize, selected: usize, hovered: Option<usize>) -> (Weight, u32) {
+    if i == selected {
+        (Weight::SemiBold, style::TEXT)
+    } else if hovered == Some(i) {
+        (Weight::Regular, style::TEXT)
+    } else {
+        (Weight::Regular, style::TEXT_MUTED)
+    }
+}
+
+pub fn segmented(
+    font: &LabelFont,
+    track: Rect,
+    labels: &[&str],
+    selected: usize,
+    hovered: Option<usize>,
+) {
     rounded_rect(track, PILL_RADIUS, hex(style::TRACK));
     for (i, (cell, label)) in segment_rects(track, labels.len())
         .into_iter()
         .zip(labels)
         .enumerate()
     {
-        let (weight, ink) = if i == selected {
+        if i == selected {
             shadow(cell, CONTROL_RADIUS, 1, 0.06);
             rounded_rect(cell, CONTROL_RADIUS, hex(style::SURFACE));
-            (Weight::SemiBold, style::TEXT)
-        } else {
-            (Weight::Regular, style::TEXT_MUTED)
-        };
+        }
+        let (weight, ink) = segment_ink(i, selected, hovered);
         let w = font.measure(label, BODY, weight);
         let line = baseline(cell.y + cell.h / 2.0, BODY);
         text(
@@ -385,7 +401,13 @@ pub fn tooltip(font: &LabelFont, at: Vec2, label: &str) {
     let w = font.measure(label, BODY, Weight::Regular) + 16.0;
     let h = 24.0;
     let x = (at.x - w / 2.0).clamp(4.0, (screen_width() - w - 4.0).max(4.0));
-    let y = (at.y + 20.0).min(screen_height() - h - 4.0);
+    // Below `at`, else above: clamping would cover the control it names.
+    let below = at.y + 20.0;
+    let y = if below + h <= screen_height() - 4.0 {
+        below
+    } else {
+        at.y - 20.0 - h
+    };
     let r = Rect::new(x, y, w, h);
     rounded_rect(r, CONTROL_RADIUS, hex(style::TEXT));
     let line = baseline(y + h / 2.0, BODY);
@@ -711,14 +733,18 @@ impl<'a> Column<'a> {
         let track = self.take(SEGMENTED_H);
         self.controls.push((track, Control::Segmented));
         let mut changed = false;
+        let mut hovered = None;
         for (i, cell) in segment_rects(track, labels.len()).into_iter().enumerate() {
+            if self.hovered(cell) {
+                hovered = Some(i);
+            }
             if self.pressed(cell) && *selected != i {
                 *selected = i;
                 changed = true;
             }
         }
         if let Some(font) = self.font {
-            segmented(font, track, labels, *selected);
+            segmented(font, track, labels, *selected, hovered);
         }
         changed
     }
@@ -846,6 +872,19 @@ pub mod tests {
             assert_eq!((c.w, c.h), (90.0, 26.0));
             assert!(c.x >= track.x && c.right() <= track.right() + 1e-3);
             assert!(c.y >= track.y && c.bottom() <= track.bottom());
+        }
+    }
+
+    #[test]
+    fn a_hovered_unselected_segment_is_inked_in_text() {
+        let regular = |rgb| (Weight::Regular, rgb);
+        assert_eq!(segment_ink(0, 1, None), regular(style::TEXT_MUTED));
+        assert_eq!(segment_ink(0, 1, Some(0)), regular(style::TEXT));
+        // Hovering another cell leaves this one muted.
+        assert_eq!(segment_ink(0, 1, Some(1)), regular(style::TEXT_MUTED));
+        // The selected cell looks the same hovered or not.
+        for hovered in [None, Some(0), Some(1)] {
+            assert_eq!(segment_ink(1, 1, hovered), (Weight::SemiBold, style::TEXT));
         }
     }
 

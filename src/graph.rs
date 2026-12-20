@@ -9,7 +9,8 @@ use crate::cell::{Cell, NodeId, RoadClass, UNITS, node_units};
 
 /// Equator length in metres.
 const EARTH_CIRCUMFERENCE_M: f64 = 40_075_016.7;
-const CELL_ZOOM: u8 = 14;
+/// The zoom of the tiles cells are built from.
+pub const CELL_ZOOM: u8 = 14;
 /// Neighbouring tiles cut the same line at slightly different points (their geometry
 /// differs a little), so unmatched cuts this close on a shared edge are linked.
 const EDGE_MATCH: f64 = 6.0;

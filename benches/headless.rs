@@ -57,11 +57,7 @@ fn benches(c: &mut Criterion) {
 
     // 2x2 copies of the tile, as tiles arrive in an 800x600 window at z17.
     let candidates = labels::collect(&tile, scale(PLACE_ZOOM), PLACE_ZOOM, &text_width);
-    let reference = TileId {
-        z: 14,
-        x: 9253,
-        y: 6039,
-    };
+    let reference = FIXTURE_TILE;
     let tiles: Vec<TileId> = [(0, 0), (1, 0), (0, 1), (1, 1)]
         .into_iter()
         .map(|(dx, dy)| TileId {

@@ -1,7 +1,7 @@
 //! What the debug overlay's hover card picks under the cursor, what it says and where it goes.
 
 use crate::cell::{NodeId, RoadClass, node_units};
-use crate::graph::{StreetGraph, closest_point, distance_m, node_world};
+use crate::graph::{CELL_ZOOM, StreetGraph, closest_point, distance_m, node_world};
 use crate::mesh::{GraphFilter, JUNCTION_RADIUS, NODE_RADIUS, OVERLAY_HALF_WIDTH};
 use crate::{TileId, View, style, world_lat_lon};
 
@@ -17,7 +17,6 @@ pub const HOVER_RADIUS: f64 = 6.0;
 /// Value colours of the node card's `complete` row.
 pub const YES: u32 = style::PATH_START;
 pub const NO: u32 = style::PATH_END;
-const CELL_ZOOM: u8 = 14;
 
 /// The shown node or edge nearest the cursor, within HOVER_RADIUS of its drawn shape; nodes win
 /// ties. Pass the view the overlay was drawn with, so hits match its pixels.

@@ -74,7 +74,7 @@ One helper draws a rounded rect and one draws a shadowed card; every surface use
 
 **Icon button.** 28x28, no fill until hover (`TRACK`), radius 6. Close (X) and chevrons. Shows its name in a tooltip.
 
-**Segmented control.** `TRACK` fill, radius 8, padding 3, equal cells 26 high. Selected cell: `SURFACE` with a 1-layer pill shadow, SemiBold `TEXT`; others `TEXT_MUTED`. Used for the debug pages.
+**Segmented control.** `TRACK` fill, radius 8, padding 3, equal cells 26 high. Selected cell: `SURFACE` with a 1-layer pill shadow, SemiBold `TEXT`; others `TEXT_MUTED`, or `TEXT` while hovered. Used for the debug pages and the game panel camera.
 
 **Number field.** 52x28, 1 px `CONTROL_BORDER`, radius 6, right-aligned Body `TEXT`, unit after it in `TEXT_SUBTLE`. Focused: `ACCENT` border.
 
@@ -98,7 +98,7 @@ One helper draws a rounded rect and one draws a shadowed card; every surface use
 1. "WALKING TO" section heading, then the goal street name (Title SemiBold) or its lat/lon.
 2. Two values side by side, 20 apart: route distance (Title Bold, `TEXT`) over caption "route", and straight distance (Title Bold, `TEXT_MUTED`) over "straight line". While searching, the route value is "Finding route…" in Body SemiBold `TEXT_MUTED`.
 3. Divider.
-4. "Show path" switch row.
+4. One row: a Follow | Free segmented control (tooltip "Camera") left, the "Path" switch right.
 
 **Debug window** (top right, 12 in, 300 wide, height fits its content): a Card. Header row: "Debug" Body SemiBold and a close icon button. Then the page segmented control (Graph, Pathfind, Tiles). Then the page, sections 12 apart. Every checkbox of the old window is a switch row. Filter sections (Levels, Classes, Paths with All/None buttons) sit in a collapsible "Filters" row on the Graph and Pathfind pages. The Debug corner pill is hidden while the window is open.
 

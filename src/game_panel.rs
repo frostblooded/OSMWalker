@@ -1,6 +1,7 @@
 //! The game panel, a card bottom left: "WALKING TO" with the walker's goal, how far it is by route
-//! and in a straight line, and a "Show path" switch. Drawn by hand with the label font (Cyrillic
-//! street names). The switch is saved to `settings.json` in the working directory whenever it changes.
+//! and in a straight line, then one row with the Follow | Free camera control and the "Path" switch.
+//! Drawn by hand with the label font (Cyrillic street names). The settings are saved to
+//! `settings.json` in the working directory whenever they change.
 
 use macroquad::prelude::*;
 use osm_walker::graph::{StreetGraph, distance_m, node_world};
@@ -9,11 +10,14 @@ use osm_walker::walker::{Walker, distance_text, goal_text};
 use serde_json::Value;
 
 use crate::label_draw::{LabelFont, Weight};
-use crate::ui::{self, BODY, CAPTION, CONTROL_H, MARGIN, Measure, PAD, TITLE};
+use crate::ui::{self, BODY, CAPTION, MARGIN, Measure, PAD, SEGMENTED_H, TITLE};
 
 const SETTINGS_PATH: &str = "settings.json";
-const SHOW_PATH: &str = "Show path";
 const WIDTH: f32 = 248.0;
+/// The camera control's track and the "Path" switch's hit area, on the panel's last row.
+const CAMERA_W: f32 = 128.0;
+const PATH_W: f32 = 88.0;
+const CAMERAS: [Camera; 2] = [Camera::Follow, Camera::Free];
 const HEADING_H: f32 = 14.0;
 const GOAL_H: f32 = 24.0;
 /// A Title value over its caption.
@@ -21,18 +25,50 @@ const VALUES_H: f32 = 36.0;
 /// Between the route and straight values.
 const VALUES_GAP: f32 = 20.0;
 
-/// "Show path" from the settings file's text; on when missing or unreadable.
-pub fn parse_settings(text: &str) -> bool {
-    serde_json::from_str::<Value>(text)
-        .ok()
-        .and_then(|json| json["show_path"].as_bool())
-        .unwrap_or(true)
+/// What the camera does once the player has spawned.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Camera {
+    /// Centred on the player; drag does not pan, the wheel zooms around him.
+    Follow,
+    /// Stays put; drag pans, the wheel zooms around the cursor.
+    Free,
 }
 
-pub fn settings_json(show_path: bool) -> String {
-    serde_json::to_string_pretty(&serde_json::json!({ "show_path": show_path }))
-        .expect("plain JSON")
-        + "\n"
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Settings {
+    pub show_path: bool,
+    pub camera: Camera,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            show_path: true,
+            camera: Camera::Follow,
+        }
+    }
+}
+
+/// The settings file's text; each missing or bad key falls back to its default.
+pub fn parse_settings(text: &str) -> Settings {
+    let json: Value = serde_json::from_str(text).unwrap_or_default();
+    Settings {
+        show_path: json["show_path"].as_bool().unwrap_or(true),
+        camera: if json["camera"] == "free" {
+            Camera::Free
+        } else {
+            Camera::Follow
+        },
+    }
+}
+
+pub fn settings_json(settings: Settings) -> String {
+    let camera = match settings.camera {
+        Camera::Follow => "follow",
+        Camera::Free => "free",
+    };
+    let json = serde_json::json!({ "camera": camera, "show_path": settings.show_path });
+    serde_json::to_string_pretty(&json).expect("plain JSON") + "\n"
 }
 
 /// What the panel says; `None` goal fields mean the walker has no goal.
@@ -75,8 +111,10 @@ pub struct PanelLayout {
     pub goal: Rect,
     /// The route and straight values; empty with no goal.
     pub values: Rect,
-    /// The "Show path" row, the whole of it a hit target.
-    pub switch_row: Rect,
+    /// The Follow | Free track, left on the last row.
+    pub camera: Rect,
+    /// The "Path" switch's hit area (label and switch), right on the last row.
+    pub path: Rect,
 }
 
 /// The panel bottom left, 12 in; when it shares columns with `attribution` (small windows) its
@@ -90,9 +128,9 @@ pub fn layout(screen: Vec2, has_goal: bool, attribution: Rect) -> PanelLayout {
         screen.y - MARGIN
     };
     let inner = WIDTH - 2.0 * PAD;
-    let switch_row = Rect::new(x + PAD, bottom - PAD - CONTROL_H, inner, CONTROL_H);
-    // Divider 8 above the switch row, then the values 8 above it.
-    let mut y = switch_row.y - 8.0 - 1.0 - 8.0;
+    let row = Rect::new(x + PAD, bottom - PAD - SEGMENTED_H, inner, SEGMENTED_H);
+    // Divider 8 above the last row, then the values 8 above it.
+    let mut y = row.y - 8.0 - 1.0 - 8.0;
     let values = if has_goal {
         y -= VALUES_H;
         let values = Rect::new(x + PAD, y, inner, VALUES_H);
@@ -108,26 +146,27 @@ pub fn layout(screen: Vec2, has_goal: bool, attribution: Rect) -> PanelLayout {
         card: Rect::new(x, y, WIDTH, bottom - y),
         goal,
         values,
-        switch_row,
+        camera: Rect::new(row.x, row.y, CAMERA_W, row.h),
+        path: Rect::new(row.right() - PATH_W, row.y, PATH_W, row.h),
     }
 }
 
 pub struct GamePanel {
-    pub show_path: bool,
-    /// The value last read from or written to the settings file.
-    saved: bool,
+    pub settings: Settings,
+    /// The settings last read from or written to the settings file.
+    saved: Settings,
     /// Where the panel was last laid out; `None` while hidden.
     layout: Option<PanelLayout>,
 }
 
 impl GamePanel {
     pub fn load() -> Self {
-        let show_path = std::fs::read_to_string(SETTINGS_PATH)
+        let settings = std::fs::read_to_string(SETTINGS_PATH)
             .map(|text| parse_settings(&text))
-            .unwrap_or(true);
+            .unwrap_or_default();
         GamePanel {
-            show_path,
-            saved: show_path,
+            settings,
+            saved: settings,
             layout: None,
         }
     }
@@ -143,10 +182,16 @@ impl GamePanel {
         self.layout.map(|l| l.card)
     }
 
-    /// A left press on the switch row toggles it.
+    /// A left press on a camera cell selects it; one on the "Path" hit area toggles the path.
     pub fn input(&mut self, press: Vec2) {
-        if self.layout.is_some_and(|l| l.switch_row.contains(press)) {
-            self.show_path = !self.show_path;
+        let Some(l) = self.layout else {
+            return;
+        };
+        if l.path.contains(press) {
+            self.settings.show_path = !self.settings.show_path;
+        }
+        if let Some(i) = cell_at(l.camera, press) {
+            self.settings.camera = CAMERAS[i];
         }
     }
 
@@ -161,21 +206,28 @@ impl GamePanel {
         self.layout.map(|l| l.card)
     }
 
-    /// Draws at the last layout, then saves the switch if it changed.
-    pub fn draw(&mut self, text: &PanelText, font: &LabelFont) {
+    /// Draws at the last layout (`mouse` for hover), then saves the settings if they changed.
+    pub fn draw(&mut self, text: &PanelText, font: &LabelFont, mouse: Vec2) {
         if let Some(l) = self.layout {
-            draw(l, text, self.show_path, font);
+            draw(l, text, self.settings, font, mouse);
         }
-        if self.show_path != self.saved {
-            self.saved = self.show_path;
-            if let Err(error) = std::fs::write(SETTINGS_PATH, settings_json(self.show_path)) {
+        if self.settings != self.saved {
+            self.saved = self.settings;
+            if let Err(error) = std::fs::write(SETTINGS_PATH, settings_json(self.settings)) {
                 eprintln!("could not save {SETTINGS_PATH}: {error}");
             }
         }
     }
 }
 
-fn draw(l: PanelLayout, t: &PanelText, show_path: bool, font: &LabelFont) {
+/// The camera cell under `at`, if any.
+fn cell_at(track: Rect, at: Vec2) -> Option<usize> {
+    ui::segment_rects(track, CAMERAS.len())
+        .iter()
+        .position(|cell| cell.contains(at))
+}
+
+fn draw(l: PanelLayout, t: &PanelText, settings: Settings, font: &LabelFont, mouse: Vec2) {
     ui::card(l.card);
     let x = l.goal.x;
     let measure: Measure = &|s, size, weight| font.measure(s, size, weight);
@@ -267,25 +319,39 @@ fn draw(l: PanelLayout, t: &PanelText, show_path: bool, font: &LabelFont) {
         );
     }
 
-    ui::divider(x, l.switch_row.y - 9.0, l.switch_row.w);
-    let r = l.switch_row;
-    let line = ui::baseline(r.y + r.h / 2.0, BODY);
-    ui::text(
+    ui::divider(x, l.camera.y - 9.0, l.path.right() - x);
+    ui::segmented(
         font,
-        SHOW_PATH,
-        x,
-        line,
-        BODY,
-        Weight::Regular,
-        hex(style::TEXT),
+        l.camera,
+        &["Follow", "Free"],
+        settings.camera as usize,
+        cell_at(l.camera, mouse),
     );
+
+    let r = l.path;
     let track = Rect::new(
         r.right() - ui::SWITCH_W,
         r.y + (r.h - ui::SWITCH_H) / 2.0,
         ui::SWITCH_W,
         ui::SWITCH_H,
     );
-    ui::switch(track, show_path);
+    let line = ui::baseline(r.y + r.h / 2.0, BODY);
+    ui::text_right(
+        font,
+        "Path",
+        track.x - 8.0,
+        line,
+        BODY,
+        Weight::Regular,
+        hex(style::TEXT),
+    );
+    ui::switch(track, settings.show_path);
+
+    // Last, so it covers the card under it.
+    if l.camera.contains(mouse) {
+        let at = vec2(l.camera.center().x, l.camera.bottom() - 16.0);
+        ui::tooltip(font, at, "Camera");
+    }
 }
 
 #[cfg(test)]
@@ -295,20 +361,52 @@ mod tests {
     use osm_walker::cell::{Cell, RoadClass, Way, node_id};
     use osm_walker::pathfind::CellState;
 
+    fn settings(show_path: bool, camera: Camera) -> Settings {
+        Settings { show_path, camera }
+    }
+
     #[test]
-    fn settings_round_trip_and_fall_back_to_on() {
-        assert!(!parse_settings(&settings_json(false)));
-        assert!(parse_settings(&settings_json(true)));
-        assert_eq!(settings_json(false), "{\n  \"show_path\": false\n}\n");
-        for bad in [
-            "",
-            "{",
-            "[]",
-            "null",
-            r#"{"show_path":0}"#,
-            r#"{"other":false}"#,
-        ] {
-            assert!(parse_settings(bad), "{bad}");
+    fn settings_round_trip_with_both_keys() {
+        for show_path in [true, false] {
+            for camera in CAMERAS {
+                let s = settings(show_path, camera);
+                assert_eq!(parse_settings(&settings_json(s)), s);
+            }
+        }
+        assert_eq!(
+            settings_json(settings(false, Camera::Free)),
+            "{\n  \"camera\": \"free\",\n  \"show_path\": false\n}\n"
+        );
+        assert_eq!(
+            settings_json(Settings::default()),
+            "{\n  \"camera\": \"follow\",\n  \"show_path\": true\n}\n"
+        );
+    }
+
+    #[test]
+    fn each_settings_key_falls_back_on_its_own() {
+        let default = Settings::default();
+        assert_eq!(default, settings(true, Camera::Follow));
+        for bad in ["", "{", "[]", "null", "{}", r#"{"other":false}"#] {
+            assert_eq!(parse_settings(bad), default, "{bad}");
+        }
+        // The old file, with only `show_path`.
+        assert_eq!(
+            parse_settings(r#"{"show_path":false}"#),
+            settings(false, Camera::Follow)
+        );
+        // A bad key keeps the good one.
+        assert_eq!(
+            parse_settings(r#"{"camera":"free","show_path":0}"#),
+            settings(true, Camera::Free)
+        );
+        for camera in [r#""Free""#, r#""orbit""#, "1", "null", "true"] {
+            let text = format!(r#"{{"camera":{camera},"show_path":false}}"#);
+            assert_eq!(
+                parse_settings(&text),
+                settings(false, Camera::Follow),
+                "{text}"
+            );
         }
     }
 
@@ -317,14 +415,29 @@ mod tests {
         let screen = vec2(800.0, 600.0);
         let c = corners(screen, &fake_measure);
         let l = layout(screen, true, c.attribution);
-        assert_eq!(l.card, Rect::new(12.0, 433.0, 248.0, 155.0));
-        assert_eq!(l.switch_row, Rect::new(24.0, 548.0, 224.0, 28.0));
+        assert_eq!(l.card, Rect::new(12.0, 429.0, 248.0, 159.0));
+        assert_eq!(l.goal, Rect::new(24.0, 459.0, 224.0, 24.0));
+        assert_eq!(l.values, Rect::new(24.0, 491.0, 224.0, 36.0));
+        assert_eq!(l.camera, Rect::new(24.0, 544.0, 128.0, 32.0));
+        assert_eq!(l.path, Rect::new(160.0, 544.0, 88.0, 32.0));
+        // The divider, 9 above the row.
+        assert_eq!(l.camera.y - 9.0, 535.0);
+        assert_eq!(
+            ui::segment_rects(l.camera, 2),
+            [
+                Rect::new(27.0, 547.0, 61.0, 26.0),
+                Rect::new(88.0, 547.0, 61.0, 26.0)
+            ]
+        );
+        assert!(l.camera.right() + 8.0 <= l.path.x);
         // The live click test's landmarks.
-        assert!(l.switch_row.contains(vec2(130.0, 562.0)));
-        assert!(l.goal.contains(vec2(40.0, 476.0)));
-        // Without a goal the panel shrinks from the top; the switch stays put.
+        assert!(l.path.contains(vec2(220.0, 560.0)));
+        assert_eq!(cell_at(l.camera, vec2(118.0, 560.0)), Some(1));
+        assert_eq!(cell_at(l.camera, vec2(57.0, 560.0)), Some(0));
+        assert!(l.goal.contains(vec2(40.0, 472.0)));
+        // Without a goal the panel shrinks from the top; the row stays put.
         let none = layout(screen, false, c.attribution);
-        assert_eq!(none.switch_row, l.switch_row);
+        assert_eq!((none.camera, none.path), (l.camera, l.path));
         assert!(none.card.y > l.card.y && none.values == Rect::default());
     }
 
@@ -344,26 +457,38 @@ mod tests {
                         assert!(!a.overlaps(b), "{a:?} {b:?} at {screen}");
                     }
                 }
-                assert!(l.switch_row.h >= 24.0);
-                for part in [l.goal, l.switch_row] {
+                assert!(l.camera.h >= 24.0 && l.path.h >= 24.0);
+                assert!(l.camera.right() + 8.0 <= l.path.x);
+                for part in [l.goal, l.camera, l.path] {
                     assert!(l.card.contains(part.point()) && part.right() <= l.card.right() - PAD);
+                    assert!(part.x >= l.card.x + PAD && part.bottom() <= l.card.bottom() - PAD);
+                    assert!(part.right() <= screen.x && part.bottom() <= screen.y);
                 }
-                // The goal row and the values stay 4 px or more from the switch row.
-                assert!(l.goal.bottom() + 4.0 <= l.switch_row.y);
+                // The goal row and the values stay 4 px or more from the last row.
+                assert!(l.goal.bottom() + 4.0 <= l.camera.y);
+                assert!(l.values.bottom() + 4.0 <= l.camera.y);
             }
         }
     }
 
     #[test]
-    fn a_press_on_the_switch_row_toggles_it() {
+    fn a_press_changes_only_its_own_setting() {
+        let (path, free, follow, goal) = (
+            vec2(220.0, 560.0),
+            vec2(118.0, 560.0),
+            vec2(57.0, 560.0),
+            vec2(40.0, 472.0),
+        );
         let mut panel = GamePanel {
-            show_path: true,
-            saved: true,
+            settings: Settings::default(),
+            saved: Settings::default(),
             layout: None,
         };
         // Hidden: nothing to press.
-        panel.input(vec2(130.0, 562.0));
-        assert!(panel.show_path);
+        for at in [path, free, follow, goal] {
+            panel.input(at);
+            assert_eq!(panel.settings, Settings::default());
+        }
         let screen = vec2(800.0, 600.0);
         let attribution = corners(screen, &fake_measure).attribution;
         let text = PanelText {
@@ -372,14 +497,25 @@ mod tests {
             straight: "1 m".to_string(),
         };
         panel.layout(screen, Some(&text), attribution);
-        panel.input(vec2(130.0, 562.0));
-        assert!(!panel.show_path);
-        // The goal row does nothing.
-        panel.input(vec2(40.0, 476.0));
-        assert!(!panel.show_path);
-        assert!(panel.is_mouse_over(vec2(40.0, 476.0)) && !panel.is_mouse_over(vec2(40.0, 420.0)));
+        let mut press = |at, want| {
+            panel.input(at);
+            assert_eq!(panel.settings, want, "{at}");
+        };
+        press(free, settings(true, Camera::Free));
+        // Selecting the selected cell keeps it.
+        press(free, settings(true, Camera::Free));
+        press(path, settings(false, Camera::Free));
+        press(follow, settings(false, Camera::Follow));
+        press(path, settings(true, Camera::Follow));
+        // The goal row, the gap between the controls and the track's inset do nothing.
+        for at in [goal, vec2(156.0, 560.0), vec2(25.0, 560.0)] {
+            press(at, settings(true, Camera::Follow));
+        }
+        // The input never saves; only `draw` does.
+        assert_eq!(panel.saved, Settings::default());
+        assert!(panel.is_mouse_over(goal) && !panel.is_mouse_over(vec2(40.0, 420.0)));
         panel.layout(screen, None, attribution);
-        assert!(!panel.is_mouse_over(vec2(40.0, 476.0)));
+        assert!(!panel.is_mouse_over(goal));
     }
 
     #[test]

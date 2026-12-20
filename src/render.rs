@@ -97,6 +97,7 @@ pub fn prepare<'a>(
         tile.zoom = Some(zoom);
     }
 }
+
 /// Maps tile fractions of one tile to screen pixels.
 #[derive(Clone, Copy)]
 pub struct TileTransform {

@@ -6,12 +6,11 @@ use std::collections::{BinaryHeap, HashMap, HashSet};
 
 use crate::TileId;
 use crate::cell::NodeId;
-use crate::graph::{StreetGraph, closest_point, distance_m, node_world};
+use crate::graph::{CELL_ZOOM, StreetGraph, closest_point, distance_m, node_world};
 use crate::mesh::GraphFilter;
 
 /// Searches stop after settling this many nodes, to keep frames short.
 pub const MAX_SEARCH_NODES: usize = 40_000;
-const CELL_ZOOM: u8 = 14;
 
 #[derive(Debug, PartialEq)]
 pub struct Route {

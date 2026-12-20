@@ -294,8 +294,8 @@ fn debug_config_is_written_only_on_change() {
 }
 
 /// The game panel's `settings.json` (in the working directory, all builds) is read at start, a
-/// corrupt one falls back to defaults without a crash, and nothing is written while the
-/// "Show path" checkbox stays unchanged.
+/// corrupt one falls back to defaults without a crash, an old one with only `show_path` loads, and
+/// nothing is written while the settings stay unchanged.
 #[test]
 fn settings_are_written_only_on_change() {
     if !window_tests_enabled() {
@@ -322,7 +322,8 @@ fn settings_are_written_only_on_change() {
 
     for (name, text) in [
         ("settings_corrupt", "{\"show_path\": "),
-        ("settings_off", "{\"show_path\":false}"),
+        ("settings_old", "{\"show_path\":false}"),
+        ("settings_free", "{\"camera\":\"free\",\"show_path\":false}"),
     ] {
         let dir = fresh_dir(name);
         std::fs::write(dir.join("settings.json"), text).unwrap();
@@ -473,11 +474,11 @@ fn debug_window_tabs_and_number_field_keys() {
     }
 }
 
-/// A click on the "Show path" switch (bottom left, just above the attribution) toggles it and
-/// saves it; clicks on the panel's text rows or on the map do not.
+/// Clicks on the panel's last row (bottom left) save both settings: Free and Follow pick the
+/// camera, Path toggles the route; clicks on the panel's text rows or on the map save nothing.
 #[cfg(windows)]
 #[test]
-fn clicking_show_path_toggles_and_saves_it() {
+fn clicking_panel_controls_toggles_and_saves_them() {
     if !window_tests_enabled() {
         return;
     }
@@ -493,18 +494,23 @@ fn clicking_show_path_toggles_and_saves_it() {
     std::thread::sleep(Duration::from_secs(20));
     let read = || std::fs::read_to_string(&settings).ok();
 
-    // The panel is bottom-anchored, so its "Show path" switch row (y 548..576 at 800x600) stays
-    // put whether it shows a goal or not.
-    let checkbox = (130, 562);
+    // The panel is bottom-anchored, so its last row (y 544..576 at 800x600) stays put whether it
+    // shows a goal or not.
+    let (free, path, follow) = ((118, 560), (220, 560), (57, 560));
+    let saved = |camera: &str, show_path: bool| {
+        format!("{{\n  \"camera\": \"{camera}\",\n  \"show_path\": {show_path}\n}}\n")
+    };
     let result = std::panic::catch_unwind(|| {
         click_window(child.id(), (400, 300));
         assert_eq!(read(), None, "a map click wrote settings");
-        click_window(child.id(), (40, 476));
+        click_window(child.id(), (40, 472));
         assert_eq!(read(), None, "a click on the goal text wrote settings");
-        click_window(child.id(), checkbox);
-        assert_eq!(read().as_deref(), Some("{\n  \"show_path\": false\n}\n"));
-        click_window(child.id(), checkbox);
-        assert_eq!(read().as_deref(), Some("{\n  \"show_path\": true\n}\n"));
+        click_window(child.id(), free);
+        assert_eq!(read(), Some(saved("free", true)));
+        click_window(child.id(), path);
+        assert_eq!(read(), Some(saved("free", false)));
+        click_window(child.id(), follow);
+        assert_eq!(read(), Some(saved("follow", false)));
     });
     let exited = child.try_wait().unwrap();
     let _ = child.kill();
@@ -513,6 +519,68 @@ fn clicking_show_path_toggles_and_saves_it() {
     if let Err(panic) = result {
         std::panic::resume_unwind(panic);
     }
+}
+
+/// After spawn a left drag on the map pans only with the camera Free: the app runs on a fresh tile
+/// cache, strokes the map ~14 z14 tiles east, and only a panned view requests tiles that far from
+/// the start (z14 x 9253; the walker, at 10 m/s from within 1 km, can't reach them).
+#[cfg(windows)]
+#[test]
+fn a_drag_pans_after_spawn_only_with_the_camera_free() {
+    if !window_tests_enabled() {
+        return;
+    }
+    // The easternmost z14 column the app cached after the drags.
+    let farthest_after_drags = |name: &str, settings: Option<&str>| {
+        let dir = fresh_dir(name);
+        if let Some(text) = settings {
+            std::fs::write(dir.join("settings.json"), text).unwrap();
+        }
+        let mut child = Command::new(env!("CARGO_BIN_EXE_osm_walker"))
+            .current_dir(&dir)
+            .env_remove("OSM_WALKER_SMOKE_SCREENSHOT")
+            .env_remove("OSM_WALKER_BENCH")
+            .spawn()
+            .unwrap();
+        // Long enough for the player to spawn, so the drag is the after-spawn kind.
+        std::thread::sleep(Duration::from_secs(20));
+        let (from, to) = (700 | (300 << 16), 100 | (300 << 16));
+        // 600 px left per stroke at z15 (512 px per z14 tile), with the button held (MK_LBUTTON).
+        let strokes: Vec<_> = (0..12)
+            .flat_map(|_| {
+                [
+                    (0x200, 0, from),
+                    (0x201, 1, from),
+                    (0x200, 1, to),
+                    (0x202, 0, to),
+                ]
+            })
+            .collect();
+        let result = std::panic::catch_unwind(|| post_to_window(child.id(), &strokes));
+        std::thread::sleep(Duration::from_secs(5));
+        let exited = child.try_wait().unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(exited.is_none(), "app exited early with {exited:?}");
+        if let Err(panic) = result {
+            std::panic::resume_unwind(panic);
+        }
+        std::fs::read_dir(dir.join("cache/tiles/14"))
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().to_str()?.parse::<u32>().ok())
+            .max()
+            .unwrap()
+    };
+    let free = farthest_after_drags("drag_free", Some(r#"{"camera":"free"}"#));
+    assert!(
+        free >= 9263,
+        "a drag in Free did not pan: east-most z14 x {free}"
+    );
+    let follow = farthest_after_drags("drag_follow", None);
+    assert!(
+        follow < 9258,
+        "a drag in Follow panned: east-most z14 x {follow}"
+    );
 }
 
 #[test]

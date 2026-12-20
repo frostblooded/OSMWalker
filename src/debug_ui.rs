@@ -110,9 +110,13 @@ fn filter_json(filter: &GraphFilter) -> Map<String, Value> {
     ])
 }
 
+/// `value` as a bool, or `default` when it is missing or mistyped.
+fn flag(value: &Value, default: bool) -> bool {
+    value.as_bool().unwrap_or(default)
+}
+
 /// Reads `json`'s "levels" and "classes" into `filter`; flags missing or mistyped stay as they are.
 fn read_filter(json: &Value, filter: &mut GraphFilter) {
-    let flag = |value: &Value, default: bool| value.as_bool().unwrap_or(default);
     for (label, i) in LEVELS {
         let on = &mut filter.levels[i];
         *on = flag(&json["levels"][label], *on);
@@ -155,7 +159,6 @@ fn parse_limit(text: &str) -> Option<usize> {
 pub fn parse_config(text: &str) -> Settings {
     let json: Value = serde_json::from_str(text).unwrap_or(Value::Null);
     let mut settings = Settings::default();
-    let flag = |value: &Value, default: bool| value.as_bool().unwrap_or(default);
 
     if let Some(page) = Page::ALL
         .into_iter()
