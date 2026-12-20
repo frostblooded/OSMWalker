@@ -257,6 +257,133 @@ fn debug_config_is_written_only_on_change() {
     );
 }
 
+/// The game panel's `settings.json` (in the working directory, all builds) is read at start, a
+/// corrupt one falls back to defaults without a crash, and nothing is written while the
+/// "Show path" checkbox stays unchanged.
+#[test]
+fn settings_are_written_only_on_change() {
+    if !window_tests_enabled() {
+        return;
+    }
+    let run_in = |dir: &std::path::Path| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_osm_walker"))
+            .current_dir(dir)
+            .env_remove("OSM_WALKER_SMOKE_SCREENSHOT")
+            .env_remove("OSM_WALKER_BENCH")
+            .spawn()
+            .unwrap();
+        // Long enough for the player to spawn and the panel to draw.
+        std::thread::sleep(Duration::from_secs(15));
+        let exited = child.try_wait().unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(exited.is_none(), "app exited early with {exited:?}");
+    };
+
+    let missing = fresh_dir("settings_missing");
+    run_in(&missing);
+    assert!(!missing.join("settings.json").exists());
+
+    for (name, text) in [
+        ("settings_corrupt", "{\"show_path\": "),
+        ("settings_off", "{\"show_path\":false}"),
+    ] {
+        let dir = fresh_dir(name);
+        std::fs::write(dir.join("settings.json"), text).unwrap();
+        run_in(&dir);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("settings.json")).unwrap(),
+            text,
+            "{name}"
+        );
+    }
+}
+
+/// Posts a left click at client pixel `at` to the app window of process `pid` (on this test's
+/// desktop, so it also works on a hidden one and never needs focus).
+#[cfg(windows)]
+fn click_window(pid: u32, at: (i32, i32)) {
+    let script = format!(
+        r#"Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class W {{
+  public delegate bool P(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(P p, IntPtr l);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+  public static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  public static IntPtr Find(uint pid) {{
+    IntPtr r = IntPtr.Zero;
+    EnumWindows((h, l) => {{ uint p; GetWindowThreadProcessId(h, out p);
+      var t = new System.Text.StringBuilder(64); GetWindowText(h, t, 64);
+      if (p == pid && t.ToString() == "OSM Walker") {{ r = h; return false; }} return true; }}, IntPtr.Zero);
+    return r;
+  }}
+}}
+'@
+$h = [W]::Find({pid})
+if ($h -eq [IntPtr]::Zero) {{ exit 2 }}
+$l = [IntPtr](({y} -shl 16) -bor {x})
+[void][W]::PostMessage($h, 0x200, [IntPtr]0, $l)
+Start-Sleep -Milliseconds 200
+[void][W]::PostMessage($h, 0x201, [IntPtr]1, $l)
+Start-Sleep -Milliseconds 200
+[void][W]::PostMessage($h, 0x202, [IntPtr]0, $l)
+Start-Sleep -Milliseconds 500
+"#,
+        x = at.0,
+        y = at.1
+    );
+    let status = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .status()
+        .unwrap();
+    assert!(status.success(), "could not click the app window: {status}");
+}
+
+/// A click on the "Show path" checkbox (bottom left, just above the attribution) toggles it and
+/// saves it; clicks on the panel's text rows or on the map do not.
+#[cfg(windows)]
+#[test]
+fn clicking_show_path_toggles_and_saves_it() {
+    if !window_tests_enabled() {
+        return;
+    }
+    let dir = fresh_dir("settings_click");
+    let settings = dir.join("settings.json");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_osm_walker"))
+        .current_dir(&dir)
+        .env_remove("OSM_WALKER_SMOKE_SCREENSHOT")
+        .env_remove("OSM_WALKER_BENCH")
+        .spawn()
+        .unwrap();
+    // Long enough for the player to spawn and the panel to show.
+    std::thread::sleep(Duration::from_secs(20));
+    let read = || std::fs::read_to_string(&settings).ok();
+
+    // The checkbox row is the panel's top 24 px; its bottom sits ~25 px above the window's
+    // bottom edge, so y 529 is on that row whether the panel shows 2 or 3 rows.
+    let checkbox = (12, 529);
+    let result = std::panic::catch_unwind(|| {
+        click_window(child.id(), (400, 300));
+        assert_eq!(read(), None, "a map click wrote settings");
+        click_window(child.id(), (12, 562));
+        assert_eq!(read(), None, "a click on the goal text wrote settings");
+        click_window(child.id(), checkbox);
+        assert_eq!(read().as_deref(), Some("{\n  \"show_path\": false\n}\n"));
+        click_window(child.id(), checkbox);
+        assert_eq!(read().as_deref(), Some("{\n  \"show_path\": true\n}\n"));
+    });
+    let exited = child.try_wait().unwrap();
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(exited.is_none(), "app exited early with {exited:?}");
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
+}
+
 #[test]
 fn bench_mode_writes_stats_and_screenshots() {
     if !window_tests_enabled() {
@@ -305,18 +432,7 @@ fn bench_mode_writes_stats_and_screenshots() {
         let graph = ground_pixels(&Image::from_file_with_format(&bytes, None).unwrap());
         assert!(graph < 50, "{graph} graph overlay pixels at z{zoom}");
     }
-
-    // The bench flies around the player (at most ~80 px off centre), whose marker is drawn at
-    // the same size at every zoom.
-    for zoom in ["13", "14.5", "16", "18"] {
-        let bytes = std::fs::read(dir.join(format!("bench_z{zoom}.png"))).unwrap();
-        let image = Image::from_file_with_format(&bytes, None).unwrap();
-        let player = player_pixels(&image, 90, 12);
-        assert!(
-            (60..=200).contains(&player),
-            "{player} player pixels at z{zoom}"
-        );
-    }
+    // The player walks off the spawn point the bench flies around, so his marker is not checked.
 }
 
 /// Pixels within a small distance of any debug graph overlay colour, the player marker left out.

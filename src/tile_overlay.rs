@@ -5,9 +5,10 @@ use std::collections::HashMap;
 
 use macroquad::prelude::*;
 use osm_walker::graph::StreetGraph;
+use osm_walker::pathfind::CellState;
 use osm_walker::{MAX_TILE_ZOOM, TileId, View, style, tile_point_to_world};
 
-use crate::TileState;
+use crate::{TileState, state_of};
 
 /// Above this many z14 tiles on screen, not-requested tiles are neither tinted nor loadable.
 pub const MAX_ON_SCREEN: usize = 4096;
@@ -15,66 +16,6 @@ const FILL_ALPHA: f32 = 0.25;
 const OUTLINE_ALPHA: f32 = 0.8;
 /// Tiles smaller than this (pixels) get no outline, which would hide the fill.
 const MIN_OUTLINE: f32 = 4.0;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum CellState {
-    InGraph,
-    Loading,
-    Failed,
-    NotRequested,
-}
-
-impl CellState {
-    pub fn rgb(self) -> u32 {
-        match self {
-            CellState::InGraph => style::TILE_IN_GRAPH,
-            CellState::Loading => style::TILE_LOADING,
-            CellState::Failed => style::TILE_FAILED,
-            CellState::NotRequested => style::TILE_NOT_REQUESTED,
-        }
-    }
-}
-
-/// A `TileState` without its GPU data, so `classify` is testable.
-#[derive(Clone, Copy)]
-enum Fetch {
-    Loading,
-    Ready,
-    Failed,
-}
-
-impl Fetch {
-    fn of(state: &TileState) -> Self {
-        match state {
-            TileState::Loading => Fetch::Loading,
-            TileState::Ready(_) => Fetch::Ready,
-            TileState::Failed => Fetch::Failed,
-        }
-    }
-}
-
-/// A ready tile whose cell is still waiting to be merged counts as loading.
-fn classify(in_graph: bool, fetch: Option<Fetch>) -> CellState {
-    match (in_graph, fetch) {
-        (true, _) => CellState::InGraph,
-        (_, None) => CellState::NotRequested,
-        (_, Some(Fetch::Failed)) => CellState::Failed,
-        (_, Some(Fetch::Loading | Fetch::Ready)) => CellState::Loading,
-    }
-}
-
-fn state_of(graph: &StreetGraph, tile: TileId, state: &TileState) -> CellState {
-    classify(graph.has_cell(tile), Some(Fetch::of(state)))
-}
-
-/// Any z14 tile's state, requested or not.
-pub fn cell_state(
-    tiles: &HashMap<TileId, TileState>,
-    graph: &StreetGraph,
-    tile: TileId,
-) -> CellState {
-    classify(graph.has_cell(tile), tiles.get(&tile).map(Fetch::of))
-}
 
 /// What the Tiles page shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -174,6 +115,7 @@ pub fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cell_state;
     use osm_walker::world_fraction;
 
     const SCREEN: (f64, f64) = (800.0, 600.0);
@@ -183,17 +125,6 @@ mod tests {
             center: world_fraction(42.6977, 23.3219),
             zoom,
         }
-    }
-
-    #[test]
-    fn classify_covers_every_state() {
-        assert_eq!(classify(true, Some(Fetch::Ready)), CellState::InGraph);
-        // A cell can only be merged after its tile arrived, but the graph wins regardless.
-        assert_eq!(classify(true, None), CellState::InGraph);
-        assert_eq!(classify(false, Some(Fetch::Ready)), CellState::Loading);
-        assert_eq!(classify(false, Some(Fetch::Loading)), CellState::Loading);
-        assert_eq!(classify(false, Some(Fetch::Failed)), CellState::Failed);
-        assert_eq!(classify(false, None), CellState::NotRequested);
     }
 
     #[test]

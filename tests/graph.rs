@@ -1320,3 +1320,111 @@ fn spawn_cells_around_the_start_include_the_fixture_tile() {
     assert!(cells.contains(&WEST), "{cells:?}");
     assert!((4..=9).contains(&cells.len()), "{cells:?}");
 }
+
+#[test]
+fn a_walker_arrives_across_both_fixture_tiles() {
+    use osm_walker::pathfind::CellState;
+    use osm_walker::walker::{SPEED_MPS, State, Walker, walkable};
+
+    let graph = graph();
+    let walkable_near = |world| {
+        graph
+            .nodes()
+            .filter(|&n| walkable(&graph, n))
+            .min_by(|&a, &b| {
+                let d = |n| distance_m(node_world(n), world);
+                d(a).total_cmp(&d(b))
+            })
+            .unwrap()
+    };
+    let from = walkable_near(tile_point_to_world(WEST, (0.3, 0.5)));
+    let goal = walkable_near(tile_point_to_world(EAST, (0.7, 0.5)));
+    // The two fixture cells are in; every other tile fails to load.
+    let state = |t| {
+        if graph.has_cell(t) {
+            CellState::InGraph
+        } else {
+            CellState::Failed
+        }
+    };
+
+    let mut walker = Walker::new(from);
+    walker.update(&graph, state, 0.0, |_, _| Some(goal));
+    assert!(walker.update(&graph, state, 0.0, |_, _| None).is_empty());
+    let length = walker.remaining_m().expect("a route that arrives");
+
+    let dt = 0.1;
+    let mut elapsed = 0.0;
+    while matches!(walker.state, State::Walking { .. }) {
+        walker.update(&graph, state, dt, |_, _| None);
+        elapsed += dt;
+        assert!(elapsed < 1000.0, "never arrived");
+    }
+    println!("{length:.0} m in {elapsed:.1} s");
+    assert_eq!(walker.at, goal);
+    assert_eq!(walker.position(), node_world(goal));
+    assert!(
+        (elapsed - length / SPEED_MPS).abs() <= dt + 1e-9,
+        "{elapsed} s for {length} m"
+    );
+    assert!(length > distance_m(node_world(from), node_world(goal)));
+}
+
+/// Where both ends of a rail edge also have a street, the walker routes around the rail (or gives
+/// up on the goal), never along it.
+#[test]
+fn a_walker_never_takes_a_rail_shortcut() {
+    use osm_walker::cell::node_id;
+    use osm_walker::pathfind::CellState;
+    use osm_walker::walker::{State, Walker, walkable};
+
+    let graph = graph();
+    let state = |t| {
+        if graph.has_cell(t) {
+            CellState::InGraph
+        } else {
+            CellState::Failed
+        }
+    };
+    let rail_pairs: Vec<(NodeId, NodeId)> = graph
+        .nodes()
+        .flat_map(|a| graph.links(a).map(move |(b, _, class)| (a, b, class)))
+        .filter(|&(a, b, class)| {
+            a < b && class == RoadClass::Rail && walkable(&graph, a) && walkable(&graph, b)
+        })
+        .map(|(a, b, _)| (a, b))
+        .take(10)
+        .collect();
+    assert!(!rail_pairs.is_empty(), "no rail edge between two streets");
+
+    let to_node = |(x, y): (f64, f64)| {
+        let size = 2f64.powi(14) * UNITS;
+        node_id((x * size).round() as i64, (y * size).round() as i64)
+    };
+    let mut arrived = 0;
+    for (a, b) in rail_pairs {
+        let mut walker = Walker::new(a);
+        walker.update(&graph, state, 0.0, |_, _| Some(b));
+        for _ in 0..10 {
+            if !matches!(walker.state, State::Searching { .. }) {
+                break;
+            }
+            walker.update(&graph, state, 0.0, |_, _| None);
+        }
+        let State::Walking { path, .. } = &walker.state else {
+            continue;
+        };
+        arrived += 1;
+        let mut nodes: Vec<NodeId> = path.points.iter().map(|&p| to_node(p)).collect();
+        // The start snap and the start node are the same point.
+        nodes.dedup();
+        assert_eq!((nodes[0], *nodes.last().unwrap()), (a, b));
+        for w in nodes.windows(2) {
+            let units = (node_units(w[0]), node_units(w[1]));
+            let edge = graph.edge(w[0], w[1]);
+            assert!(edge.is_some(), "no edge {units:?}");
+            assert_ne!(edge.unwrap().2, RoadClass::Rail, "walked rail {units:?}");
+        }
+    }
+    assert!(arrived > 0, "no rail pair had a street route to check");
+}

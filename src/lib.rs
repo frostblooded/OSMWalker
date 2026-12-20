@@ -4,9 +4,11 @@ pub mod graph;
 pub mod hover;
 pub mod labels;
 pub mod mesh;
+pub mod pathfind;
 pub mod route;
 pub mod style;
 pub mod tile;
+pub mod walker;
 
 use std::f64::consts::PI;
 use std::ops::RangeInclusive;

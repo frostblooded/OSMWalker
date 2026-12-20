@@ -2,6 +2,7 @@ mod bench;
 mod budget;
 #[cfg(debug_assertions)]
 mod debug_ui;
+mod game_panel;
 #[cfg(debug_assertions)]
 mod graph_overlay;
 mod label_draw;
@@ -15,12 +16,13 @@ use std::time::{Duration, Instant, SystemTime};
 
 use macroquad::prelude::*;
 use macroquad::rand::ChooseRandom;
-use osm_walker::cell::NodeId;
 use osm_walker::fetch::TileFetcher;
 use osm_walker::graph::{StreetGraph, node_world};
 use osm_walker::labels::{LabelCandidate, Placed, Placement};
+use osm_walker::pathfind::CellState;
 use osm_walker::route;
 use osm_walker::style;
+use osm_walker::walker::{self, Walker};
 use osm_walker::{TILE_SIZE, TileId, View, world_fraction};
 use render::{ReadyTile, TileTransform};
 
@@ -86,7 +88,7 @@ async fn main() {
     rand::srand(nanos as u64);
     // The cells to wait for before spawning; None once the player has spawned.
     let mut spawn_cells = Some(route::snap_cells(start, SPAWN_RADIUS_M));
-    let mut player: Option<NodeId> = None;
+    let mut walker: Option<Walker> = None;
     for &tile in spawn_cells.iter().flatten() {
         request_tile(&mut tiles, &fetcher, tile);
     }
@@ -100,13 +102,14 @@ async fn main() {
     let font = label_draw::LabelFont::load();
     let icons = label_draw::Icons::load();
     let painter = render::Painter::new();
-    // Bench mode flies around the player, so it starts once he has spawned.
+    // Bench mode flies around the player's spawn, so it starts once he has spawned.
     let bench_out = std::env::var_os(bench::BENCH_ENV);
     let mut bench: Option<bench::Bench> = None;
     let attribution = measure_text(ATTRIBUTION, None, 16, 1.0);
     // Screenshots stay comparable without the FPS counter.
     let show_fps = smoke_screenshot.is_none() && bench_out.is_none();
     let fps_size = measure_text("FPS 000", None, 16, 1.0);
+    let mut panel = show_fps.then(game_panel::GamePanel::load);
     let mut fps = FpsCounter::default();
     #[cfg(debug_assertions)]
     let mut debug_ui = show_fps.then(debug_ui::DebugUi::load);
@@ -125,11 +128,11 @@ async fn main() {
     loop {
         // At the loop top, so the bench's first frame is a whole one.
         if bench.is_none()
-            && let (Some(out), Some(node)) = (&bench_out, player)
+            && let (Some(out), Some(walker)) = (&bench_out, &walker)
         {
-            bench = Some(bench::Bench::new(out.into(), node_world(node)));
+            bench = Some(bench::Bench::new(out.into(), node_world(walker.at)));
         }
-        if bench_out.is_some() && player.is_none() && started.elapsed() > bench::WARM_TIMEOUT {
+        if bench_out.is_some() && walker.is_none() && started.elapsed() > bench::WARM_TIMEOUT {
             eprintln!(
                 "bench: the player did not spawn within {:?}",
                 bench::WARM_TIMEOUT
@@ -146,14 +149,21 @@ async fn main() {
         let mouse_pixel = (mouse.0 as f64, mouse.1 as f64);
 
         #[cfg(debug_assertions)]
-        let over_ui = debug_ui
+        let over_debug = debug_ui
             .as_ref()
             .is_some_and(|ui| ui.is_mouse_over(mouse.into()));
         #[cfg(not(debug_assertions))]
-        let over_ui = false;
+        let over_debug = false;
+        let over_ui = over_debug
+            || panel
+                .as_ref()
+                .is_some_and(|panel| panel.is_mouse_over(mouse.into()));
 
         if is_mouse_button_pressed(MouseButton::Left) {
             dragging = !over_ui;
+            if let Some(panel) = &mut panel {
+                panel.input(mouse.into());
+            }
             #[cfg(debug_assertions)]
             {
                 press_at = dragging.then_some(mouse.into());
@@ -170,7 +180,8 @@ async fn main() {
             None
         };
 
-        if dragging && is_mouse_button_down(MouseButton::Left) {
+        // Once the player walks the camera follows him, so a drag does not pan.
+        if walker.is_none() && dragging && is_mouse_button_down(MouseButton::Left) {
             let scale = view.world_pixels();
             view.center.0 -= (mouse.0 - last_mouse.0) as f64 / scale;
             view.center.1 -= (mouse.1 - last_mouse.1) as f64 / scale;
@@ -182,7 +193,13 @@ async fn main() {
         if wheel != 0.0 && !over_ui {
             let new_zoom = view.zoom + ZOOM_STEP * wheel.signum() as f64;
             let new_zoom = new_zoom.clamp(MIN_ZOOM, MAX_ZOOM);
-            view.zoom_at(new_zoom, mouse_pixel, screen);
+            // Around the player the camera follows, else around the cursor.
+            let anchor = if walker.is_some() {
+                (screen.0 / 2.0, screen.1 / 2.0)
+            } else {
+                mouse_pixel
+            };
+            view.zoom_at(new_zoom, anchor, screen);
         }
 
         // Building and uploading a tile's areas costs up to a few ms in debug builds, and merging a
@@ -217,15 +234,35 @@ async fn main() {
             })
         {
             spawn_cells = None;
-            player = graph.nodes_within(start, SPAWN_RADIUS_M).choose().copied();
-            match player {
-                Some(node) => view.center = node_world(node),
+            let mut nodes = graph.nodes_within(start, SPAWN_RADIUS_M);
+            nodes.retain(|&n| walker::walkable(&graph, n));
+            walker = nodes.choose().copied().map(Walker::new);
+            match &walker {
+                Some(walker) => view.center = node_world(walker.at),
                 None => {
                     eprintln!("no street node within {SPAWN_RADIUS_M} m of the start");
                     if smoke_screenshot.is_some() || bench_out.is_some() {
                         std::process::exit(1);
                     }
                 }
+            }
+        }
+
+        // He picks goals, waits for the tiles his route needs, and walks; the camera follows him
+        // unless the bench flies it.
+        if let Some(walker) = &mut walker {
+            let fetch = walker.update(
+                &graph,
+                |t| cell_state(&tiles, &graph, t),
+                get_frame_time() as f64,
+                |graph, from| walker::pick_goal(graph, from, rand::rand() as usize),
+            );
+            for tile in fetch {
+                tiles.insert(tile, TileState::Loading);
+                fetcher.request(tile);
+            }
+            if bench.is_none() {
+                view.center = walker.position();
             }
         }
 
@@ -239,7 +276,7 @@ async fn main() {
         // A pathfind run searches once the tiles it waits for are merged, then asks for more.
         #[cfg(debug_assertions)]
         if let Some(ui) = &mut debug_ui {
-            let fetch = ui.step_pathfind(&graph, |t| tile_overlay::cell_state(&tiles, &graph, t));
+            let fetch = ui.step_pathfind(&graph, |t| cell_state(&tiles, &graph, t));
             for tile in fetch {
                 tiles.insert(tile, TileState::Loading);
                 fetcher.request(tile);
@@ -319,8 +356,16 @@ async fn main() {
 
         let offset = TileTransform::new(placement.reference(), &draw_view, screen).origin;
         let screen_rect = Rect::new(0.0, 0.0, screen.0 as f32, screen.1 as f32);
-        #[allow(unused_mut)]
         let mut blocked: Vec<Rect> = boxes.iter().map(|(rect, _)| *rect).collect();
+        let panel_lines = walker
+            .as_ref()
+            .map(|walker| game_panel::lines(walker, &graph));
+        if let Some(panel) = &mut panel {
+            match &panel_lines {
+                Some(lines) => blocked.push(panel.layout(lines, &font, boxes[0].0)),
+                None => panel.hide(),
+            }
+        }
         #[cfg(debug_assertions)]
         if debug_ui.is_some() {
             blocked.push(debug_ui::button_rect(screen.0 as f32));
@@ -376,6 +421,19 @@ async fn main() {
             }
         }
 
+        // Under the debug pathfind and the player; always on in smoke and bench mode.
+        if let Some(walker) = walker
+            .as_ref()
+            .filter(|_| panel.as_ref().is_none_or(|panel| panel.show_path))
+        {
+            draw_walk(
+                &draw_view,
+                screen,
+                &walker.remaining(),
+                walker.goal.map(node_world),
+            );
+        }
+
         // At every zoom, whatever page the debug window shows.
         #[cfg(debug_assertions)]
         if let Some(ui) = &mut debug_ui {
@@ -404,10 +462,13 @@ async fn main() {
         }
 
         // Above the whole map, under the FPS and attribution boxes.
-        if let Some(node) = player {
-            draw_player(draw_view.world_to_screen(node_world(node), screen));
+        if let Some(walker) = &walker {
+            draw_player(draw_view.world_to_screen(walker.position(), screen));
         }
         draw_boxes(&boxes);
+        if let (Some(panel), Some(lines)) = (&mut panel, &panel_lines) {
+            panel.draw(lines, &font);
+        }
 
         #[cfg(debug_assertions)]
         if let Some(debug_ui) = &mut debug_ui {
@@ -431,7 +492,7 @@ async fn main() {
             }
 
             // The screenshot shows the player and the view centred on him.
-            if all_ready && player.is_some() {
+            if all_ready && walker.is_some() {
                 get_screen_data().export_png(path);
                 std::process::exit(0);
             }
@@ -449,6 +510,45 @@ async fn main() {
 
         next_frame().await;
     }
+}
+
+/// A `TileState` without its GPU data, so `classify` is testable.
+#[derive(Clone, Copy)]
+enum Fetch {
+    Loading,
+    Ready,
+    Failed,
+}
+
+impl Fetch {
+    fn of(state: &TileState) -> Self {
+        match state {
+            TileState::Loading => Fetch::Loading,
+            TileState::Ready(_) => Fetch::Ready,
+            TileState::Failed => Fetch::Failed,
+        }
+    }
+}
+
+/// A ready tile whose cell is still waiting to be merged counts as loading.
+fn classify(in_graph: bool, fetch: Option<Fetch>) -> CellState {
+    match (in_graph, fetch) {
+        (true, _) => CellState::InGraph,
+        (_, None) => CellState::NotRequested,
+        (_, Some(Fetch::Failed)) => CellState::Failed,
+        (_, Some(Fetch::Loading | Fetch::Ready)) => CellState::Loading,
+    }
+}
+
+/// A requested tile's state.
+#[cfg(debug_assertions)]
+fn state_of(graph: &StreetGraph, tile: TileId, state: &TileState) -> CellState {
+    classify(graph.has_cell(tile), Some(Fetch::of(state)))
+}
+
+/// Any z14 tile's state, requested or not.
+fn cell_state(tiles: &HashMap<TileId, TileState>, graph: &StreetGraph, tile: TileId) -> CellState {
+    classify(graph.has_cell(tile), tiles.get(&tile).map(Fetch::of))
 }
 
 /// `tile`'s state, requesting it first if it was never seen.
@@ -476,6 +576,31 @@ fn draw_map(
 
     painter.draw_tiles(tiles, zoom);
     label_draw::draw_labels(labels, font, icons);
+}
+
+/// The rest of the player's route and a ring on his goal.
+fn draw_walk(view: &View, screen: (f64, f64), remaining: &[(f64, f64)], goal: Option<(f64, f64)>) {
+    let color = style::hex(style::WALK_PATH);
+    let pixel = |world| {
+        let (x, y) = view.world_to_screen(world, screen);
+        vec2(x as f32, y as f32)
+    };
+    let size = vec2(screen.0 as f32, screen.1 as f32);
+    let pixels: Vec<Vec2> = remaining.iter().map(|&p| pixel(p)).collect();
+    for w in pixels.windows(2) {
+        // Long routes: skip segments wholly off one side of the screen.
+        let off = w[0].x.max(w[1].x) < 0.0
+            || w[0].y.max(w[1].y) < 0.0
+            || w[0].x.min(w[1].x) > size.x
+            || w[0].y.min(w[1].y) > size.y;
+        if !off {
+            draw_line(w[0].x, w[0].y, w[1].x, w[1].y, 4.0, color);
+        }
+    }
+    if let Some(goal) = goal {
+        let at = pixel(goal);
+        draw_circle_lines(at.x, at.y, 8.0, 3.0, color);
+    }
 }
 
 /// The player marker at a screen pixel, the same size at every zoom.
@@ -519,7 +644,18 @@ impl FpsCounter {
 
 #[cfg(test)]
 mod tests {
-    use super::FpsCounter;
+    use super::*;
+
+    #[test]
+    fn classify_covers_every_state() {
+        assert_eq!(classify(true, Some(Fetch::Ready)), CellState::InGraph);
+        // A cell can only be merged after its tile arrived, but the graph wins regardless.
+        assert_eq!(classify(true, None), CellState::InGraph);
+        assert_eq!(classify(false, Some(Fetch::Ready)), CellState::Loading);
+        assert_eq!(classify(false, Some(Fetch::Loading)), CellState::Loading);
+        assert_eq!(classify(false, Some(Fetch::Failed)), CellState::Failed);
+        assert_eq!(classify(false, None), CellState::NotRequested);
+    }
 
     #[test]
     fn fps_counter_averages_over_half_a_second() {
