@@ -20,16 +20,42 @@ pub const TILE_IN_GRAPH: u32 = 0x00c040;
 pub const TILE_LOADING: u32 = 0xffb000;
 pub const TILE_FAILED: u32 = 0xff0000;
 pub const TILE_NOT_REQUESTED: u32 = 0x6080a0;
-/// Debug pathfind: an arrived route, a partial one, and the start and end markers.
-pub const PATH_ROUTE: u32 = 0x101010;
-pub const PATH_PARTIAL: u32 = 0xff6000;
-pub const PATH_START: u32 = 0x00a000;
-pub const PATH_END: u32 = 0xe00000;
-/// The player marker: a blue dot in a white ring with a dark blue edge.
-pub const PLAYER: u32 = 0x1e88e5;
-pub const PLAYER_RING: u32 = 0x0d47a1;
-/// The player's remaining route and goal ring.
-pub const WALK_PATH: u32 = 0x7b1fa2;
+/// Hex colour with `alpha` (0..1).
+pub const fn rgba(rgb: u32, alpha: f32) -> Color {
+    Color::new(
+        ((rgb >> 16) & 0xff) as f32 / 255.0,
+        ((rgb >> 8) & 0xff) as f32 / 255.0,
+        (rgb & 0xff) as f32 / 255.0,
+        alpha,
+    )
+}
+
+// Chrome tokens from docs/design-system.md; chrome writes no other colour.
+pub const SURFACE: u32 = 0xffffff;
+/// Corner pills (FPS, Debug button).
+pub const SURFACE_PILL: Color = rgba(SURFACE, 0.94);
+pub const SURFACE_ATTRIBUTION: Color = rgba(SURFACE, 0.85);
+pub const TEXT: u32 = 0x1f2933;
+pub const TEXT_MUTED: u32 = 0x44505c;
+/// Captions, section headings, units (4.5:1 on white).
+pub const TEXT_SUBTLE: u32 = 0x5f6b77;
+pub const HAIRLINE: u32 = 0xe4e7eb;
+pub const CONTROL_BORDER: u32 = 0xcfd5dc;
+/// Switch track when off (3:1 on white).
+pub const SWITCH_OFF: u32 = 0x8a96a3;
+pub const TRACK: u32 = 0xeef1f4;
+/// Walk route, player, switch on, primary button, progress fill.
+pub const ACCENT: u32 = 0x1a73e8;
+pub const ACCENT_STRONG: u32 = 0x0b57d0;
+/// Armed button fill (waiting for a map click).
+pub const ACCENT_TINT: u32 = 0xe8f0fe;
+/// Faked shadow layers, drawn at low alpha.
+pub const SHADOW: u32 = 0x000000;
+/// Debug pathfind: the start and end markers, a complete route and a partial one.
+pub const PATH_START: u32 = 0x2e7d32;
+pub const PATH_END: u32 = 0xc62828;
+pub const PATH_ROUTE: u32 = 0x00796b;
+pub const PATH_PARTIAL: u32 = 0xef6c00;
 
 /// Fill colour of an area feature, `None` when Carto leaves it unfilled.
 pub fn area_color(layer: &str, feature: &Feature) -> Option<Color> {

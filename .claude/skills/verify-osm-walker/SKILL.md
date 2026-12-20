@@ -8,6 +8,7 @@ description: Drive the real OSM Walker desktop app (Rust/macroquad, 800x600 wind
 The app is a single desktop window. There is no web UI, API or CLI surface. Three ways in:
 
 - **Smoke mode** (`OSM_WALKER_SMOKE_SCREENSHOT=<png>`): the app waits until the player has spawned and every visible tile is drawn, saves one 800x600 screenshot from the GPU, and exits (0 ok; 1 on a failed tile, no street node near the start, or the 60 s timeout). This is the only way to get a picture of the normal view.
+- **Smoke UI** (add `OSM_WALKER_SMOKE_UI=panel` to smoke mode): also draws the FPS pill, the game panel and the Debug pill, and waits until the player has a route before the shot. A debug page name (`graph`, `pathfind`, `tiles`) also opens the debug window on that page; it is hand-drawn, so it is in the shot. Use this for every design screenshot.
 - **Bench mode** (`OSM_WALKER_BENCH=<txt>`): flies zoom 2 to 19 around the spawn, writes frame stats to the file and `<stem>_z13.png`, `_z14.5.png`, `_z16.png`, `_z18.png` next to it, exits 0. Add `OSM_WALKER_BENCH_OVERLAY=1` (debug build) to force the street-graph overlay on.
 - **Session** (`scripts/session.ps1`): normal mode, with posted mouse clicks at window pixels. Its proof is files and the exit state, not pixels. Screenshots of a normal-mode window come out all black (PrintWindow can't read the OpenGL surface on a hidden desktop). Smoke and bench mode hide the game panel and the debug UI, so clicks on them can only be proven by the files they write: `settings.json` (game panel) and `debug_config.json` (debug UI).
 
@@ -42,7 +43,7 @@ Write `set VAR=value&&` with no space before `&&`, or cmd puts a trailing space 
 Session (normal mode, clicks; the script waits for the window titled `OSM Walker`, runs the steps, then kills only the process it started):
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .claude\skills\verify-osm-walker\scripts\hidden.ps1 -Log target\verify\<run>\session.log -Cmd "powershell -NoProfile -ExecutionPolicy Bypass -File .claude\skills\verify-osm-walker\scripts\session.ps1 -Out target\verify\<run> -Steps `"wait:20;click:12,529;wait:1;files`""
+powershell -NoProfile -ExecutionPolicy Bypass -File .claude\skills\verify-osm-walker\scripts\hidden.ps1 -Log target\verify\<run>\session.log -Cmd "powershell -NoProfile -ExecutionPolicy Bypass -File .claude\skills\verify-osm-walker\scripts\session.ps1 -Out target\verify\<run> -Steps `"wait:20;click:130,562;wait:1;files`""
 ```
 
 Steps are separated by `;`: `wait:<s>`, `click:<x>,<y>` (client pixels; the window is 800x600, origin top left), `files` (prints `settings.json` and `debug_config.json` from the run folder). The app runs with `target\verify\<run>` as its working directory, so it starts from defaults (no `settings.json`, no `debug_config.json`) and never touches the repo's own copies. The repo's `cache\` is linked in for the session and unlinked afterwards. Wait about 20 s before the first click: the game panel shows only once the player has spawned. The script exits 1 and prints `FAILED: ...` if the window never appears or the app dies before the steps finish.
@@ -67,18 +68,21 @@ Window landmarks (800x600, from `src/game_panel.rs`, `src/debug_ui.rs`, `tests/l
 
 | Target | Pixel | Effect |
 |---|---|---|
-| Game panel "Show path" checkbox row | `12,529` | toggles Show path; writes `settings.json` |
-| Game panel goal text row | `12,562` | nothing (no file written) |
+| Game panel "Show path" switch row | `130,562` | toggles Show path; writes `settings.json` |
+| Game panel goal text row | `40,476` | nothing (no file written) |
 | Map centre | `400,300` | nothing after spawn (the camera follows the player) |
-| "Debug" button (debug build) | `766,16` | opens or closes the debug window under it (x 496-796, y 32-592) |
+| "Debug" pill (debug build) | `766,16` | opens the debug window in its place (x 488-788 from y 12); the pill hides while it is open |
+| Debug window close (X) | `762,38` | closes the window |
+| Debug page tabs Graph / Pathfind / Tiles | `546,76` / `638,76` / `730,76` | switch the page; writes `debug_config.json` |
+| Graph "Show roads and nodes" / Tiles "Show tiles" switch | `638,118` | toggles it; writes `debug_config.json` |
 
-The debug window's inner controls (page dropdown, checkboxes) are macroquad `root_ui` widgets with no accessible handles. Read their positions from `src/debug_ui.rs` before you click them, and check the result through `debug_config.json`.
+The debug window is hand-drawn (`src/ui.rs` `Column`) with no accessible handles. Its body starts at y 104 and lays out top-down from `src/debug_ui.rs`; read other controls' places there (or from a smoke UI shot) before you click them, and check the result through `debug_config.json`.
 
 Per-feature journeys are in [`features/README.md`](features/README.md). A proof that drives one entry point is incomplete when the map lists others.
 
 ## Evidence
 
-Everything goes in `target\verify\<run>\`: the PNGs, `bench.txt`, the `*.log` from `hidden.ps1` (it holds the app's stderr and the session's step trace), and the run's `settings.json` / `debug_config.json`. Read PNGs with the Read tool. For pixel checks, reuse the colours in `src/style.rs` (`PLAYER`, `WALK_PATH`, `GRAPH_*`) and the counting helpers in `tests/live.rs` (`player_pixels`, `graph_pixels`).
+Everything goes in `target\verify\<run>\`: the PNGs, `bench.txt`, the `*.log` from `hidden.ps1` (it holds the app's stderr and the session's step trace), and the run's `settings.json` / `debug_config.json`. Read PNGs with the Read tool. For pixel checks, reuse the colours in `src/style.rs` (`ACCENT`, `GRAPH_*`) and the counting helpers in `tests/live.rs` (`player_pixels`, `graph_pixels`).
 
 Proof standards:
 

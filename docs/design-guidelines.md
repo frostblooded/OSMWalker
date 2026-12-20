@@ -1,0 +1,76 @@
+# Design guidelines
+
+How to place and style UI in OSM Walker. Every UI change follows these (CLAUDE.md "UI work"). These rules decide where things go and how much weight they get. `docs/design-system.md` decides what they look like (colours, type, shapes, components) once a look is picked. `docs/ui-practices.md` is the reviewer's researched checklist. Adapted on 2026-12-20 from the rules settled on the maintainer's other project, Guessdle.
+
+## The maintainer's taste (settled)
+
+- Less space on chrome. The map and the walker are the game, and they are the focus.
+- No row or box that holds a single control when it can join a neighbour.
+- Icons over text for familiar actions. Fewer buttons, and fewer button roles.
+- Always show before and after screenshots of a UI change.
+- When a UI change can be done more than one clear way, show 3 proposals first (see "Proposals").
+
+## Surfaces in this app
+
+The app is one 800x600 macroquad window (resizable). Everything that is not the map is chrome:
+
+- **Game panel**: bottom left. The game's only player-facing controls and status.
+- **Corner chrome**: FPS counter (top left) and the attribution (bottom right). Quiet, never competing with the panel.
+- **Map marks**: the player marker, the walk route and the goal ring. They sit on the map and must read on every Carto colour (roads, parks, water, buildings) at every zoom.
+- **Debug window**: debug builds only, top right, behind the "Debug" button. A tool for the maintainer; dense is fine, but it follows the same system.
+
+Labels on the map keep clear of every chrome rect (`blocked` in `src/main.rs`). A new chrome element adds its rect there.
+
+## Focus
+
+- The map is the main task. Chrome takes the least room that still reads at a glance.
+- At most three type sizes across all chrome. Rank with colour and weight, not more sizes.
+- At most one prominent (filled) control in view. Everything else is quiet.
+- Status (goal, distance, searching) is a compact line or chip next to what it describes, never a full-width block.
+
+## Grouping and placement
+
+- Put a control next to the thing it acts on. Walk controls go with the walk status in the game panel; debug controls go in the debug window (never loose on the map).
+- Group with space first. Use a surface (card) only when space cannot separate a group from the map, which over a busy map is usually needed for text: a solid surface keeps text legible.
+- Corners have fixed jobs: top left FPS, top right Debug, bottom left game panel, bottom right attribution. Keep each element in the same place whatever state the game is in, so the eye learns it.
+- Within a row, the primary group starts at the left, utilities end at the right.
+
+## Icons and labels
+
+- Familiar actions (show/hide, close, settings, pause, recenter) are icon buttons. Text only for the primary action or when no clear icon exists (if it takes more than a few seconds to think of one, it has none).
+- macroquad has no icon font. Icons are drawn by hand from simple shapes, or as PNGs in `assets/icons/ui/`, one icon per action across the whole app.
+- An icon-only control shows its name in a tooltip on hover.
+- Labels are a last resort: "913 m" with a route icon, not "Route: 913 m".
+- All player-visible text goes through `LabelFont`, so Cyrillic street names render. macroquad's `root_ui` has no Cyrillic: never use it for player-facing text.
+
+## Density
+
+- Chrome fits on one row per corner where it can. The game panel is at most three short rows.
+- Never give a single control its own row or box when it can join a neighbour.
+- Show a control only when it applies (no goal, no route line toggle).
+- Shorten text: drop words the context gives.
+
+## Spacing and size
+
+- Spacing scale: 4 px steps, using only 4, 8, 12, 16, 24. Gaps inside a group are smaller than gaps between groups.
+- Controls never touch: at least 4 px apart, 8 px between controls in a group.
+- Hit targets: at least 24x24 px with the mouse; 28 px or more for the main controls.
+- Every chrome rect comes from a layout function that returns rects, so tests can check them (no overlap, no controls under 4 px apart, nothing off screen at 800x600 or at a small window).
+
+## Over the map
+
+- Text on chrome sits on a solid surface with at least 4.5:1 contrast. Map marks (player, route, goal) need 3:1 against the Carto colours they cross; use a contrasting casing or halo.
+- Chrome casts a soft shadow or has a hairline edge so it separates from a light map; it never hides more of the map than it needs.
+- The player's marks must not be confused with Carto colours (route vs roads, goal vs POIs).
+
+## Proposals
+
+When a UI change can be done in more than one clear way, show 3 proposals before building: throwaway HTML mockups over a real screenshot (`OSM_WALKER_SMOKE_UI`, see `.claude/skills/verify-osm-walker/SKILL.md`), behind one switcher, each labelled, with a recommendation. Build only the one the maintainer picks. Skip proposals when the change follows directly from these rules or the design system.
+
+## Proof
+
+Every UI change ships with before and after screenshots of the real app (smoke mode with `OSM_WALKER_SMOKE_UI`) and a `ui-designer` review that approves them.
+
+## Sources
+
+The research behind these rules, with links, is in `docs/ui-practices.md`.

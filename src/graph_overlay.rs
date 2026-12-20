@@ -19,8 +19,9 @@ use osm_walker::style::{self, hex};
 use osm_walker::{TileId, View};
 
 use crate::budget::Budget;
-use crate::label_draw::{LabelFont, text_width};
+use crate::label_draw::{LabelFont, Weight};
 use crate::render::{GpuMesh, TileTransform, Uniforms};
+use crate::ui::{self, BODY, CAPTION, PAD};
 
 const VERTEX_SHADER: &str = r#"#version 100
 attribute vec2 position;
@@ -182,12 +183,10 @@ impl GraphOverlay {
 
 /// Hover highlight colour.
 const AMBER: u32 = 0xffb000;
-const CARD_PAD: f32 = 6.0;
-const HEADER_HEIGHT: f32 = 20.0;
-const ROW_HEIGHT: f32 = 16.0;
-/// Title and values, and the smaller keys.
-const TEXT_SIZE: u16 = 13;
-const KEY_SIZE: u16 = 11;
+const TITLE_HEIGHT: f32 = 24.0;
+const ROW_HEIGHT: f32 = 18.0;
+/// Room for the status dot before the title.
+const DOT_INDENT: f32 = 16.0;
 
 /// Highlights `hover` on the overlay drawn with `view` and shows its card by the cursor, clear
 /// of `ui` (drawn later, on top).
@@ -230,28 +229,31 @@ pub fn draw_hover(
     }
 
     let card = card(graph, filter, hover);
-    let width = |text: &str, size| text_width(text, font, size);
+    let width = |text: &str, size, weight| font.measure(text, size, weight);
     let key_width = card
         .rows
         .iter()
-        .map(|row| width(row.0, KEY_SIZE))
+        .map(|row| width(row.0, CAPTION, Weight::Regular))
         .fold(0.0, f32::max)
         + 8.0;
     let inner = card
         .rows
         .iter()
-        .map(|row| key_width + width(&row.1, TEXT_SIZE))
-        .chain(card.lines.iter().map(|line| width(line, TEXT_SIZE)))
-        .chain([width(&card.title, TEXT_SIZE)])
+        .map(|row| key_width + width(&row.1, BODY, Weight::Regular))
+        .chain(
+            card.lines
+                .iter()
+                .map(|line| width(line, BODY, Weight::Regular)),
+        )
+        .chain([DOT_INDENT + width(&card.title, BODY, Weight::SemiBold)])
         .fold(0.0, f32::max);
-    let separator = if card.lines.is_empty() { 0.0 } else { 6.0 };
+    let separator = if card.lines.is_empty() { 0.0 } else { 9.0 };
     let size = vec2(
-        inner + 2.0 * CARD_PAD,
-        HEADER_HEIGHT
-            + CARD_PAD
+        inner + 2.0 * PAD,
+        PAD + TITLE_HEIGHT
             + (card.rows.len() + card.lines.len()) as f32 * ROW_HEIGHT
             + separator
-            + CARD_PAD,
+            + PAD,
     );
     let (x, y) = card_position(
         cursor.into(),
@@ -259,62 +261,65 @@ pub fn draw_hover(
         (screen.0 as f32, screen.1 as f32),
         Some((ui.x, ui.y, ui.w, ui.h)),
     );
-    let text = |s: &str, x: f32, y: f32, size: u16, color: Color| {
-        draw_text_ex(
+    let text = |s: &str, x: f32, centre: f32, size: u16, weight: Weight, rgb: u32| {
+        ui::text(
+            font,
             s,
             x,
-            y,
-            TextParams {
-                font: Some(font.for_text(s)),
-                font_size: size,
-                color,
-                ..Default::default()
-            },
+            ui::baseline(centre, size),
+            size,
+            weight,
+            hex(rgb),
         );
     };
 
-    draw_rectangle(x, y, size.x, size.y, WHITE);
-    draw_rectangle(x, y, size.x, HEADER_HEIGHT, hex(card.header_rgb));
-    draw_rectangle_lines(x, y, size.x, size.y, 1.0, GRAY);
-    text(&card.title, x + CARD_PAD, y + 14.0, TEXT_SIZE, WHITE);
-
-    // Baseline of the first row.
-    let mut line_y = y + HEADER_HEIGHT + CARD_PAD + 11.0;
+    ui::card(Rect::new(x, y, size.x, size.y));
+    let (left, mut row_y) = (x + PAD, y + PAD);
+    // The level (or incomplete) colour as a status dot before the title.
+    ui::status_dot(vec2(left + 4.0, row_y + 10.0), card.header_rgb);
+    text(
+        &card.title,
+        left + DOT_INDENT,
+        row_y + 10.0,
+        BODY,
+        Weight::SemiBold,
+        style::TEXT,
+    );
+    row_y += TITLE_HEIGHT;
     for (key, value, rgb) in &card.rows {
-        text(key, x + CARD_PAD, line_y, KEY_SIZE, GRAY);
-        let color = rgb.map_or(DARKGRAY, hex);
-        text(value, x + CARD_PAD + key_width, line_y, TEXT_SIZE, color);
-        line_y += ROW_HEIGHT;
+        let centre = row_y + ROW_HEIGHT / 2.0;
+        text(
+            key,
+            left,
+            centre,
+            CAPTION,
+            Weight::Regular,
+            style::TEXT_SUBTLE,
+        );
+        let rgb = rgb.unwrap_or(style::TEXT_MUTED);
+        text(value, left + key_width, centre, BODY, Weight::Regular, rgb);
+        row_y += ROW_HEIGHT;
     }
     if !card.lines.is_empty() {
-        let rule = line_y - 11.0 + separator / 2.0;
-        draw_line(
-            x + CARD_PAD,
-            rule,
-            x + size.x - CARD_PAD,
-            rule,
-            1.0,
-            LIGHTGRAY,
-        );
-        line_y += separator;
+        ui::divider(left, row_y + 4.0, size.x - 2.0 * PAD);
+        row_y += separator;
     }
     for line in &card.lines {
-        text(line, x + CARD_PAD, line_y, TEXT_SIZE, DARKGRAY);
-        line_y += ROW_HEIGHT;
+        text(
+            line,
+            left,
+            row_y + ROW_HEIGHT / 2.0,
+            BODY,
+            Weight::Regular,
+            style::TEXT_MUTED,
+        );
+        row_y += ROW_HEIGHT;
     }
 }
 
-/// Whether segment `a`-`b`'s bounding box, grown by `pad`, touches the screen.
-pub fn segment_on_screen(a: Vec2, b: Vec2, screen: Vec2, pad: f32) -> bool {
-    a.x.max(b.x) >= -pad
-        && a.y.max(b.y) >= -pad
-        && a.x.min(b.x) <= screen.x + pad
-        && a.y.min(b.y) <= screen.y + pad
-}
-
-/// The debug pathfind: `path` (dark when it arrived, orange when partial), then for start and end
-/// a dot on each snap with a thin line from the point it snapped from (`snaps`), and a ring on
-/// each clicked point (`points`, which may have moved since).
+/// The debug pathfind: `path` (teal when it arrived, orange when partial), then for start and end
+/// a dot on each snap with a thin line from the point it snapped from (`snaps`), and a ringed dot
+/// on each clicked point (`points`, which may have moved since).
 pub fn draw_pathfind(
     view: &View,
     points: &[Option<(f64, f64)>; 2],
@@ -334,25 +339,24 @@ pub fn draw_pathfind(
             style::PATH_PARTIAL
         };
         let pixels: Vec<Vec2> = path.points.iter().map(|&p| pixel(p)).collect();
-        for w in pixels.windows(2) {
-            if segment_on_screen(w[0], w[1], size, 4.0) {
-                draw_line(w[0].x, w[0].y, w[1].x, w[1].y, 4.0, hex(rgb));
-            }
-        }
+        crate::route_line(&pixels, size, 7.0, 4.0, hex(rgb));
     }
 
     let colours = [style::PATH_START, style::PATH_END];
+    let white = hex(style::SURFACE);
     for (snap, rgb) in snaps.iter().zip(colours) {
         if let Some((from, snap)) = snap {
             let (from, on) = (pixel(*from), pixel(snap.at));
             draw_line(from.x, from.y, on.x, on.y, 1.0, hex(rgb));
-            draw_circle(on.x, on.y, 4.0, hex(rgb));
+            draw_circle(on.x, on.y, 4.0, white);
+            draw_circle(on.x, on.y, 3.0, hex(rgb));
         }
     }
     for (point, rgb) in points.iter().zip(colours) {
         if let Some(point) = point {
             let at = pixel(*point);
-            draw_circle_lines(at.x, at.y, 6.0, 2.0, hex(rgb));
+            draw_circle(at.x, at.y, 7.0, hex(rgb));
+            draw_circle(at.x, at.y, 4.0, white);
         }
     }
 }

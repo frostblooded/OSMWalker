@@ -15,8 +15,8 @@ pub enum Hover {
 /// How far (in pixels) outside a drawn edge or dot the cursor may be and still pick it.
 pub const HOVER_RADIUS: f64 = 6.0;
 /// Value colours of the node card's `complete` row.
-pub const YES: u32 = 0x208020;
-pub const NO: u32 = 0xd02020;
+pub const YES: u32 = style::PATH_START;
+pub const NO: u32 = style::PATH_END;
 const CELL_ZOOM: u8 = 14;
 
 /// The shown node or edge nearest the cursor, within HOVER_RADIUS of its drawn shape; nodes win
@@ -81,7 +81,7 @@ fn segment_distance(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
     (p.0 - c.0).hypot(p.1 - c.1)
 }
 
-/// The hover card's text: a title on a coloured header, key/value rows (with an optional value
+/// The hover card's text: a title after a status dot in `header_rgb`, key/value rows (with an optional value
 /// colour), then free lines under a separator.
 #[derive(Debug, PartialEq)]
 pub struct Card {

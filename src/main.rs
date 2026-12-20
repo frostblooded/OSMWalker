@@ -9,6 +9,7 @@ mod label_draw;
 mod render;
 #[cfg(debug_assertions)]
 mod tile_overlay;
+mod ui;
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -34,12 +35,14 @@ const MIN_ZOOM: f64 = 2.0;
 const MAX_ZOOM: f64 = 19.0;
 const ZOOM_STEP: f64 = 0.25;
 const CACHE_DIR: &str = "cache/tiles";
-const ATTRIBUTION: &str = "(c) OpenFreeMap (c) OpenMapTiles (c) OpenStreetMap contributors";
 
 /// Smoke mode: set to a PNG path, the app saves a screenshot there once every
 /// visible tile has loaded, then exits (code 1 on a failed tile or timeout).
 const SMOKE_ENV: &str = "OSM_WALKER_SMOKE_SCREENSHOT";
 const SMOKE_TIMEOUT: Duration = Duration::from_secs(60);
+/// With smoke mode, also draw the UI (FPS, game panel, Debug button) and wait for a route, for
+/// design screenshots. A debug page name (`graph`, `pathfind`, `tiles`) also opens the debug window on it.
+const SMOKE_UI_ENV: &str = "OSM_WALKER_SMOKE_UI";
 
 enum TileState {
     Loading,
@@ -105,14 +108,21 @@ async fn main() {
     // Bench mode flies around the player's spawn, so it starts once he has spawned.
     let bench_out = std::env::var_os(bench::BENCH_ENV);
     let mut bench: Option<bench::Bench> = None;
-    let attribution = measure_text(ATTRIBUTION, None, 16, 1.0);
     // Screenshots stay comparable without the FPS counter.
-    let show_fps = smoke_screenshot.is_none() && bench_out.is_none();
-    let fps_size = measure_text("FPS 000", None, 16, 1.0);
+    let smoke_ui = std::env::var(SMOKE_UI_ENV)
+        .ok()
+        .filter(|_| smoke_screenshot.is_some());
+    let show_fps = (smoke_screenshot.is_none() || smoke_ui.is_some()) && bench_out.is_none();
     let mut panel = show_fps.then(game_panel::GamePanel::load);
     let mut fps = FpsCounter::default();
     #[cfg(debug_assertions)]
-    let mut debug_ui = show_fps.then(debug_ui::DebugUi::load);
+    let mut debug_ui = show_fps.then(|| {
+        let mut ui = debug_ui::DebugUi::load();
+        if let Some(page) = smoke_ui.as_deref().and_then(debug_ui::Page::parse) {
+            ui.open_on(page);
+        }
+        ui
+    });
     #[cfg(debug_assertions)]
     let force_overlay = bench_out.is_some() && std::env::var_os(bench::BENCH_OVERLAY_ENV).is_some();
     #[cfg(debug_assertions)]
@@ -147,14 +157,22 @@ async fn main() {
         let screen = (screen_width() as f64, screen_height() as f64);
         let mouse = mouse_position();
         let mouse_pixel = (mouse.0 as f64, mouse.1 as f64);
+        let screen_size = vec2(screen.0 as f32, screen.1 as f32);
+        let measure = |s: &str, size, weight| font.measure(s, size, weight);
+        let corners = ui::corners(screen_size, &measure);
+        if let Some(panel) = &mut panel {
+            let text = walker.as_ref().map(|w| game_panel::text(w, &graph));
+            panel.layout(screen_size, text.as_ref(), corners.attribution);
+        }
 
+        // Every chrome rect (the debug window's from last frame): the map ignores the mouse over them.
+        let mut chrome = vec![corners.attribution];
+        if show_fps {
+            chrome.push(corners.fps);
+        }
         #[cfg(debug_assertions)]
-        let over_debug = debug_ui
-            .as_ref()
-            .is_some_and(|ui| ui.is_mouse_over(mouse.into()));
-        #[cfg(not(debug_assertions))]
-        let over_debug = false;
-        let over_ui = over_debug
+        chrome.extend(debug_ui.as_ref().map(|ui| ui.rect()));
+        let over_ui = chrome.iter().any(|r| r.contains(mouse.into()))
             || panel
                 .as_ref()
                 .is_some_and(|panel| panel.is_mouse_over(mouse.into()));
@@ -339,36 +357,13 @@ async fn main() {
             })
             .collect();
 
-        let mut boxes = vec![(
-            Rect::new(
-                0.0,
-                screen.1 as f32 - attribution.height - 8.0,
-                attribution.width + 12.0,
-                attribution.height + 8.0,
-            ),
-            ATTRIBUTION.to_string(),
-        )];
-
-        if show_fps {
-            let rect = Rect::new(0.0, 0.0, fps_size.width + 12.0, fps_size.height + 8.0);
-            boxes.push((rect, format!("FPS {}", fps.tick(get_time()))));
-        }
-
         let offset = TileTransform::new(placement.reference(), &draw_view, screen).origin;
         let screen_rect = Rect::new(0.0, 0.0, screen.0 as f32, screen.1 as f32);
-        let mut blocked: Vec<Rect> = boxes.iter().map(|(rect, _)| *rect).collect();
-        let panel_lines = walker
-            .as_ref()
-            .map(|walker| game_panel::lines(walker, &graph));
+        // The walker moved since the input layout: lay the panel out again for what it now says.
+        let panel_text = walker.as_ref().map(|w| game_panel::text(w, &graph));
+        let mut blocked = chrome.clone();
         if let Some(panel) = &mut panel {
-            match &panel_lines {
-                Some(lines) => blocked.push(panel.layout(lines, &font, boxes[0].0)),
-                None => panel.hide(),
-            }
-        }
-        #[cfg(debug_assertions)]
-        if debug_ui.is_some() {
-            blocked.push(debug_ui::button_rect(screen.0 as f32));
+            blocked.extend(panel.layout(screen_size, panel_text.as_ref(), corners.attribution));
         }
         let labels: Vec<(&LabelCandidate, Placed)> = placement
             .visible(offset, screen_rect, &blocked)
@@ -461,13 +456,16 @@ async fn main() {
             );
         }
 
-        // Above the whole map, under the FPS and attribution boxes.
+        // Above the whole map, under the chrome.
         if let Some(walker) = &walker {
             draw_player(draw_view.world_to_screen(walker.position(), screen));
         }
-        draw_boxes(&boxes);
-        if let (Some(panel), Some(lines)) = (&mut panel, &panel_lines) {
-            panel.draw(lines, &font);
+        if show_fps {
+            ui::draw_fps(&font, corners.fps, fps.tick(get_time()));
+        }
+        ui::draw_attribution(&font, corners.attribution);
+        if let (Some(panel), Some(text)) = (&mut panel, &panel_text) {
+            panel.draw(text, &font);
         }
 
         #[cfg(debug_assertions)]
@@ -477,7 +475,18 @@ async fn main() {
             } else {
                 tile_overlay::TileCounts::default()
             };
-            debug_ui.draw(&graph, draw_view.zoom, &counts);
+            let panel_card = panel.as_ref().and_then(|p| p.card());
+            debug_ui.draw(
+                &graph,
+                draw_view.zoom,
+                &counts,
+                &font,
+                debug_ui::Chrome {
+                    pill: corners.debug,
+                    panel: panel_card,
+                    attribution: corners.attribution,
+                },
+            );
         }
 
         if let Some(path) = &smoke_screenshot {
@@ -492,7 +501,9 @@ async fn main() {
             }
 
             // The screenshot shows the player and the view centred on him.
-            if all_ready && walker.is_some() {
+            let routed =
+                smoke_ui.is_none() || walker.as_ref().is_some_and(|w| w.remaining_m().is_some());
+            if all_ready && walker.is_some() && routed {
                 get_screen_data().export_png(path);
                 std::process::exit(0);
             }
@@ -578,45 +589,51 @@ fn draw_map(
     label_draw::draw_labels(labels, font, icons);
 }
 
-/// The rest of the player's route and a ring on his goal.
+/// The rest of the player's route (an `ACCENT` line on a white casing, round joins) and his goal mark.
 fn draw_walk(view: &View, screen: (f64, f64), remaining: &[(f64, f64)], goal: Option<(f64, f64)>) {
-    let color = style::hex(style::WALK_PATH);
     let pixel = |world| {
         let (x, y) = view.world_to_screen(world, screen);
         vec2(x as f32, y as f32)
     };
     let size = vec2(screen.0 as f32, screen.1 as f32);
     let pixels: Vec<Vec2> = remaining.iter().map(|&p| pixel(p)).collect();
-    for w in pixels.windows(2) {
-        // Long routes: skip segments wholly off one side of the screen.
-        let off = w[0].x.max(w[1].x) < 0.0
-            || w[0].y.max(w[1].y) < 0.0
-            || w[0].x.min(w[1].x) > size.x
-            || w[0].y.min(w[1].y) > size.y;
-        if !off {
-            draw_line(w[0].x, w[0].y, w[1].x, w[1].y, 4.0, color);
-        }
-    }
+    route_line(&pixels, size, 9.0, 5.0, style::hex(style::ACCENT));
     if let Some(goal) = goal {
         let at = pixel(goal);
-        draw_circle_lines(at.x, at.y, 8.0, 3.0, color);
+        draw_circle(at.x, at.y, 9.0, style::hex(style::SURFACE));
+        draw_circle(at.x, at.y, 6.0, style::hex(style::TEXT));
+        draw_circle(at.x, at.y, 2.5, style::hex(style::SURFACE));
+    }
+}
+
+/// A polyline in screen pixels: a white casing `casing` wide under a `width` line in `color`,
+/// round joins and caps. Segments wholly off screen are skipped, so long routes stay cheap.
+pub fn route_line(pixels: &[Vec2], screen: Vec2, casing: f32, width: f32, color: Color) {
+    let on = |p: Vec2| {
+        p.x >= -casing && p.y >= -casing && p.x <= screen.x + casing && p.y <= screen.y + casing
+    };
+    let visible = |a: Vec2, b: Vec2| {
+        a.x.max(b.x) >= -casing
+            && a.y.max(b.y) >= -casing
+            && a.x.min(b.x) <= screen.x + casing
+            && a.y.min(b.y) <= screen.y + casing
+    };
+    for (w, color) in [(casing, style::hex(style::SURFACE)), (width, color)] {
+        for s in pixels.windows(2).filter(|s| visible(s[0], s[1])) {
+            draw_line(s[0].x, s[0].y, s[1].x, s[1].y, w, color);
+        }
+        for p in pixels.iter().filter(|&&p| on(p)) {
+            draw_circle(p.x, p.y, w / 2.0, color);
+        }
     }
 }
 
 /// The player marker at a screen pixel, the same size at every zoom.
 fn draw_player(at: (f64, f64)) {
     let (x, y) = (at.0 as f32, at.1 as f32);
-    draw_circle(x, y, 9.0, style::hex(style::PLAYER_RING));
-    draw_circle(x, y, 8.0, WHITE);
-    draw_circle(x, y, 6.0, style::hex(style::PLAYER));
-}
-
-/// White boxes with dark text that labels keep clear of.
-fn draw_boxes(boxes: &[(Rect, String)]) {
-    for (rect, text) in boxes {
-        draw_rectangle(rect.x, rect.y, rect.w, rect.h, WHITE);
-        draw_text(text, rect.x + 6.0, rect.bottom() - 6.0, 16.0, DARKGRAY);
-    }
+    draw_circle(x, y, 18.0, style::rgba(style::ACCENT, 0.28));
+    draw_circle(x, y, 10.0, style::hex(style::SURFACE));
+    draw_circle(x, y, 7.0, style::hex(style::ACCENT));
 }
 
 /// Frames per second, averaged over half a second so the number stays readable.

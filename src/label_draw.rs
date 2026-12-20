@@ -31,68 +31,105 @@ impl Icons {
     }
 }
 
-/// Every font size labels use.
+/// Every font size labels and chrome use in Regular (chrome: 11 and 13).
 const SIZES: [u16; 5] = [11, 12, 13, 15, 18];
+/// The chrome's SemiBold sizes (Caption headings, Body, Title) and its Bold one (Title).
+const SEMIBOLD_SIZES: [u16; 3] = [11, 13, 17];
+const BOLD_SIZES: [u16; 1] = [17];
+
+/// Font weights; chrome uses all three, map labels only Regular.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Weight {
+    Regular,
+    SemiBold,
+    Bold,
+}
 
 /// The label font, loaded twice. `common` has Latin and Cyrillic glyphs rasterised and uploaded
 /// before the first frame and never changes; texts with any other character use `rare`, which
 /// caches glyphs as they come. macroquad re-uploads a font's whole atlas texture when it caches a
 /// new glyph, which stalls that frame for 10 ms or more with the big atlas but costs little with the
-/// small one. Same font file and sizes, so both draw alike.
+/// small one. Same font file and sizes, so both draw alike. `semibold` and `bold` are the chrome's
+/// weights, pre-rasterised the same way at the sizes chrome uses.
 pub struct LabelFont {
     common: Font,
     rare: Font,
+    semibold: Font,
+    bold: Font,
 }
 
 impl LabelFont {
     /// Up front because macroquad drops text whose glyphs it first caches mid-frame, which would
     /// blank new labels for a frame (and in smoke screenshots).
     pub fn load() -> Self {
-        let load = || {
+        let regular = || {
             load_ttf_font_from_bytes(include_bytes!("../assets/fonts/NotoSans-Regular.ttf"))
                 .expect("bundled font")
         };
-        let common = load();
         let characters: Vec<char> = (' '..='\u{45f}')
             .chain(COMMON_EXTRA.chars())
             .filter(|&c| is_common(c))
             .collect();
-
-        for size in SIZES {
-            let pixels = (size as f32 * miniquad::window::dpi_scale()).ceil() as u16;
-            common.populate_font_cache(&characters, pixels);
-        }
-
-        // Off screen: only makes macroquad upload the atlas now, not in the first frame.
-        draw_text_ex(
-            " ",
-            -100.0,
-            -100.0,
-            TextParams {
-                font: Some(&common),
-                ..Default::default()
-            },
-        );
+        let prepared = |font: Font, sizes: &[u16]| {
+            for &size in sizes {
+                let pixels = (size as f32 * miniquad::window::dpi_scale()).ceil() as u16;
+                font.populate_font_cache(&characters, pixels);
+            }
+            // Off screen: only makes macroquad upload the atlas now, not in the first frame.
+            draw_text_ex(
+                " ",
+                -100.0,
+                -100.0,
+                TextParams {
+                    font: Some(&font),
+                    ..Default::default()
+                },
+            );
+            font
+        };
+        let bytes = |b: &[u8]| load_ttf_font_from_bytes(b).expect("bundled font");
 
         LabelFont {
-            common,
-            rare: load(),
+            common: prepared(regular(), &SIZES),
+            rare: regular(),
+            semibold: prepared(
+                bytes(include_bytes!("../assets/fonts/NotoSans-SemiBold.ttf")),
+                &SEMIBOLD_SIZES,
+            ),
+            bold: prepared(
+                bytes(include_bytes!("../assets/fonts/NotoSans-Bold.ttf")),
+                &BOLD_SIZES,
+            ),
         }
     }
 
     /// The font that measures and draws `text`.
     pub fn for_text(&self, text: &str) -> &Font {
-        if text.chars().all(is_common) {
-            &self.common
-        } else {
-            &self.rare
+        self.font(text, Weight::Regular)
+    }
+
+    /// The font that measures and draws `text` in `weight`.
+    /// shortcut: no rare atlas per weight, so text with a rare character draws Regular; add one if it shows.
+    pub fn font(&self, text: &str, weight: Weight) -> &Font {
+        if !text.chars().all(is_common) {
+            return &self.rare;
         }
+        match weight {
+            Weight::Regular => &self.common,
+            Weight::SemiBold => &self.semibold,
+            Weight::Bold => &self.bold,
+        }
+    }
+
+    /// `text`'s width in pixels at `size` in `weight`.
+    pub fn measure(&self, text: &str, size: u16, weight: Weight) -> f32 {
+        measure_text(text, Some(self.font(text, weight)), size, 1.0).width
     }
 }
 
-const COMMON_EXTRA: &str = "„“”«»–—№·…";
+const COMMON_EXTRA: &str = "„“”«»–—№·…©";
 
-fn is_common(c: char) -> bool {
+pub fn is_common(c: char) -> bool {
     matches!(c, ' '..='~' | '\u{400}'..='\u{45f}') || COMMON_EXTRA.contains(c)
 }
 

@@ -93,9 +93,45 @@ fn app_renders_streets_in_a_window() {
     let graph = graph_pixels(&image);
     assert!(graph < 50, "{graph} graph overlay pixels");
 
-    // The view is centred on the player, whose marker is a blue dot (r6) in the middle.
+    // The view is centred on the player, whose marker is an accent blue dot (r7) in the middle.
     let player = player_pixels(&image, 6, 20);
     assert!(player >= 40, "only {player} player pixels at the centre");
+}
+
+/// Debug builds only: with `OSM_WALKER_SMOKE_UI` naming a page, the hand-drawn debug window is in
+/// the smoke screenshot (macroquad's root_ui never was): its card fills the top right.
+#[cfg(debug_assertions)]
+#[test]
+fn smoke_ui_shows_the_debug_window() {
+    if !window_tests_enabled() {
+        return;
+    }
+    let screenshot = fresh_dir("smoke_ui").join("screen.png");
+    let status = Command::new(env!("CARGO_BIN_EXE_osm_walker"))
+        .env("OSM_WALKER_SMOKE_SCREENSHOT", &screenshot)
+        .env("OSM_WALKER_SMOKE_UI", "graph")
+        .env_remove("OSM_WALKER_BENCH")
+        .status()
+        .unwrap();
+    assert!(status.success(), "app exited with {status}");
+
+    let bytes = std::fs::read(&screenshot).unwrap();
+    let image = Image::from_file_with_format(&bytes, None).unwrap();
+    let w = image.width();
+    let data = image.get_image_data();
+    // The card's top padding, above its title row: the window spans x 488..788 from y 12.
+    let band: Vec<_> = (14..22)
+        .flat_map(|y| (500..770).map(move |x| y * w + x))
+        .collect();
+    let card = band
+        .iter()
+        .filter(|&&i| close(&data[i], osm_walker::style::SURFACE, 6))
+        .count();
+    assert!(
+        card * 10 >= band.len() * 8,
+        "only {card} of {} pixels are the card's white",
+        band.len()
+    );
 }
 
 /// Player marker pixels within `radius` px of the image centre, every channel within `tolerance`.
@@ -108,7 +144,7 @@ fn player_pixels(image: &Image, radius: i32, tolerance: u8) -> usize {
         for x in (cx - radius).max(0)..=(cx + radius).min(w - 1) {
             let pixel = &data[(y * w + x) as usize];
             if (x - cx).pow(2) + (y - cy).pow(2) <= radius * radius
-                && close(pixel, osm_walker::style::PLAYER, tolerance)
+                && close(pixel, osm_walker::style::ACCENT, tolerance)
             {
                 count += 1;
             }
@@ -303,6 +339,35 @@ fn settings_are_written_only_on_change() {
 /// desktop, so it also works on a hidden one and never needs focus).
 #[cfg(windows)]
 fn click_window(pid: u32, at: (i32, i32)) {
+    let l = (at.1 << 16) | at.0;
+    post_to_window(pid, &[(0x200, 0, l), (0x201, 1, l), (0x202, 0, l)]);
+}
+
+/// Posts a key press (`vk` virtual key, `scan` scan code, which miniquad reads) to the app window.
+#[cfg(windows)]
+fn press_key(pid: u32, vk: usize, scan: i32) {
+    let l = 1 | (scan << 16);
+    post_to_window(pid, &[(0x100, vk, l), (0x101, vk, l)]);
+}
+
+/// Posts typed characters (WM_CHAR) to the app window.
+#[cfg(windows)]
+fn type_chars(pid: u32, text: &str) {
+    let messages: Vec<_> = text.chars().map(|c| (0x102, c as usize, 1)).collect();
+    post_to_window(pid, &messages);
+}
+
+/// Posts window messages `(msg, wparam, lparam)` to the app window of process `pid`, 200 ms apart
+/// and 500 ms after the last (on this test's desktop, so it also works on a hidden one and never
+/// needs focus).
+#[cfg(windows)]
+fn post_to_window(pid: u32, messages: &[(u32, usize, i32)]) {
+    let posts: String = messages
+        .iter()
+        .map(|(m, w, l)| {
+            format!("[void][W]::PostMessage($h, {m}, [IntPtr]{w}, [IntPtr]{l})\nStart-Sleep -Milliseconds 200\n")
+        })
+        .collect();
     let script = format!(
         r#"Add-Type @'
 using System; using System.Runtime.InteropServices;
@@ -324,25 +389,91 @@ public static class W {{
 '@
 $h = [W]::Find({pid})
 if ($h -eq [IntPtr]::Zero) {{ exit 2 }}
-$l = [IntPtr](({y} -shl 16) -bor {x})
-[void][W]::PostMessage($h, 0x200, [IntPtr]0, $l)
-Start-Sleep -Milliseconds 200
-[void][W]::PostMessage($h, 0x201, [IntPtr]1, $l)
-Start-Sleep -Milliseconds 200
-[void][W]::PostMessage($h, 0x202, [IntPtr]0, $l)
-Start-Sleep -Milliseconds 500
-"#,
-        x = at.0,
-        y = at.1
+{posts}Start-Sleep -Milliseconds 300
+"#
     );
     let status = Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .status()
         .unwrap();
-    assert!(status.success(), "could not click the app window: {status}");
+    assert!(
+        status.success(),
+        "could not post to the app window: {status}"
+    );
 }
 
-/// A click on the "Show path" checkbox (bottom left, just above the attribution) toggles it and
+/// The debug window in the real app: the Debug pill opens it, a tab switches the page and saves
+/// it; a number field takes typed digits, Esc throws them away and Enter saves them.
+#[cfg(all(windows, debug_assertions))]
+#[test]
+fn debug_window_tabs_and_number_field_keys() {
+    if !window_tests_enabled() {
+        return;
+    }
+    let dir = fresh_dir("debug_window_keys");
+    let config = dir.join("debug_config.json");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_osm_walker"))
+        .current_dir(&dir)
+        .env_remove("OSM_WALKER_SMOKE_SCREENSHOT")
+        .env_remove("OSM_WALKER_BENCH")
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_secs(8));
+    let read = || std::fs::read_to_string(&config).ok();
+    let snap = |text: &str| {
+        let json: serde_json::Value = serde_json::from_str(text).unwrap();
+        json["pathfind"]["snap_m"].as_f64()
+    };
+    let pid = child.id();
+
+    let result = std::panic::catch_unwind(|| {
+        // The Debug pill top right; opening is not a saved setting.
+        click_window(pid, (766, 16));
+        assert_eq!(read(), None, "opening the window wrote the config");
+        // The Pathfind tab.
+        click_window(pid, (638, 76));
+        let text = read().expect("a tab click saves the page");
+        assert!(text.contains("\"page\": \"Pathfind\""), "{text}");
+        assert_eq!(snap(&text), Some(25.0));
+
+        // The Snap field: "Snap" then the 52 px field, on the "2 · Settings" row (y 208..236).
+        let field = (564, 222);
+        click_window(pid, field);
+        type_chars(pid, "7");
+        press_key(pid, 0x1b, 0x01);
+        assert_eq!(
+            read().as_deref(),
+            Some(text.as_str()),
+            "Esc saved the field"
+        );
+        // Esc left the field: a stray digit now goes nowhere.
+        type_chars(pid, "3");
+        click_window(pid, (300, 300));
+        assert_eq!(
+            read().as_deref(),
+            Some(text.as_str()),
+            "typing with no focus saved"
+        );
+
+        click_window(pid, field);
+        type_chars(pid, "7");
+        press_key(pid, 0x0d, 0x1c);
+        assert_eq!(
+            snap(&read().unwrap()),
+            Some(257.0),
+            "Enter did not save 25 + 7"
+        );
+    });
+    let exited = child.try_wait().unwrap();
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(exited.is_none(), "app exited early with {exited:?}");
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+/// A click on the "Show path" switch (bottom left, just above the attribution) toggles it and
 /// saves it; clicks on the panel's text rows or on the map do not.
 #[cfg(windows)]
 #[test]
@@ -362,13 +493,13 @@ fn clicking_show_path_toggles_and_saves_it() {
     std::thread::sleep(Duration::from_secs(20));
     let read = || std::fs::read_to_string(&settings).ok();
 
-    // The checkbox row is the panel's top 24 px; its bottom sits ~25 px above the window's
-    // bottom edge, so y 529 is on that row whether the panel shows 2 or 3 rows.
-    let checkbox = (12, 529);
+    // The panel is bottom-anchored, so its "Show path" switch row (y 548..576 at 800x600) stays
+    // put whether it shows a goal or not.
+    let checkbox = (130, 562);
     let result = std::panic::catch_unwind(|| {
         click_window(child.id(), (400, 300));
         assert_eq!(read(), None, "a map click wrote settings");
-        click_window(child.id(), (12, 562));
+        click_window(child.id(), (40, 476));
         assert_eq!(read(), None, "a click on the goal text wrote settings");
         click_window(child.id(), checkbox);
         assert_eq!(read().as_deref(), Some("{\n  \"show_path\": false\n}\n"));
@@ -437,14 +568,14 @@ fn bench_mode_writes_stats_and_screenshots() {
 
 /// Pixels within a small distance of any debug graph overlay colour, the player marker left out.
 fn graph_pixels(image: &Image) -> usize {
-    use osm_walker::style::{GRAPH_BRIDGE, GRAPH_GROUND, GRAPH_INCOMPLETE, GRAPH_TUNNEL, PLAYER};
+    use osm_walker::style::{ACCENT, GRAPH_BRIDGE, GRAPH_GROUND, GRAPH_INCOMPLETE, GRAPH_TUNNEL};
 
     let colors = [GRAPH_GROUND, GRAPH_BRIDGE, GRAPH_TUNNEL, GRAPH_INCOMPLETE];
     image
         .get_image_data()
         .iter()
-        // PLAYER is near enough GRAPH_BRIDGE to count as it.
-        .filter(|pixel| !close(pixel, PLAYER, 20))
+        // The player's ACCENT is near enough GRAPH_BRIDGE to count as it.
+        .filter(|pixel| !close(pixel, ACCENT, 20))
         .filter(|pixel| colors.iter().any(|&rgb| near(pixel, rgb)))
         .count()
 }

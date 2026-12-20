@@ -1,7 +1,9 @@
-//! Debug builds only: a button in the top right that toggles the debug window. A dropdown at its
-//! top picks the page; the Graph page has the street graph overlay switch, the graph's node and
-//! edge counts, a colour legend and level and road class filters. The page, the switch and the
-//! filters are saved to `debug_config.json` in the working directory whenever they change.
+//! Debug builds only: a "Debug" pill in the top right that opens the debug window, a hand-drawn
+//! card (`ui`) whose body scrolls when taller than the window. A segmented control at its top
+//! picks the page; the Graph page has the street graph overlay switch, the graph's node and edge
+//! counts, a colour legend and level and road class filters (in a collapsible Filters row). The
+//! page, the switches, the filters and whether Filters is open are saved to `debug_config.json` in
+//! the working directory whenever they change.
 //! The Pathfind page picks a start and end on the map and draws the shortest path between them
 //! over the road types it allows, loading the z14 tiles the search reaches (up to a tile limit
 //! per press); its snap distance, tile limit and filter are saved too.
@@ -9,37 +11,36 @@
 //! with a count per state, and loads every z14 tile on screen; its switch is saved too.
 
 use macroquad::prelude::*;
-use macroquad::ui::{
-    Skin, Ui, hash, root_ui,
-    widgets::{Button, Checkbox, ComboBox, InputText, Window},
-};
 use osm_walker::TileId;
 use osm_walker::cell::RoadClass;
 use osm_walker::graph::StreetGraph;
-use osm_walker::mesh::{BRIDGE, GROUND, GraphFilter, TUNNEL};
+use osm_walker::mesh::{BRIDGE, GROUND, GraphFilter, JUNCTION_RADIUS, NODE_RADIUS, TUNNEL};
 use osm_walker::pathfind::{
     CellState, LOADING, Loader, PathSettings, Run, Step, partial, run_pathfind,
 };
 use osm_walker::route::Stop;
-use osm_walker::style;
+use osm_walker::style::{self, hex};
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 
+use crate::label_draw::{LabelFont, Weight};
 use crate::tile_overlay::{MAX_ON_SCREEN, TileCounts};
+use crate::ui::{
+    self, BODY, ButtonKind, CONTROL_H, Column, Icon, Input, MARGIN, Measure, PAD, button_width,
+};
 
-const BUTTON_SIZE: Vec2 = vec2(60.0, 24.0);
-const MARGIN: f32 = 4.0;
-/// Tall enough for the Graph page; still inside an 800x600 window under the button.
-const WINDOW_SIZE: Vec2 = vec2(300.0, 560.0);
-/// macroquad draws checkboxes 19x19.
-const BOX: u16 = 19;
-/// Where the second column of the legend and the filter grids starts.
-const COLUMN: f32 = 150.0;
+/// The debug window's width.
+const WIDTH: f32 = 300.0;
 const CONFIG_PATH: &str = "debug_config.json";
-/// Level filter boxes in UI order: label and `GraphFilter::levels` index.
+/// Level filter switches in UI order: label and `GraphFilter::levels` index.
 const LEVELS: [(&str, usize); 3] = [("Ground", GROUND), ("Bridge", BRIDGE), ("Tunnel", TUNNEL)];
 /// `RoadClass::ALL` up to here goes in the Classes section, the rest (path subclasses) in Paths.
 const FIRST_PATH: usize = RoadClass::Footway as usize;
+/// Pixels one wheel step scrolls the window body.
+const SCROLL_STEP: f32 = 40.0;
+/// Most characters a number field takes.
+const FIELD_MAX: usize = 6;
+const FIELD_W: f32 = 52.0;
 
 /// The debug window's pages; add a variant, its label and its draw function for a new one.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -52,6 +53,13 @@ pub enum Page {
 
 impl Page {
     const ALL: [Page; 3] = [Page::Graph, Page::Pathfind, Page::Tiles];
+
+    /// A page from its label, any case.
+    pub fn parse(name: &str) -> Option<Page> {
+        Page::ALL
+            .into_iter()
+            .find(|page| page.label().eq_ignore_ascii_case(name))
+    }
 
     fn label(self) -> &'static str {
         match self {
@@ -72,6 +80,8 @@ pub struct Settings {
     pub pathfind: PathSettings,
     /// Whether the z14 tile state overlay is on.
     pub show_tiles: bool,
+    /// Whether the Filters row is open (on both pages).
+    pub filters_open: bool,
 }
 
 impl Settings {
@@ -124,6 +134,7 @@ pub fn config_json(settings: &Settings) -> String {
         ("page".to_string(), settings.page.label().into()),
         ("show_graph".to_string(), settings.show_graph.into()),
         ("show_tiles".to_string(), settings.show_tiles.into()),
+        ("filters_open".to_string(), settings.filters_open.into()),
     ]);
     json.extend(filter_json(&settings.filter));
     json.insert("pathfind".to_string(), pathfind.into());
@@ -154,6 +165,7 @@ pub fn parse_config(text: &str) -> Settings {
     }
     settings.show_graph = flag(&json["show_graph"], settings.show_graph);
     settings.show_tiles = flag(&json["show_tiles"], settings.show_tiles);
+    settings.filters_open = flag(&json["filters_open"], settings.filters_open);
     read_filter(&json, &mut settings.filter);
     let pathfind = &json["pathfind"];
     if let Some(snap_m) = parse_snap(pathfind["snap_m"].as_f64()) {
@@ -167,27 +179,8 @@ pub fn parse_config(text: &str) -> Settings {
     settings
 }
 
-pub struct DebugUi {
-    open: bool,
-    settings: Settings,
-    /// The settings last read from or written to the config file.
-    saved: Settings,
-    /// Screen width the window was last anchored for; 0 forces a re-anchor.
-    anchored_width: f32,
-    /// The default skin with a check mark in ticked checkboxes; built on the first draw.
-    skin: Option<Skin>,
-    pathfind: Pathfind,
-    /// "Load visible z14" was pressed and not yet taken.
-    load_visible: bool,
-}
-
 /// A press and release this close (pixels) is a click, not a drag.
 const CLICK_SLOP: f32 = 4.0;
-/// Characters per line of the Pathfind page's message.
-const MESSAGE_WIDTH: usize = 32;
-/// Width of the progress and share bars, and where right-aligned counts end.
-const BAR_WIDTH: f32 = 260.0;
-const ROW_END: f32 = BAR_WIDTH;
 
 pub fn is_click(press: Vec2, release: Vec2) -> bool {
     press.distance(release) <= CLICK_SLOP
@@ -203,8 +196,6 @@ pub enum End {
 /// The Pathfind page's state that is not saved.
 #[derive(Default)]
 pub struct Pathfind {
-    snap_text: String,
-    limit_text: String,
     /// The point the next map click sets.
     picking: Option<End>,
     /// Start and end as clicked, in world fractions.
@@ -300,130 +291,83 @@ impl Pathfind {
     }
 }
 
-/// `text` broken at spaces into lines of at most `width` characters (longer words stay whole).
-fn wrap(text: &str, width: usize) -> Vec<String> {
-    let mut lines: Vec<String> = Vec::new();
-    for word in text.split_whitespace() {
-        match lines.last_mut() {
-            Some(line) if line.len() + 1 + word.len() <= width => {
-                line.push(' ');
-                line.push_str(word);
-            }
-            _ => lines.push(word.to_string()),
-        }
-    }
-    lines
+/// A Pathfind setting typed into a number field.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Field {
+    Snap,
+    Limit,
 }
 
-/// A checkbox sprite: light box with a grey border, plus a dark check mark when `checked`.
-fn checkbox_image(checked: bool) -> Image {
-    let mut image = Image::gen_image_color(BOX, BOX, WHITE);
-    let last = BOX as u32 - 1;
-    for i in 0..BOX as u32 {
-        for (x, y) in [(i, 0), (i, last), (0, i), (last, i)] {
-            image.set_pixel(x, y, GRAY);
-        }
+/// Takes a typed character into a number field's text: digits, one '.' when `decimal`, at most
+/// `FIELD_MAX` characters; anything else is ignored.
+pub fn edit(text: &mut String, ch: char, decimal: bool) {
+    let ok = ch.is_ascii_digit() || (decimal && ch == '.' && !text.contains('.'));
+    if ok && text.chars().count() < FIELD_MAX {
+        text.push(ch);
     }
-    if checked {
-        // Two strokes, 2 px thick: down-right from (4, 9) to (8, 13), then up-right to (14, 7).
-        for t in 0..=4 {
-            for d in 0..2 {
-                image.set_pixel(4 + t, 9 + t + d, BLACK);
+}
+
+/// Saves a field's text into `settings`; text that does not parse keeps the old value.
+fn commit(field: Field, text: &str, settings: &mut PathSettings) {
+    match field {
+        Field::Snap => {
+            if let Some(m) = parse_snap(text.trim().parse().ok()) {
+                settings.snap_m = m;
             }
         }
-        for t in 0..=6 {
-            for d in 0..2 {
-                image.set_pixel(8 + t, 13 - t + d, BLACK);
+        Field::Limit => {
+            if let Some(limit) = parse_limit(text) {
+                settings.tile_limit = limit;
             }
         }
     }
-    image
 }
 
-fn checkbox_skin() -> Skin {
-    let ui = root_ui();
-    let checkbox_style = ui
-        .style_builder()
-        .background(checkbox_image(false))
-        .background_clicked(checkbox_image(true))
-        .color(WHITE)
-        .color_hovered(LIGHTGRAY)
-        .color_clicked(LIGHTGRAY)
-        .color_selected(WHITE)
-        .color_selected_hovered(LIGHTGRAY)
-        .build();
-    Skin {
-        checkbox_style,
-        ..ui.default_skin()
+/// A field's saved value as text.
+fn field_text(field: Field, settings: &PathSettings) -> String {
+    match field {
+        Field::Snap => settings.snap_m.to_string(),
+        Field::Limit => settings.tile_limit.to_string(),
     }
 }
 
-/// Where the toggle button sits for a screen `screen_width` pixels wide.
-pub fn button_rect(screen_width: f32) -> Rect {
-    Rect::new(
-        screen_width - BUTTON_SIZE.x - MARGIN,
-        MARGIN,
-        BUTTON_SIZE.x,
-        BUTTON_SIZE.y,
-    )
+/// What the window keeps clear of: the Debug pill's place, the game panel and the attribution.
+#[derive(Clone, Copy, Debug)]
+pub struct Chrome {
+    pub pill: Rect,
+    pub panel: Option<Rect>,
+    pub attribution: Rect,
 }
 
-/// Where the debug window opens: under the button, right edges aligned.
-pub fn window_position(screen_width: f32) -> Vec2 {
-    let button = button_rect(screen_width);
-    vec2(button.right() - WINDOW_SIZE.x, button.bottom() + MARGIN)
-}
-
-/// A legend row: a swatch drawn by `swatch` (given its top-left corner), then `text`.
-fn legend_item(ui: &mut Ui, text: &str, swatch: impl FnOnce(&mut Ui, Vec2)) {
-    let at = ui.canvas().request_space(vec2(24.0, 18.0));
-    swatch(ui, at);
-    ui.same_line(0.0);
-    ui.label(None, text);
-}
-
-fn edge_swatch(ui: &mut Ui, at: Vec2, rgb: u32) {
-    let rect = Rect::new(at.x, at.y + 8.0, 22.0, 3.0);
-    ui.canvas().rect(rect, None, style::hex(rgb));
-}
-
-/// Square, as the ui canvas has no circles; `radius` matches the overlay's dot.
-fn dot_swatch(ui: &mut Ui, at: Vec2, rgb: u32, radius: f32) {
-    let centre = at + vec2(11.0, 9.5);
-    let rect = Rect::new(
-        centre.x - radius,
-        centre.y - radius,
-        radius * 2.0,
-        radius * 2.0,
-    );
-    ui.canvas().rect(rect, None, style::hex(rgb));
-}
-
-/// A filter section: `title` with All and None buttons, then a two-column grid of `items`
-/// (label, index into `values`).
-fn filter_section(ui: &mut Ui, title: &str, values: &mut [bool], items: &[(&str, usize)]) {
-    ui.label(None, title);
-    ui.same_line(COLUMN - 50.0);
-    let all = ui.button(None, "All");
-    ui.same_line(0.0);
-    let none = ui.button(None, "None");
-
-    if all || none {
-        for &(_, i) in items {
-            values[i] = all;
+/// The open window: top right 12 in, 300 wide, as tall as its content up to the space there is;
+/// its bottom stays 8 above the game panel or the attribution when they share columns with it.
+pub fn window_rect(screen: Vec2, content_h: f32, chrome: &Chrome) -> Rect {
+    let x = screen.x - MARGIN - WIDTH;
+    let mut bottom = screen.y - MARGIN;
+    for other in chrome.panel.iter().chain([&chrome.attribution]) {
+        if other.x < x + WIDTH && other.right() > x {
+            bottom = bottom.min(other.y - 8.0);
         }
     }
+    Rect::new(x, MARGIN, WIDTH, content_h.min(bottom - MARGIN).max(0.0))
+}
 
-    for (n, &(label, i)) in items.iter().enumerate() {
-        if n % 2 == 1 {
-            ui.same_line(COLUMN);
-        }
-        Checkbox::new(hash!(title, n))
-            .label(label)
-            .size(vec2(130.0, 22.0))
-            .ratio(0.27)
-            .ui(ui, &mut values[i]);
-    }
+pub struct DebugUi {
+    open: bool,
+    settings: Settings,
+    /// The settings last read from or written to the config file.
+    saved: Settings,
+    pathfind: Pathfind,
+    /// "Load visible z14" was pressed and not yet taken.
+    load_visible: bool,
+    /// How far the body is scrolled, in pixels.
+    scroll: f32,
+    /// Last frame's content height (header, body and padding), which sizes the card.
+    content_h: f32,
+    /// The number field being typed in, and its text.
+    focus: Option<(Field, String)>,
+    /// Last frame's Debug pill or open window.
+    rect: Rect,
 }
 
 impl DebugUi {
@@ -436,15 +380,21 @@ impl DebugUi {
             open: false,
             settings,
             saved: settings,
-            anchored_width: 0.0,
-            skin: None,
-            pathfind: Pathfind {
-                snap_text: settings.pathfind.snap_m.to_string(),
-                limit_text: settings.pathfind.tile_limit.to_string(),
-                ..Pathfind::default()
-            },
+            pathfind: Pathfind::default(),
             load_visible: false,
+            scroll: 0.0,
+            // Full height until the first draw measures it.
+            content_h: f32::MAX,
+            focus: None,
+            rect: Rect::default(),
         }
+    }
+
+    /// Opens the window on `page` without saving it, for smoke UI screenshots.
+    pub fn open_on(&mut self, page: Page) {
+        self.open = true;
+        self.settings.page = page;
+        self.saved.page = page;
     }
 
     pub fn show_tiles(&self) -> bool {
@@ -469,22 +419,10 @@ impl DebugUi {
         self.settings.filter
     }
 
-    /// Whether the mouse is over the button or the open window, so the map should ignore it.
-    pub fn is_mouse_over(&self, mouse: Vec2) -> bool {
-        // The button lives in the root window, which `Ui::is_mouse_over` does not count.
-        button_rect(screen_width()).contains(mouse) || root_ui().is_mouse_over(mouse)
-    }
-
-    /// The button and, when open, the window: what the hover card keeps clear of.
-    /// shortcut: assumes the window sits where it was anchored; track its real rect if it gets dragged elsewhere.
+    /// The Debug pill or, when open, the window, as last drawn: the map ignores the mouse over it,
+    /// labels and the hover card keep clear of it.
     pub fn rect(&self) -> Rect {
-        let button = button_rect(screen_width());
-        if self.open {
-            let at = window_position(screen_width());
-            button.combine_with(Rect::new(at.x, at.y, WINDOW_SIZE.x, WINDOW_SIZE.y))
-        } else {
-            button
-        }
+        self.rect
     }
 
     /// Start and end as clicked, and the last pathfind result, for drawing on the map.
@@ -516,52 +454,58 @@ impl DebugUi {
         }
     }
 
-    pub fn draw(&mut self, graph: &StreetGraph, zoom: f64, tiles: &TileCounts) {
-        let skin = self.skin.get_or_insert_with(checkbox_skin);
-        let button = button_rect(screen_width());
-        let mut ui = root_ui();
-
-        let clicked = Button::new("Debug")
-            .position(button.point())
-            .size(button.size())
-            .ui(&mut ui);
-
-        if clicked {
-            self.open = !self.open;
-            self.anchored_width = 0.0;
+    /// Typed characters, Backspace, Enter (commit) and Esc (cancel) for the focused field.
+    fn type_into_field(&mut self) {
+        // Drained every frame, so keys typed while no field is focused never arrive later.
+        let typed: Vec<char> = std::iter::from_fn(get_char_pressed).collect();
+        let Some((field, text)) = &mut self.focus else {
+            return;
+        };
+        for ch in typed {
+            edit(text, ch, *field == Field::Snap);
         }
+        if is_key_pressed(KeyCode::Backspace) {
+            text.pop();
+        }
+        if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter) {
+            commit(*field, text, &mut self.settings.pathfind);
+            self.focus = None;
+        } else if is_key_pressed(KeyCode::Escape) {
+            self.focus = None;
+        }
+    }
 
-        if self.open {
-            let id = hash!();
-            let position = window_position(screen_width());
-            // macroquad keeps a window where it first appeared: re-anchor on open and on resize.
-            if self.anchored_width != screen_width() {
-                ui.move_window(id, position);
-                self.anchored_width = screen_width();
+    /// Draws the Debug pill, or the window when open, and takes their clicks; saves the settings
+    /// when they changed.
+    pub fn draw(
+        &mut self,
+        graph: &StreetGraph,
+        zoom: f64,
+        tiles: &TileCounts,
+        font: &LabelFont,
+        chrome: Chrome,
+    ) {
+        self.type_into_field();
+        let screen = vec2(screen_width(), screen_height());
+        let input = Input {
+            mouse: mouse_position().into(),
+            pressed: is_mouse_button_pressed(MouseButton::Left),
+        };
+
+        if !self.open {
+            self.rect = chrome.pill;
+            let hovered = chrome.pill.contains(input.mouse);
+            ui::draw_debug_pill(font, chrome.pill, hovered);
+            if hovered && input.pressed {
+                self.open = true;
             }
-            let settings = &mut self.settings;
-            let pathfind = &mut self.pathfind;
-            let load_visible = &mut self.load_visible;
-            Window::new(id, position, WINDOW_SIZE)
-                .label("Debug")
-                .ui(&mut ui, |ui| {
-                    let labels = Page::ALL.map(Page::label);
-                    let mut page = Page::ALL.iter().position(|&p| p == settings.page);
-                    let page = page.get_or_insert(0);
-                    ComboBox::new(hash!(), &labels).label("Page").ui(ui, page);
-                    settings.page = Page::ALL[*page];
-
-                    ui.push_skin(skin);
-                    match settings.page {
-                        Page::Graph => graph_page(ui, settings, graph, zoom),
-                        Page::Pathfind => pathfind_page(ui, settings, pathfind, graph),
-                        Page::Tiles => {
-                            let by_pathfind = pathfind.requested.len();
-                            *load_visible |= tiles_page(ui, settings, tiles, by_pathfind)
-                        }
-                    }
-                    ui.pop_skin();
-                });
+        } else {
+            let measure = |s: &str, size, weight| font.measure(s, size, weight);
+            let wheel = mouse_wheel().1;
+            let font = Some(font);
+            self.window(
+                graph, zoom, tiles, font, &measure, chrome, screen, input, wheel,
+            );
         }
 
         if self.settings != self.saved {
@@ -571,139 +515,368 @@ impl DebugUi {
             }
         }
     }
+
+    /// Lays out the open window and takes its input; with a font it also draws it. Returns every
+    /// control's rect (header first, body as scrolled) for layout tests.
+    #[allow(clippy::too_many_arguments)]
+    fn window(
+        &mut self,
+        graph: &StreetGraph,
+        zoom: f64,
+        tiles: &TileCounts,
+        font: Option<&LabelFont>,
+        measure: Measure,
+        chrome: Chrome,
+        screen: Vec2,
+        input: Input,
+        wheel: f32,
+    ) -> Vec<Rect> {
+        let rect = window_rect(screen, self.content_h, &chrome);
+        self.rect = rect;
+        if font.is_some() {
+            ui::card(rect);
+        }
+        let inner = Rect::new(rect.x + PAD, rect.y + PAD, rect.w - 2.0 * PAD, 0.0);
+
+        let mut head = Column::new(inner, rect, input, font, measure);
+        let title = head.take(CONTROL_H);
+        let line = ui::baseline(title.y + title.h / 2.0, BODY);
+        head.text("Debug", title.x, line, BODY, Weight::SemiBold, style::TEXT);
+        let close = Rect::new(title.right() - CONTROL_H, title.y, CONTROL_H, CONTROL_H);
+        if head.icon_button(close, Icon::Close, "Close") {
+            self.open = false;
+            self.focus = None;
+        }
+        head.gap(8.0);
+        let mut page = Page::ALL
+            .iter()
+            .position(|&p| p == self.settings.page)
+            .unwrap_or(0);
+        if head.segmented(&Page::ALL.map(Page::label), &mut page) {
+            self.settings.page = Page::ALL[page];
+            self.scroll = 0.0;
+        }
+        head.gap(12.0);
+
+        // The body scrolls inside the card under the header.
+        let body_top = head.y;
+        let clip = Rect::new(
+            rect.x,
+            body_top,
+            rect.w,
+            (rect.bottom() - PAD - body_top).max(0.0),
+        );
+        let body_h = self.content_h - (body_top - rect.y) - PAD;
+        if wheel != 0.0 && rect.contains(input.mouse) {
+            self.scroll -= wheel.signum() * SCROLL_STEP;
+        }
+        self.scroll = self.scroll.clamp(0.0, (body_h - clip.h).max(0.0));
+
+        if font.is_some() {
+            let dpi = miniquad::window::dpi_scale();
+            let gl = unsafe { get_internal_gl() };
+            gl.quad_gl.scissor(Some((
+                (clip.x * dpi) as i32,
+                (clip.y * dpi) as i32,
+                (clip.w * dpi) as i32,
+                (clip.h * dpi) as i32,
+            )));
+        }
+        let start = Rect::new(inner.x, body_top - self.scroll, inner.w, 0.0);
+        let mut col = Column::new(start, clip, input, font, measure);
+        // A press anywhere commits the field being typed in; a press on a field focuses it.
+        if input.pressed
+            && let Some((field, text)) = self.focus.take()
+        {
+            commit(field, &text, &mut self.settings.pathfind);
+        }
+        self.load_visible |= page_body(
+            &mut col,
+            &mut self.settings,
+            &mut self.pathfind,
+            &mut self.focus,
+            graph,
+            zoom,
+            tiles,
+        );
+        self.content_h = col.y - start.y + (body_top - rect.y) + PAD;
+
+        if let Some(font) = font {
+            unsafe { get_internal_gl() }.quad_gl.scissor(None);
+            if let Some((at, name)) = head.tooltip.or(col.tooltip) {
+                ui::tooltip(font, at, name);
+            }
+        }
+        head.controls
+            .iter()
+            .chain(&col.controls)
+            .map(|(r, _)| *r)
+            .collect()
+    }
 }
 
-/// Levels, Classes and Paths sections for `filter`.
-fn filter_sections(ui: &mut Ui, filter: &mut GraphFilter) {
+/// Draws (or, with no font, only lays out) `settings.page`'s body; returns whether
+/// "Load visible z14" was pressed.
+fn page_body(
+    col: &mut Column,
+    settings: &mut Settings,
+    pathfind: &mut Pathfind,
+    focus: &mut Option<(Field, String)>,
+    graph: &StreetGraph,
+    zoom: f64,
+    tiles: &TileCounts,
+) -> bool {
+    match settings.page {
+        Page::Graph => {
+            graph_page(col, settings, graph, zoom);
+            false
+        }
+        Page::Pathfind => {
+            pathfind_page(col, settings, pathfind, focus, graph);
+            false
+        }
+        Page::Tiles => tiles_page(col, settings, tiles, pathfind.requested.len()),
+    }
+}
+
+/// A row with a status dot (or a hollow ring when `hollow`) before `label` and `count` right.
+fn dot_line(col: &mut Column, rgb: u32, hollow: bool, label: &str, count: &str) {
+    let r = col.take(20.0);
+    let line = ui::baseline(r.y + r.h / 2.0, BODY);
+    if col.font.is_some() {
+        let c = vec2(r.x + 4.0, r.y + r.h / 2.0);
+        if hollow {
+            draw_circle_lines(c.x, c.y, 3.5, 1.0, hex(rgb));
+        } else {
+            ui::status_dot(c, rgb);
+        }
+    }
+    col.text(label, r.x + 16.0, line, BODY, Weight::Regular, style::TEXT);
+    col.text_right(
+        count,
+        r.right(),
+        line,
+        BODY,
+        Weight::Regular,
+        style::TEXT_MUTED,
+    );
+}
+
+/// A filter section: `title` with All and None buttons, then a two-column grid of switches for
+/// `items` (label, index into `values`).
+fn filter_section(col: &mut Column, title: &str, values: &mut [bool], items: &[(&str, usize)]) {
+    let row = col.take(CONTROL_H);
+    if let Some(font) = col.font {
+        ui::heading(
+            font,
+            title,
+            row.x,
+            ui::baseline(row.y + row.h / 2.0, ui::CAPTION),
+        );
+    }
+    let labels = [
+        ("All", ButtonKind::Secondary),
+        ("None", ButtonKind::Secondary),
+    ];
+    let width: f32 = labels
+        .iter()
+        .map(|&(l, k)| button_width(l, k, col.measure) + 8.0)
+        .sum::<f32>()
+        - 8.0;
+    if let Some(i) = col.buttons_at(row.right() - width, row.y, &labels) {
+        for &(_, n) in items {
+            values[n] = i == 0;
+        }
+    }
+    let cell_w = (col.w - 8.0) / 2.0;
+    for pair in items.chunks(2) {
+        col.gap(4.0);
+        let row = col.take(CONTROL_H);
+        for (k, &(label, n)) in pair.iter().enumerate() {
+            let r = Rect::new(row.x + k as f32 * (cell_w + 8.0), row.y, cell_w, row.h);
+            col.switch_in(r, label, &mut values[n]);
+        }
+    }
+}
+
+/// The Filters row and, when open, the Levels, Classes and Paths sections for `filter`.
+fn filters(col: &mut Column, open: &mut bool, filter: &mut GraphFilter) -> bool {
+    col.collapsible("Filters", "Levels · Classes · Paths", open);
+    if !*open {
+        return false;
+    }
     let class_items: Vec<(&str, usize)> = RoadClass::ALL
         .iter()
         .map(|&class| (class.label(), class as usize))
         .collect();
-    ui.separator();
-    filter_section(ui, "Levels", &mut filter.levels, &LEVELS);
-    ui.separator();
+    col.gap(8.0);
+    filter_section(col, "Levels", &mut filter.levels, &LEVELS);
+    col.gap(12.0);
     filter_section(
-        ui,
+        col,
         "Classes",
         &mut filter.classes,
         &class_items[..FIRST_PATH],
     );
-    ui.separator();
-    filter_section(ui, "Paths", &mut filter.classes, &class_items[FIRST_PATH..]);
+    col.gap(12.0);
+    filter_section(
+        col,
+        "Paths",
+        &mut filter.classes,
+        &class_items[FIRST_PATH..],
+    );
+    true
 }
 
-/// A text field for a saved setting: `parse` turns its text into the value, else "invalid".
-fn setting_field<T>(
-    ui: &mut Ui,
-    id: u64,
-    label: &str,
-    text: &mut String,
-    value: &mut T,
-    parse: impl Fn(&str) -> Option<T>,
-) {
-    InputText::new(id)
-        .label(label)
-        .size(vec2(200.0, 19.0))
-        .ratio(0.35)
-        .ui(ui, text);
-    match parse(text) {
-        Some(parsed) => *value = parsed,
-        None => {
-            ui.same_line(220.0);
-            ui.label(None, "invalid");
+/// Below z14 the page says to zoom in, as the overlay is hidden there.
+fn graph_page(col: &mut Column, settings: &mut Settings, graph: &StreetGraph, zoom: f64) {
+    col.switch_row("Show roads and nodes", &mut settings.show_graph);
+    col.gap(4.0);
+    let (nodes, edges) = (graph.node_count(), graph.edge_count());
+    col.line(
+        &format!("{nodes} nodes · {edges} edges"),
+        style::TEXT_MUTED,
+        None,
+    );
+    if zoom < 14.0 {
+        col.line("Zoom in to see the graph", style::TEXT_MUTED, None);
+    }
+
+    col.gap(12.0);
+    col.heading("Legend");
+    let nodes = [
+        ("Junction (3+)", style::GRAPH_GROUND, JUNCTION_RADIUS),
+        ("Node", style::GRAPH_GROUND, NODE_RADIUS),
+        ("Incomplete", style::GRAPH_INCOMPLETE, JUNCTION_RADIUS),
+    ];
+    let edges = [
+        ("Ground", style::GRAPH_GROUND),
+        ("Bridge", style::GRAPH_BRIDGE),
+        ("Tunnel", style::GRAPH_TUNNEL),
+    ];
+    let half = col.w / 2.0;
+    for ((edge, edge_rgb), (node, node_rgb, radius)) in edges.into_iter().zip(nodes) {
+        let r = col.take(20.0);
+        let (cy, line) = (r.y + r.h / 2.0, ui::baseline(r.y + r.h / 2.0, BODY));
+        if col.font.is_some() {
+            draw_line(r.x, cy, r.x + 16.0, cy, 3.0, hex(edge_rgb));
+            draw_circle(r.x + half + 8.0, cy, radius, hex(node_rgb));
         }
+        col.text(edge, r.x + 24.0, line, BODY, Weight::Regular, style::TEXT);
+        col.text(
+            node,
+            r.x + half + 24.0,
+            line,
+            BODY,
+            Weight::Regular,
+            style::TEXT,
+        );
     }
-}
 
-/// A thin bar `BAR_WIDTH` wide split into `parts` (share, colour); an empty bar is grey.
-fn share_bar(ui: &mut Ui, parts: &[(f32, u32)]) {
-    let at = ui.canvas().request_space(vec2(BAR_WIDTH, 8.0));
-    let total: f32 = parts.iter().map(|p| p.0).sum();
-    let back = Rect::new(at.x, at.y + 1.0, BAR_WIDTH, 6.0);
-    ui.canvas().rect(back, None, LIGHTGRAY);
-    let mut x = at.x;
-    for &(share, rgb) in parts.iter().filter(|_| total > 0.0) {
-        let w = BAR_WIDTH * share / total;
-        ui.canvas()
-            .rect(Rect::new(x, at.y + 1.0, w, 6.0), None, style::hex(rgb));
-        x += w;
-    }
-}
-
-/// `text` right-aligned at `ROW_END` on the current line.
-fn right_label(ui: &mut Ui, text: &str) {
-    let width = ui.calc_size(text).x;
-    ui.same_line(ROW_END - width);
-    ui.label(None, text);
+    col.gap(12.0);
+    filters(col, &mut settings.filters_open, &mut settings.filter);
 }
 
 /// Numbered steps: points, settings, run. Searches only on Start pathfind; then the run loads
 /// tiles each frame (`DebugUi::step_pathfind`) until it ends, is cancelled or cleared.
-fn pathfind_page(ui: &mut Ui, settings: &mut Settings, state: &mut Pathfind, graph: &StreetGraph) {
-    ui.label(None, "1 Points");
-    for (end, label) in [(End::Start, "Set start"), (End::End, "Set end")] {
-        if ui.button(None, label) {
+fn pathfind_page(
+    col: &mut Column,
+    settings: &mut Settings,
+    state: &mut Pathfind,
+    focus: &mut Option<(Field, String)>,
+    graph: &StreetGraph,
+) {
+    col.heading("1 · Points");
+    let button_w = ["Set start", "Set end", "Cancel"]
+        .map(|l| button_width(l, ButtonKind::Secondary, col.measure))
+        .into_iter()
+        .fold(0.0, f32::max);
+    for (i, (end, label)) in [(End::Start, "Set start"), (End::End, "Set end")]
+        .into_iter()
+        .enumerate()
+    {
+        if i > 0 {
+            col.gap(8.0);
+        }
+        let row = col.take(CONTROL_H);
+        let picking = state.picking == Some(end);
+        let (label, kind) = if picking {
+            ("Cancel", ButtonKind::Armed)
+        } else {
+            (label, ButtonKind::Secondary)
+        };
+        if col.button(Rect::new(row.x, row.y, button_w, CONTROL_H), label, kind) {
             state.toggle_pick(end);
         }
-        ui.same_line(80.0);
-        ui.label(None, state.status(end));
-    }
-
-    ui.separator();
-    ui.label(None, "2 Settings");
-    let path = &mut settings.pathfind;
-    setting_field(
-        ui,
-        hash!(),
-        "Snap (m)",
-        &mut state.snap_text,
-        &mut path.snap_m,
-        |t| parse_snap(t.trim().parse().ok()),
-    );
-    let limit = &mut path.tile_limit;
-    setting_field(
-        ui,
-        hash!(),
-        "Tile limit",
-        &mut state.limit_text,
-        limit,
-        parse_limit,
-    );
-
-    ui.separator();
-    ui.label(None, "3 Run");
-    if ui.button(None, "Start pathfind") {
-        state.start(graph, &settings.pathfind);
-    }
-    if state.loading() {
-        ui.same_line(0.0);
-        if ui.button(None, "Cancel") {
-            state.cancel();
+        let x = row.x + button_w + 12.0;
+        let cy = row.y + row.h / 2.0;
+        if col.font.is_some() {
+            let rgb = [style::PATH_START, style::PATH_END][end as usize];
+            ui::status_dot(vec2(x + 4.0, cy), rgb);
         }
+        let status = state.status(end);
+        col.text(
+            status,
+            x + 16.0,
+            ui::baseline(cy, BODY),
+            BODY,
+            Weight::Regular,
+            style::TEXT_MUTED,
+        );
     }
-    if let Some((n, limit)) = state.progress {
-        let arrived = state
-            .run
-            .as_ref()
-            .and_then(|run| run.path.as_ref())
-            .is_some_and(|path| path.stop == Stop::Arrived);
-        let rgb = if state.loading() {
-            style::TILE_LOADING
-        } else if arrived {
-            style::TILE_IN_GRAPH
-        } else {
-            // Cancelled, limit, failed tile, no route or budget: macroquad's GRAY.
-            0x828282
+
+    col.gap(12.0);
+    col.heading("2 · Settings");
+    let row = col.take(CONTROL_H);
+    let line = ui::baseline(row.y + row.h / 2.0, BODY);
+    let mut x = row.x;
+    for (field, label, unit) in [(Field::Snap, "Snap", "m"), (Field::Limit, "Tile limit", "")] {
+        col.text(label, x, line, BODY, Weight::Regular, style::TEXT);
+        x += col.width(label, BODY, Weight::Regular) + 8.0;
+        let r = Rect::new(x, row.y, FIELD_W, CONTROL_H);
+        let shown = match focus {
+            Some((f, text)) if *f == field => text.clone(),
+            _ => field_text(field, &settings.pathfind),
         };
-        let done = n.min(limit) as f32;
-        // The rest in macroquad's LIGHTGRAY, the bar's empty colour.
-        share_bar(ui, &[(done, rgb), (limit as f32 - done, 0xc7c7c7)]);
-        let loading = if state.loading() { "  loading" } else { "" };
-        ui.label(None, &format!("{n} / {limit} tiles{loading}"));
+        let focused = matches!(focus, Some((f, _)) if *f == field);
+        if col.field(r, &shown, focused) {
+            *focus = Some((field, field_text(field, &settings.pathfind)));
+        }
+        x += FIELD_W + 4.0;
+        col.text(unit, x, line, BODY, Weight::Regular, style::TEXT_SUBTLE);
+        x += col.width(unit, BODY, Weight::Regular) + 16.0;
     }
+
+    col.gap(12.0);
+    col.heading("3 · Run");
+    let mut labels = vec![("Start pathfind", ButtonKind::Primary)];
+    if state.loading() {
+        labels.push(("Cancel", ButtonKind::Secondary));
+    }
+    match col.buttons(&labels) {
+        Some(0) => state.start(graph, &settings.pathfind),
+        Some(_) => state.cancel(),
+        None => {}
+    }
+    let tiles = state.progress.map(|(n, limit)| {
+        col.gap(8.0);
+        let done = n.min(limit) as f32;
+        col.progress(&[
+            (done, style::ACCENT),
+            (limit as f32 - done, style::HAIRLINE),
+        ]);
+        col.gap(4.0);
+        format!("{n} / {limit} tiles")
+    });
     if let Some(run) = &state.run {
-        for line in wrap(&run.message, MESSAGE_WIDTH) {
-            ui.label(None, &line);
+        let right_w = tiles
+            .as_ref()
+            .map_or(0.0, |t| col.width(t, BODY, Weight::Regular) + 8.0);
+        let measure = |s: &str| col.width(s, BODY, Weight::Regular);
+        let lines = ui::wrap(&run.message, col.w - right_w, &measure);
+        for (i, line) in lines.iter().enumerate() {
+            let right = tiles.as_deref().filter(|_| i == 0);
+            col.line(line, style::TEXT_MUTED, right);
         }
         if let Some(path) = run.path.as_ref().filter(|p| !p.points.is_empty()) {
             let partial = if path.stop == Stop::Arrived {
@@ -712,43 +885,53 @@ fn pathfind_page(ui: &mut Ui, settings: &mut Settings, state: &mut Pathfind, gra
                 " (partial)"
             };
             let (length, nodes) = (path.length_m, path.nodes);
-            ui.label(
+            col.line(
+                &format!("{length:.0} m · {nodes} nodes{partial}"),
+                style::TEXT,
                 None,
-                &format!("Length {length:.0} m, {nodes} nodes{partial}"),
             );
         }
     }
 
-    ui.separator();
-    if ui.button(None, "Clear path") {
-        state.clear_path();
-    }
-    ui.same_line(0.0);
-    if ui.button(None, "Clear path, start, end") {
-        state.clear_all();
+    col.gap(12.0);
+    match col.buttons(&[
+        ("Clear path", ButtonKind::Secondary),
+        ("Clear all", ButtonKind::Secondary),
+    ]) {
+        Some(0) => state.clear_path(),
+        Some(_) => state.clear_all(),
+        None => {}
     }
 
-    ui.separator();
-    ui.label(None, "Road types");
-    ui.same_line(COLUMN - 50.0);
-    if ui.button(None, "Copy from Graph") {
-        settings.copy_graph_filter();
+    col.gap(12.0);
+    if filters(
+        col,
+        &mut settings.filters_open,
+        &mut settings.pathfind.filter,
+    ) {
+        col.gap(12.0);
+        if col
+            .buttons(&[("Copy from Graph", ButtonKind::Secondary)])
+            .is_some()
+        {
+            settings.copy_graph_filter();
+        }
     }
-    filter_sections(ui, &mut settings.pathfind.filter);
 }
 
 /// Returns whether "Load visible z14" was pressed; over `MAX_ON_SCREEN` tiles it is hidden.
 /// `by_pathfind` is how many tiles pathfind requested this session.
 fn tiles_page(
-    ui: &mut Ui,
+    col: &mut Column,
     settings: &mut Settings,
     tiles: &TileCounts,
     by_pathfind: usize,
 ) -> bool {
-    ui.checkbox(hash!(), "Show tiles", &mut settings.show_tiles);
+    col.switch_row("Show tiles", &mut settings.show_tiles);
 
-    ui.separator();
-    ui.label(None, "z14 tiles (graph cells)");
+    col.gap(12.0);
+    col.heading("z14 tiles (graph cells)");
+    col.gap(4.0);
     let rows = [
         (CellState::InGraph, "In graph", Some(tiles.in_graph)),
         (CellState::Loading, "Loading", Some(tiles.loading)),
@@ -759,70 +942,34 @@ fn tiles_page(
             tiles.not_requested,
         ),
     ];
-    let parts = rows.map(|(state, _, n)| (n.unwrap_or(0) as f32, state.rgb()));
-    share_bar(ui, &parts);
+    col.progress(&rows.map(|(state, _, n)| (n.unwrap_or(0) as f32, state.rgb())));
+    col.gap(4.0);
     for (state, label, n) in rows {
-        legend_item(ui, label, |ui, at| dot_swatch(ui, at, state.rgb(), 7.0));
-        right_label(ui, &n.map_or("-".to_string(), |n| n.to_string()));
+        let count = n.map_or("-".to_string(), |n| n.to_string());
+        dot_line(col, state.rgb(), false, label, &count);
     }
-    // Muted: a hollow swatch, as it overlaps the rows above rather than adding to them.
-    legend_item(ui, "Requested by pathfind", |ui, at| {
-        let rect = Rect::new(at.x + 4.0, at.y + 2.5, 14.0, 14.0);
-        ui.canvas().rect(rect, GRAY, None);
-    });
-    right_label(ui, &by_pathfind.to_string());
+    // Hollow: it overlaps the rows above rather than adding to them.
+    dot_line(
+        col,
+        style::TEXT_SUBTLE,
+        true,
+        "Requested by pathfind",
+        &by_pathfind.to_string(),
+    );
 
-    ui.separator();
+    col.gap(12.0);
     if let Some(n) = tiles.not_requested {
-        ui.button(None, format!("Load visible z14 ({n})").as_str())
+        let label = format!("Load visible z14 ({n})");
+        col.buttons(&[(label.as_str(), ButtonKind::Secondary)])
+            .is_some()
     } else {
         let on_screen = tiles.on_screen;
-        ui.label(
-            None,
-            &format!("zoom in to load ({on_screen} tiles on screen)"),
+        col.wrapped(
+            &format!("Zoom in to load: {on_screen} tiles on screen, at most {MAX_ON_SCREEN}"),
+            style::TEXT_MUTED,
         );
-        ui.label(None, &format!("at most {MAX_ON_SCREEN}"));
         false
     }
-}
-
-/// Below z14 the page says to zoom in, as the overlay is hidden there.
-fn graph_page(ui: &mut Ui, settings: &mut Settings, graph: &StreetGraph, zoom: f64) {
-    ui.checkbox(hash!(), "Show roads and nodes", &mut settings.show_graph);
-    let (nodes, edges) = (graph.node_count(), graph.edge_count());
-    ui.label(None, &format!("Nodes {nodes}  Edges {edges}"));
-
-    if zoom < 14.0 {
-        ui.label(None, "zoom in to see graph");
-    }
-
-    ui.separator();
-    ui.label(None, "Legend");
-    let nodes = [
-        (
-            "Junction (3+)",
-            style::GRAPH_GROUND,
-            osm_walker::mesh::JUNCTION_RADIUS,
-        ),
-        ("Node", style::GRAPH_GROUND, osm_walker::mesh::NODE_RADIUS),
-        (
-            "Incomplete",
-            style::GRAPH_INCOMPLETE,
-            osm_walker::mesh::JUNCTION_RADIUS,
-        ),
-    ];
-    let edges = [
-        ("Ground", style::GRAPH_GROUND),
-        ("Bridge", style::GRAPH_BRIDGE),
-        ("Tunnel", style::GRAPH_TUNNEL),
-    ];
-    for ((edge, edge_rgb), (node, node_rgb, radius)) in edges.into_iter().zip(nodes) {
-        legend_item(ui, edge, |ui, at| edge_swatch(ui, at, edge_rgb));
-        ui.same_line(COLUMN);
-        legend_item(ui, node, |ui, at| dot_swatch(ui, at, node_rgb, radius));
-    }
-
-    filter_sections(ui, &mut settings.filter);
 }
 
 #[cfg(test)]
@@ -831,29 +978,171 @@ mod tests {
     use osm_walker::pathfind::DEFAULT_TILE_LIMIT;
     use std::collections::HashMap;
 
-    #[test]
-    fn button_hugs_the_top_right_corner() {
-        let rect = button_rect(800.0);
-        assert_eq!(rect.right(), 800.0 - MARGIN);
-        assert_eq!(rect.y, MARGIN);
-        assert_eq!(button_rect(1200.0).x - rect.x, 400.0);
+    use crate::ui::tests::fake_measure;
+
+    /// The chrome around the window at `screen`, with the game panel showing a goal.
+    fn chrome_at(screen: Vec2) -> (Chrome, Rect) {
+        let corners = crate::ui::corners(screen, &fake_measure);
+        let panel = crate::game_panel::layout(screen, true, corners.attribution).card;
+        let chrome = Chrome {
+            pill: corners.debug,
+            panel: Some(panel),
+            attribution: corners.attribution,
+        };
+        (chrome, corners.fps)
+    }
+
+    /// The open window's rect and controls on `page`, laid out twice so the card has its height.
+    fn laid_out(page: Page, filters_open: bool, screen: Vec2) -> (Rect, Vec<Rect>, Rect) {
+        let mut ui = DebugUi::load();
+        ui.settings.page = page;
+        ui.settings.filters_open = filters_open;
+        ui.open = true;
+        let (chrome, _) = chrome_at(screen);
+        let graph = StreetGraph::default();
+        let tiles = TileCounts {
+            not_requested: Some(12),
+            ..TileCounts::default()
+        };
+        let input = Input {
+            mouse: vec2(-1.0, -1.0),
+            pressed: false,
+        };
+        let mut lay = || {
+            ui.window(
+                &graph,
+                15.0,
+                &tiles,
+                None,
+                &fake_measure,
+                chrome,
+                screen,
+                input,
+                0.0,
+            )
+        };
+        lay();
+        let controls = lay();
+        let rect = ui.rect;
+        let body_top = rect.y + PAD + CONTROL_H + 8.0 + crate::ui::SEGMENTED_H + 12.0;
+        let clip = Rect::new(rect.x, body_top, rect.w, rect.bottom() - PAD - body_top);
+        (rect, controls, clip)
+    }
+
+    fn apart(a: Rect, b: Rect) -> bool {
+        a.right() + 4.0 <= b.x
+            || b.right() + 4.0 <= a.x
+            || a.bottom() + 4.0 <= b.y
+            || b.bottom() + 4.0 <= a.y
     }
 
     #[test]
-    fn only_the_ticked_checkbox_has_a_check_mark() {
-        let (ticked, empty) = (checkbox_image(true), checkbox_image(false));
-        assert_eq!(ticked.get_pixel(8, 13), BLACK);
-        assert_eq!(empty.get_pixel(8, 13), WHITE);
-        assert_ne!(empty.get_pixel(0, 0), WHITE);
+    fn every_page_lays_out_inside_the_window() {
+        for screen in [vec2(800.0, 600.0), vec2(480.0, 360.0)] {
+            let screen_rect = Rect::new(0.0, 0.0, screen.x, screen.y);
+            for page in Page::ALL {
+                for filters_open in [false, true] {
+                    let case = format!("{page:?} filters {filters_open} at {screen}");
+                    let (rect, controls, clip) = laid_out(page, filters_open, screen);
+                    assert!(screen_rect.contains(rect.point()), "{case}");
+                    assert!(
+                        rect.right() <= screen.x && rect.bottom() <= screen.y,
+                        "{case}"
+                    );
+                    assert!(rect.h > 120.0, "{case}: {rect:?}");
+                    for (i, &a) in controls.iter().enumerate() {
+                        assert!(a.h >= 24.0, "{case}: {a:?} too small to hit");
+                        assert!(
+                            a.x >= rect.x + PAD && a.right() <= rect.right() - PAD + 0.01,
+                            "{case}: {a:?}"
+                        );
+                        if i < 2 {
+                            assert!(
+                                rect.contains(a.point()) && a.bottom() <= clip.y,
+                                "{case}: header {a:?}"
+                            );
+                        }
+                        for &b in &controls[i + 1..] {
+                            assert!(apart(a, b), "{case}: {a:?} and {b:?} closer than 4 px");
+                        }
+                    }
+                    // The body starts under the header.
+                    assert!(controls.len() > 2, "{case}");
+                    assert!(controls[2].y >= clip.y, "{case}");
+                }
+            }
+        }
     }
 
     #[test]
-    fn window_hangs_under_the_button_inside_800x600() {
-        let pos = window_position(800.0);
-        assert_eq!(pos.x + WINDOW_SIZE.x, button_rect(800.0).right());
-        assert_eq!(window_position(1200.0).x - pos.x, 400.0);
-        assert!(pos.x >= 0.0 && pos.y >= button_rect(800.0).bottom());
-        assert!(pos.y + WINDOW_SIZE.y <= 600.0);
+    fn open_filters_add_switches() {
+        let screen = vec2(800.0, 600.0);
+        let closed = laid_out(Page::Graph, false, screen).1.len();
+        let open = laid_out(Page::Graph, true, screen).1.len();
+        // Every level and class gets a switch, plus All and None per section.
+        assert_eq!(open - closed, 3 + RoadClass::ALL.len() + 3 * 2);
+    }
+
+    #[test]
+    fn window_stays_clear_of_the_panel_and_fps() {
+        for screen in [vec2(800.0, 600.0), vec2(480.0, 360.0), vec2(1200.0, 900.0)] {
+            let (chrome, fps) = chrome_at(screen);
+            for content_h in [100.0, 400.0, f32::MAX] {
+                let r = window_rect(screen, content_h, &chrome);
+                assert_eq!((r.y, r.right()), (MARGIN, screen.x - MARGIN), "{screen}");
+                assert!(
+                    r.h <= content_h && r.bottom() <= screen.y - MARGIN,
+                    "{screen}"
+                );
+                for other in [chrome.panel.unwrap(), chrome.attribution, fps] {
+                    assert!(apart(r, other), "{screen}: {r:?} {other:?}");
+                }
+            }
+        }
+        // At 480x360 the panel shares columns with the window, which ends 8 above it.
+        let screen = vec2(480.0, 360.0);
+        let (chrome, _) = chrome_at(screen);
+        let r = window_rect(screen, f32::MAX, &chrome);
+        assert_eq!(r.bottom(), chrome.panel.unwrap().y - 8.0);
+    }
+
+    #[test]
+    fn number_fields_take_digits_and_commit_or_keep() {
+        let mut text = String::new();
+        for ch in "1a2.5.x".chars() {
+            edit(&mut text, ch, true);
+        }
+        assert_eq!(text, "12.5");
+        let mut whole = String::new();
+        for ch in "3.14159265".chars() {
+            edit(&mut whole, ch, false);
+        }
+        assert_eq!(whole, "314159");
+
+        let mut settings = PathSettings::default();
+        commit(Field::Snap, "12.5", &mut settings);
+        commit(Field::Limit, "40", &mut settings);
+        assert_eq!((settings.snap_m, settings.tile_limit), (12.5, 40));
+        for bad in ["", ".", "1.2.3"] {
+            commit(Field::Snap, bad, &mut settings);
+            commit(Field::Limit, bad, &mut settings);
+        }
+        assert_eq!((settings.snap_m, settings.tile_limit), (12.5, 40));
+        assert_eq!(field_text(Field::Snap, &settings), "12.5");
+        assert_eq!(field_text(Field::Limit, &settings), "40");
+    }
+
+    #[test]
+    fn filters_open_round_trips_and_falls_back() {
+        let settings = Settings {
+            filters_open: true,
+            ..Settings::default()
+        };
+        let text = config_json(&settings);
+        assert!(text.contains("\"filters_open\": true"), "{text}");
+        assert_eq!(parse_config(&text), settings);
+        assert!(!Settings::default().filters_open);
+        assert!(!parse_config(r#"{"filters_open":"yes"}"#).filters_open);
     }
 
     #[test]
@@ -976,15 +1265,6 @@ mod tests {
         assert_eq!(state.picking, None);
         state.points[End::End as usize] = Some((0.5, 0.5));
         assert_eq!(state.status(End::End), "set");
-    }
-
-    #[test]
-    fn messages_wrap_at_spaces() {
-        let text = "No route between these points with the selected road types";
-        let lines = wrap(text, MESSAGE_WIDTH);
-        assert_eq!(lines.join(" "), text);
-        assert!(lines.len() == 2 && lines.iter().all(|l| l.len() <= MESSAGE_WIDTH));
-        assert!(wrap("", MESSAGE_WIDTH).is_empty());
     }
 
     const CELL: osm_walker::TileId = osm_walker::TileId {
@@ -1168,6 +1448,138 @@ mod tests {
             assert_eq!(parsed.pathfind.tile_limit, DEFAULT_TILE_LIMIT, "{bad}");
             assert_eq!(parsed.pathfind.snap_m, 12.0, "{bad}");
         }
+    }
+
+    /// One frame of the open window with the mouse at `mouse`; returns the controls' rects. The
+    /// Pathfind page with open filters is at 480x360, so it has to scroll; the rest at 800x600.
+    fn frame(ui: &mut DebugUi, mouse: Vec2, pressed: bool, wheel: f32) -> Vec<Rect> {
+        let screen = if ui.settings.page == Page::Pathfind && ui.settings.filters_open {
+            vec2(480.0, 360.0)
+        } else {
+            vec2(800.0, 600.0)
+        };
+        let (chrome, _) = chrome_at(screen);
+        let tiles = TileCounts {
+            not_requested: Some(12),
+            ..TileCounts::default()
+        };
+        let input = Input { mouse, pressed };
+        ui.window(
+            &StreetGraph::default(),
+            15.0,
+            &tiles,
+            None,
+            &fake_measure,
+            chrome,
+            screen,
+            input,
+            wheel,
+        )
+    }
+
+    fn open_on(page: Page, filters_open: bool) -> DebugUi {
+        let mut ui = DebugUi::load();
+        // Defaults, whatever the working directory's debug_config.json says.
+        ui.settings = Settings {
+            page,
+            filters_open,
+            ..Settings::default()
+        };
+        ui.open = true;
+        let away = vec2(-1.0, -1.0);
+        // The second frame has the measured content height.
+        frame(&mut ui, away, false, 0.0);
+        frame(&mut ui, away, false, 0.0);
+        ui
+    }
+
+    #[test]
+    fn the_wheel_scrolls_the_body_and_it_stays_scrolled() {
+        let mut ui = open_on(Page::Pathfind, true);
+        let over = ui.rect.center();
+        // Taller than the window at 480x360, so there is something to scroll.
+        assert!(
+            ui.content_h > ui.rect.h,
+            "{} vs {:?}",
+            ui.content_h,
+            ui.rect
+        );
+        frame(&mut ui, over, false, 0.0);
+        assert_eq!(ui.scroll, 0.0);
+        frame(&mut ui, over, false, -1.0);
+        assert_eq!(ui.scroll, SCROLL_STEP, "a wheel step down scrolls down");
+        frame(&mut ui, over, false, 0.0);
+        assert_eq!(
+            ui.scroll, SCROLL_STEP,
+            "a frame without wheel moved the body"
+        );
+        frame(&mut ui, over, false, 1.0);
+        assert_eq!(ui.scroll, 0.0, "a wheel step up scrolls back");
+        // The wheel away from the window does not scroll it.
+        frame(&mut ui, vec2(20.0, 200.0), false, -1.0);
+        assert_eq!(ui.scroll, 0.0);
+    }
+
+    #[test]
+    fn set_start_arms_and_a_second_press_cancels() {
+        let mut ui = open_on(Page::Pathfind, false);
+        // Close, the page tabs, then Set start and Set end.
+        let controls = frame(&mut ui, vec2(-1.0, -1.0), false, 0.0);
+        let (start, end) = (controls[2].center(), controls[3].center());
+        frame(&mut ui, start, true, 0.0);
+        assert_eq!(ui.pathfind.picking, Some(End::Start));
+        assert_eq!(ui.pathfind.status(End::Start), "picking");
+        // The armed button is in the same place, so the same press cancels.
+        frame(&mut ui, start, true, 0.0);
+        assert_eq!(ui.pathfind.picking, None);
+        frame(&mut ui, start, true, 0.0);
+        frame(&mut ui, end, true, 0.0);
+        assert_eq!(ui.pathfind.picking, Some(End::End));
+        // Hovering without a press changes nothing.
+        frame(&mut ui, end, false, 0.0);
+        assert_eq!(ui.pathfind.picking, Some(End::End));
+    }
+
+    #[test]
+    fn a_press_outside_a_focused_field_commits_it_and_a_field_press_focuses() {
+        let mut ui = open_on(Page::Pathfind, false);
+        let controls = frame(&mut ui, vec2(-1.0, -1.0), false, 0.0);
+        // After Set start and Set end: the Snap and Tile limit fields.
+        let snap = controls[4];
+        assert_eq!((snap.w, snap.h), (FIELD_W, CONTROL_H));
+        frame(&mut ui, snap.center(), true, 0.0);
+        assert_eq!(ui.focus, Some((Field::Snap, "25".to_string())));
+
+        ui.focus = Some((Field::Snap, "12.5".to_string()));
+        // A press on the map, away from the window.
+        frame(&mut ui, vec2(20.0, 200.0), true, 0.0);
+        assert_eq!(ui.focus, None);
+        assert_eq!(ui.settings.pathfind.snap_m, 12.5);
+
+        // Text that does not parse keeps the saved value.
+        ui.focus = Some((Field::Limit, String::new()));
+        frame(&mut ui, vec2(20.0, 200.0), true, 0.0);
+        assert_eq!(ui.settings.pathfind.tile_limit, DEFAULT_TILE_LIMIT);
+    }
+
+    #[test]
+    fn presses_on_tabs_filters_and_close_change_the_window() {
+        let mut ui = open_on(Page::Graph, false);
+        let controls = frame(&mut ui, vec2(-1.0, -1.0), false, 0.0);
+        // Close, tabs, "Show roads and nodes", Filters.
+        let (close, tabs, show, filters) = (controls[0], controls[1], controls[2], controls[3]);
+        frame(&mut ui, show.center(), true, 0.0);
+        assert!(ui.settings.show_graph);
+        frame(&mut ui, filters.center(), true, 0.0);
+        assert!(ui.settings.filters_open);
+
+        // The right third of the tabs is Tiles.
+        let tiles = vec2(tabs.right() - tabs.w / 6.0, tabs.center().y);
+        frame(&mut ui, tiles, true, 0.0);
+        assert_eq!(ui.settings.page, Page::Tiles);
+
+        frame(&mut ui, close.center(), true, 0.0);
+        assert!(!ui.open);
     }
 
     #[test]
