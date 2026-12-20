@@ -19,6 +19,10 @@ opt-level = 1
 [profile.dev.package."*"]
 opt-level = 3
 
+# `cargo kani` sets cfg(kani) for src/kani_proofs.rs.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
+
 [dev-dependencies]
 criterion = "0.8.2"
 

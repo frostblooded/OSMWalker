@@ -1,5 +1,6 @@
 //! The walkable street network, built from cells (one z14 tile each).
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 
@@ -139,12 +140,17 @@ impl StreetGraph {
     }
 
     fn link(&mut self, a: NodeId, b: NodeId, name: &str, level: i64, class: RoadClass) {
-        let links = self.adjacency.entry(a).or_default();
-        // A named edge wins over an unnamed copy of it.
-        if (!name.is_empty() || !links.contains_key(&b))
-            && links.insert(b, (name.to_string(), level, class)).is_none()
-        {
-            self.directed_links += 1;
+        let new = (name.to_string(), level, class);
+        match self.adjacency.entry(a).or_default().entry(b) {
+            Entry::Vacant(slot) => {
+                slot.insert(new);
+                self.directed_links += 1;
+            }
+            Entry::Occupied(mut slot) => {
+                if rank(&new) < rank(slot.get()) {
+                    slot.insert(new);
+                }
+            }
         }
     }
 
@@ -219,33 +225,45 @@ impl StreetGraph {
     }
 }
 
+/// Copies of one edge that disagree: the lowest rank wins, whatever order cells load in. A
+/// walkable copy beats rail, then a named copy beats an unnamed one.
+fn rank((name, level, class): &(String, i64, RoadClass)) -> (bool, bool, &str, i64, usize) {
+    (
+        *class == RoadClass::Rail,
+        name.is_empty(),
+        name,
+        *level,
+        *class as usize,
+    )
+}
+
 /// The z14 cells a node touches: 1 inside a cell, 2 on a cell edge, 4 on a cell corner.
 /// Cells off the world's edge are left out (no wrapping).
 pub fn node_cells(id: NodeId) -> Vec<TileId> {
-    let units = UNITS as i64;
-    let count = 1i64 << CELL_ZOOM;
-    // The cells on both sides of a coordinate on a cell edge, else its one cell.
-    let around = |g: i64| {
-        let cell = g.div_euclid(units);
-        let mut cells = vec![cell];
-        if g.rem_euclid(units) == 0 {
-            cells.insert(0, cell - 1);
-        }
-        cells.retain(|c| (0..count).contains(c));
-        cells
-    };
     let (gx, gy) = node_units(id);
-    let ys = around(gy);
-    around(gx)
-        .into_iter()
+    let ys = cells_around(gy);
+    cells_around(gx)
         .flat_map(|x| {
-            ys.iter().map(move |&y| TileId {
+            ys.clone().map(move |y| TileId {
                 z: CELL_ZOOM,
                 x: x as u32,
                 y: y as u32,
             })
         })
         .collect()
+}
+
+/// The in-world cell indices on both sides of a grid coordinate on a cell edge, else its one
+/// cell, in increasing order. No allocation, so Kani can prove it (`src/kani_proofs.rs`).
+pub(crate) fn cells_around(g: i64) -> impl Iterator<Item = i64> + Clone {
+    let units = UNITS as i64;
+    let cell = g.div_euclid(units);
+    let first = if g.rem_euclid(units) == 0 {
+        cell - 1
+    } else {
+        cell
+    };
+    (first..=cell).filter(|c| (0..1i64 << CELL_ZOOM).contains(c))
 }
 
 /// A node's position as a world fraction.
@@ -412,6 +430,36 @@ mod tests {
             graph.add_cell(east);
 
             assert!(!arrives(&graph), "level {west_level}, east cut {east_y}");
+        }
+    }
+
+    #[test]
+    fn a_walkable_copy_beats_a_named_rail_copy_in_either_order() {
+        let (a, b) = (node_id(10, 10), node_id(20, 10));
+        let rail = || Cell {
+            tile: WEST,
+            ways: vec![Way {
+                name: "Line 1".into(),
+                level: 0,
+                class: RoadClass::Rail,
+                nodes: vec![a, b],
+            }],
+        };
+        for rail_first in [true, false] {
+            let mut graph = StreetGraph::default();
+            let road = cell(WEST, vec![a, b], "");
+            if rail_first {
+                graph.add_cell(rail());
+                graph.add_cell(road);
+            } else {
+                graph.add_cell(road);
+                graph.add_cell(rail());
+            }
+            assert_eq!(
+                graph.links(a).collect::<Vec<_>>(),
+                vec![(b, 0, RoadClass::Minor)]
+            );
+            assert_eq!(graph.neighbors(a).collect::<Vec<_>>(), vec![(b, "")]);
         }
     }
 

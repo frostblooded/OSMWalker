@@ -10,6 +10,9 @@ pub mod style;
 pub mod tile;
 pub mod walker;
 
+#[cfg(kani)]
+mod kani_proofs;
+
 use std::f64::consts::PI;
 use std::ops::RangeInclusive;
 
