@@ -207,6 +207,13 @@ impl StreetGraph {
         })
     }
 
+    /// Every node within `radius_m` metres of `centre` (a world fraction).
+    pub fn nodes_within(&self, centre: (f64, f64), radius_m: f64) -> Vec<NodeId> {
+        self.nodes()
+            .filter(|&id| distance_m(node_world(id), centre) <= radius_m)
+            .collect()
+    }
+
     pub fn node_count(&self) -> usize {
         self.adjacency.len()
     }

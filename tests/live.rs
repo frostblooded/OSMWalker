@@ -92,6 +92,92 @@ fn app_renders_streets_in_a_window() {
     // The debug graph overlay never shows in smoke mode.
     let graph = graph_pixels(&image);
     assert!(graph < 50, "{graph} graph overlay pixels");
+
+    // The view is centred on the player, whose marker is a blue dot (r6) in the middle.
+    let player = player_pixels(&image, 6, 20);
+    assert!(player >= 40, "only {player} player pixels at the centre");
+}
+
+/// Player marker pixels within `radius` px of the image centre, every channel within `tolerance`.
+fn player_pixels(image: &Image, radius: i32, tolerance: u8) -> usize {
+    let (w, h) = (image.width() as i32, image.height() as i32);
+    let (cx, cy) = (w / 2, h / 2);
+    let data = image.get_image_data();
+    let mut count = 0;
+    for y in (cy - radius).max(0)..=(cy + radius).min(h - 1) {
+        for x in (cx - radius).max(0)..=(cx + radius).min(w - 1) {
+            let pixel = &data[(y * w + x) as usize];
+            if (x - cx).pow(2) + (y - cy).pow(2) <= radius * radius
+                && close(pixel, osm_walker::style::PLAYER, tolerance)
+            {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+/// Two smoke runs spawn the player on different random nodes, so their screenshots differ.
+#[test]
+fn smoke_spawns_the_player_at_a_random_node() {
+    if !window_tests_enabled() {
+        return;
+    }
+    let dir = fresh_dir("app_random");
+    let shoot = |name: &str| {
+        let path = dir.join(name);
+        let status = Command::new(env!("CARGO_BIN_EXE_osm_walker"))
+            .env("OSM_WALKER_SMOKE_SCREENSHOT", &path)
+            .env_remove("OSM_WALKER_BENCH")
+            .status()
+            .unwrap();
+        assert!(status.success(), "app exited with {status}");
+        let bytes = std::fs::read(&path).unwrap();
+        Image::from_file_with_format(&bytes, None).unwrap()
+    };
+
+    let (a, b) = (shoot("a.png"), shoot("b.png"));
+    assert!(player_pixels(&a, 6, 20) >= 40 && player_pixels(&b, 6, 20) >= 40);
+    assert!(
+        a.get_image_data() != b.get_image_data(),
+        "two runs spawned at the same spot"
+    );
+}
+
+/// With no street node within the spawn radius, smoke and bench mode exit 1 and say why.
+/// The tiles around the start are served from the cache as empty tiles.
+#[test]
+fn no_street_node_near_the_start_fails_smoke_and_bench() {
+    if !window_tests_enabled() {
+        return;
+    }
+    let dir = fresh_dir("no_node");
+    // Every z14 tile within 1 km of the start, and the rest of the start view.
+    for x in 9251..=9255 {
+        for y in 6037..=6040 {
+            let tile = TileId { z: 14, x, y };
+            let path = cache_path(&dir.join("cache/tiles"), tile);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, []).unwrap();
+        }
+    }
+
+    for (env, value) in [
+        ("OSM_WALKER_SMOKE_SCREENSHOT", dir.join("screen.png")),
+        ("OSM_WALKER_BENCH", dir.join("bench.txt")),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_osm_walker"))
+            .current_dir(&dir)
+            .env_remove("OSM_WALKER_SMOKE_SCREENSHOT")
+            .env_remove("OSM_WALKER_BENCH")
+            .env(env, &value)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{env}: {stderr}");
+        assert!(stderr.contains("no street node"), "{env}: {stderr}");
+        assert!(!value.exists(), "{env} wrote {}", value.display());
+    }
 }
 
 /// Normal mode (FPS counter, debug UI in debug builds) has no exit of its own; it must keep running.
@@ -219,16 +305,30 @@ fn bench_mode_writes_stats_and_screenshots() {
         let graph = ground_pixels(&Image::from_file_with_format(&bytes, None).unwrap());
         assert!(graph < 50, "{graph} graph overlay pixels at z{zoom}");
     }
+
+    // The bench flies around the player (at most ~80 px off centre), whose marker is drawn at
+    // the same size at every zoom.
+    for zoom in ["13", "14.5", "16", "18"] {
+        let bytes = std::fs::read(dir.join(format!("bench_z{zoom}.png"))).unwrap();
+        let image = Image::from_file_with_format(&bytes, None).unwrap();
+        let player = player_pixels(&image, 90, 12);
+        assert!(
+            (60..=200).contains(&player),
+            "{player} player pixels at z{zoom}"
+        );
+    }
 }
 
-/// Pixels within a small distance of any debug graph overlay colour.
+/// Pixels within a small distance of any debug graph overlay colour, the player marker left out.
 fn graph_pixels(image: &Image) -> usize {
-    use osm_walker::style::{GRAPH_BRIDGE, GRAPH_GROUND, GRAPH_INCOMPLETE, GRAPH_TUNNEL};
+    use osm_walker::style::{GRAPH_BRIDGE, GRAPH_GROUND, GRAPH_INCOMPLETE, GRAPH_TUNNEL, PLAYER};
 
     let colors = [GRAPH_GROUND, GRAPH_BRIDGE, GRAPH_TUNNEL, GRAPH_INCOMPLETE];
     image
         .get_image_data()
         .iter()
+        // PLAYER is near enough GRAPH_BRIDGE to count as it.
+        .filter(|pixel| !close(pixel, PLAYER, 20))
         .filter(|pixel| colors.iter().any(|&rgb| near(pixel, rgb)))
         .count()
 }
@@ -243,8 +343,13 @@ fn ground_pixels(image: &Image) -> usize {
 }
 
 fn near(pixel: &[u8; 4], rgb: u32) -> bool {
+    close(pixel, rgb, 40)
+}
+
+/// Every channel within `tolerance` of `rgb`.
+fn close(pixel: &[u8; 4], rgb: u32, tolerance: u8) -> bool {
     let want = [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8];
-    (0..3).all(|i| pixel[i].abs_diff(want[i]) <= 40)
+    (0..3).all(|i| pixel[i].abs_diff(want[i]) <= tolerance)
 }
 
 /// Debug builds only: the bench with the overlay forced on draws the graph from z14, and writes per-zoom lines.

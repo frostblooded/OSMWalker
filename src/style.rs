@@ -25,6 +25,9 @@ pub const PATH_ROUTE: u32 = 0x101010;
 pub const PATH_PARTIAL: u32 = 0xff6000;
 pub const PATH_START: u32 = 0x00a000;
 pub const PATH_END: u32 = 0xe00000;
+/// The player marker: a blue dot in a white ring with a dark blue edge.
+pub const PLAYER: u32 = 0x1e88e5;
+pub const PLAYER_RING: u32 = 0x0d47a1;
 
 /// Fill colour of an area feature, `None` when Carto leaves it unfilled.
 pub fn area_color(layer: &str, feature: &Feature) -> Option<Color> {

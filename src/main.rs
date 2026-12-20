@@ -11,12 +11,15 @@ mod tile_overlay;
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use macroquad::prelude::*;
+use macroquad::rand::ChooseRandom;
+use osm_walker::cell::NodeId;
 use osm_walker::fetch::TileFetcher;
-use osm_walker::graph::StreetGraph;
+use osm_walker::graph::{StreetGraph, node_world};
 use osm_walker::labels::{LabelCandidate, Placed, Placement};
+use osm_walker::route;
 use osm_walker::style;
 use osm_walker::{TILE_SIZE, TileId, View, world_fraction};
 use render::{ReadyTile, TileTransform};
@@ -71,8 +74,25 @@ async fn main() {
     // Decoded tiles not yet taken in.
     let mut arrived = VecDeque::new();
 
+    // The player spawns on a random node within this distance of the start, once every z14 cell
+    // in reach has loaded (or failed).
+    const SPAWN_RADIUS_M: f64 = 1000.0;
+    let start = world_fraction(START_LAT, START_LON);
+    // macroquad's default seed is fixed.
+    let nanos = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    rand::srand(nanos as u64);
+    // The cells to wait for before spawning; None once the player has spawned.
+    let mut spawn_cells = Some(route::snap_cells(start, SPAWN_RADIUS_M));
+    let mut player: Option<NodeId> = None;
+    for &tile in spawn_cells.iter().flatten() {
+        request_tile(&mut tiles, &fetcher, tile);
+    }
+
     let mut view = View {
-        center: world_fraction(START_LAT, START_LON),
+        center: start,
         zoom: START_ZOOM,
     };
 
@@ -80,17 +100,18 @@ async fn main() {
     let font = label_draw::LabelFont::load();
     let icons = label_draw::Icons::load();
     let painter = render::Painter::new();
-    let mut bench = std::env::var_os(bench::BENCH_ENV)
-        .map(|out| bench::Bench::new(out.into(), world_fraction(START_LAT, START_LON)));
+    // Bench mode flies around the player, so it starts once he has spawned.
+    let bench_out = std::env::var_os(bench::BENCH_ENV);
+    let mut bench: Option<bench::Bench> = None;
     let attribution = measure_text(ATTRIBUTION, None, 16, 1.0);
     // Screenshots stay comparable without the FPS counter.
-    let show_fps = smoke_screenshot.is_none() && bench.is_none();
+    let show_fps = smoke_screenshot.is_none() && bench_out.is_none();
     let fps_size = measure_text("FPS 000", None, 16, 1.0);
     let mut fps = FpsCounter::default();
     #[cfg(debug_assertions)]
     let mut debug_ui = show_fps.then(debug_ui::DebugUi::load);
     #[cfg(debug_assertions)]
-    let force_overlay = bench.is_some() && std::env::var_os(bench::BENCH_OVERLAY_ENV).is_some();
+    let force_overlay = bench_out.is_some() && std::env::var_os(bench::BENCH_OVERLAY_ENV).is_some();
     #[cfg(debug_assertions)]
     let mut overlay = (show_fps || force_overlay).then(graph_overlay::GraphOverlay::new);
     // Whether the current left-button drag started on the map, so it may pan.
@@ -102,6 +123,20 @@ async fn main() {
     let mut placement: Option<(f64, Placement)> = None;
 
     loop {
+        // At the loop top, so the bench's first frame is a whole one.
+        if bench.is_none()
+            && let (Some(out), Some(node)) = (&bench_out, player)
+        {
+            bench = Some(bench::Bench::new(out.into(), node_world(node)));
+        }
+        if bench_out.is_some() && player.is_none() && started.elapsed() > bench::WARM_TIMEOUT {
+            eprintln!(
+                "bench: the player did not spawn within {:?}",
+                bench::WARM_TIMEOUT
+            );
+            std::process::exit(1);
+        }
+
         if let Some(bench) = &mut bench {
             view = bench.frame_started();
         }
@@ -175,6 +210,24 @@ async fn main() {
             }
             graph.add_cell(cell);
         });
+
+        if let Some(cells) = &spawn_cells
+            && cells.iter().all(|&tile| {
+                graph.has_cell(tile) || matches!(tiles.get(&tile), Some(TileState::Failed))
+            })
+        {
+            spawn_cells = None;
+            player = graph.nodes_within(start, SPAWN_RADIUS_M).choose().copied();
+            match player {
+                Some(node) => view.center = node_world(node),
+                None => {
+                    eprintln!("no street node within {SPAWN_RADIUS_M} m of the start");
+                    if smoke_screenshot.is_some() || bench_out.is_some() {
+                        std::process::exit(1);
+                    }
+                }
+            }
+        }
 
         // Drawn in whole-pixel steps, so panning never changes how lines and text rasterise.
         let draw_view = view.snapped(screen);
@@ -281,15 +334,7 @@ async fn main() {
             })
             .collect();
 
-        draw_map(
-            &painter,
-            &ready,
-            draw_view.zoom,
-            &font,
-            &icons,
-            &labels,
-            &boxes,
-        );
+        draw_map(&painter, &ready, draw_view.zoom, &font, &icons, &labels);
 
         // Under the graph overlay, which flushes macroquad's batch before drawing its own meshes.
         #[cfg(debug_assertions)]
@@ -358,6 +403,12 @@ async fn main() {
             );
         }
 
+        // Above the whole map, under the FPS and attribution boxes.
+        if let Some(node) = player {
+            draw_player(draw_view.world_to_screen(node_world(node), screen));
+        }
+        draw_boxes(&boxes);
+
         #[cfg(debug_assertions)]
         if let Some(debug_ui) = &mut debug_ui {
             let counts = if debug_ui.wants_tile_counts() {
@@ -379,7 +430,8 @@ async fn main() {
                 std::process::exit(1);
             }
 
-            if all_ready {
+            // The screenshot shows the player and the view centred on him.
+            if all_ready && player.is_some() {
                 get_screen_data().export_png(path);
                 std::process::exit(0);
             }
@@ -411,7 +463,7 @@ fn request_tile<'a>(
     })
 }
 
-/// Draws the map and `labels`, then `boxes`: white boxes with dark text that labels keep clear of.
+/// Draws the map and `labels`.
 fn draw_map(
     painter: &render::Painter,
     tiles: &[(&ReadyTile, TileTransform)],
@@ -419,13 +471,23 @@ fn draw_map(
     font: &label_draw::LabelFont,
     icons: &label_draw::Icons,
     labels: &[(&LabelCandidate, Placed)],
-    boxes: &[(Rect, String)],
 ) {
     clear_background(style::hex(style::BACKGROUND));
 
     painter.draw_tiles(tiles, zoom);
     label_draw::draw_labels(labels, font, icons);
+}
 
+/// The player marker at a screen pixel, the same size at every zoom.
+fn draw_player(at: (f64, f64)) {
+    let (x, y) = (at.0 as f32, at.1 as f32);
+    draw_circle(x, y, 9.0, style::hex(style::PLAYER_RING));
+    draw_circle(x, y, 8.0, WHITE);
+    draw_circle(x, y, 6.0, style::hex(style::PLAYER));
+}
+
+/// White boxes with dark text that labels keep clear of.
+fn draw_boxes(boxes: &[(Rect, String)]) {
     for (rect, text) in boxes {
         draw_rectangle(rect.x, rect.y, rect.w, rect.h, WHITE);
         draw_text(text, rect.x + 6.0, rect.bottom() - 6.0, 16.0, DARKGRAY);

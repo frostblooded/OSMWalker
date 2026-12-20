@@ -1293,3 +1293,30 @@ fn a_start_edge_into_an_unloaded_cell_stops_there_not_no_route() {
     assert_eq!(path.stop, Stop::Incomplete, "{path:?}");
     assert_eq!(path.points.last(), Some(&node_world(cut)));
 }
+
+/// The app's start point, Sofia centre.
+fn sofia_start() -> (f64, f64) {
+    osm_walker::world_fraction(42.6977, 23.3219)
+}
+
+#[test]
+fn nodes_within_keeps_only_nodes_in_the_radius() {
+    let graph = graph();
+    let start = sofia_start();
+
+    let near = graph.nodes_within(start, 1000.0);
+    assert!(!near.is_empty());
+    assert!(near.len() < graph.node_count());
+    for &id in &near {
+        assert!(distance_m(node_world(id), start) <= 1000.0);
+    }
+    assert_eq!(graph.nodes_within(start, 1e9).len(), graph.node_count());
+    assert!(graph.nodes_within(start, 0.0).len() <= 1);
+}
+
+#[test]
+fn spawn_cells_around_the_start_include_the_fixture_tile() {
+    let cells = osm_walker::route::snap_cells(sofia_start(), 1000.0);
+    assert!(cells.contains(&WEST), "{cells:?}");
+    assert!((4..=9).contains(&cells.len()), "{cells:?}");
+}
