@@ -515,6 +515,158 @@ pub fn draw_attribution(font: &LabelFont, r: Rect) {
     );
 }
 
+/// The score pill keeps this text's width from 0 € to 999 € (Noto Sans digits are tabular).
+pub const SCORE_SAMPLE: &str = "000 €";
+const SCORE_H: f32 = 32.0;
+
+/// The score pill: top centre, level with the corner pills. It moves sideways only to keep 8 px
+/// from the FPS pill and from `right_limit` (the x of the top-right chrome); with no room between
+/// them it drops under the FPS pill.
+pub fn score_pill(
+    screen: Vec2,
+    measure: Measure,
+    fps: Rect,
+    right_limit: f32,
+    amount: u64,
+) -> Rect {
+    let text = format!("{amount} €");
+    let text_w =
+        measure(SCORE_SAMPLE, TITLE, Weight::Bold).max(measure(&text, TITLE, Weight::Bold));
+    let w = (text_w + 2.0 * PAD).ceil();
+    let (lo, hi) = (fps.right() + 8.0, right_limit - 8.0 - w);
+    if lo <= hi {
+        let x = ((screen.x - w) / 2.0).round().clamp(lo, hi);
+        Rect::new(x, MARGIN, w, SCORE_H)
+    } else {
+        Rect::new(MARGIN, fps.bottom() + 8.0, w, SCORE_H)
+    }
+}
+
+fn lerp(a: Color, b: Color, t: f32) -> Color {
+    Color::from_vec(a.to_vec().lerp(b.to_vec(), t))
+}
+
+/// The score pill: "{amount} €" centred, the amount in `TEXT` and "€" in `TEXT_SUBTLE`; `tint`
+/// (0 to 1) blends the fill and both inks toward the arrival colours.
+pub fn draw_score_pill(font: &LabelFont, r: Rect, amount: u64, tint: f32) {
+    shadow(r, PILL_RADIUS, 2, 0.06);
+    let fill = lerp(style::SURFACE_PILL, rgba(style::ACCENT_TINT, 0.94), tint);
+    rounded_rect(r, PILL_RADIUS, fill);
+    let ink = |rgb| lerp(hex(rgb), hex(style::ACCENT_STRONG), tint);
+    let amount = amount.to_string();
+    let w = |s: &str| font.measure(s, TITLE, Weight::Bold);
+    let (amount_w, space_w) = (w(&amount), w(" "));
+    let x = (r.center().x - (amount_w + space_w + w("€")) / 2.0).round();
+    let line = baseline(r.y + r.h / 2.0, TITLE);
+    text(
+        font,
+        &amount,
+        x,
+        line,
+        TITLE,
+        Weight::Bold,
+        ink(style::TEXT),
+    );
+    let euro_x = (x + amount_w + space_w).round();
+    text(
+        font,
+        "€",
+        euro_x,
+        line,
+        TITLE,
+        Weight::Bold,
+        ink(style::TEXT_SUBTLE),
+    );
+}
+
+/// How long the arrival feedback (pill tint, earn chip) lasts, in seconds.
+pub const EARN_S: f32 = 1.5;
+pub const EARN_LABEL: &str = "+10 €";
+const CHIP_H: f32 = 24.0;
+/// From the player marker's centre to the chip's bottom: his halo's radius 18 and an 8 gap.
+const CHIP_GAP: f32 = 26.0;
+
+/// The pill's arrival tint `age` seconds after arriving: full for 1 s, then gone by `EARN_S`.
+pub fn earn_tint(age: f32) -> f32 {
+    (1.0 - (age - 1.0) / 0.5).clamp(0.0, 1.0)
+}
+
+/// The earn chip's opacity: in over 0.15 s, out with the tint.
+pub fn earn_alpha(age: f32) -> f32 {
+    (age / 0.15).min(1.0).min(earn_tint(age)).max(0.0)
+}
+
+/// How far the earn chip has risen: ease-out cubic to 16 px at `EARN_S`.
+pub fn earn_rise(age: f32) -> f32 {
+    16.0 * (1.0 - (1.0 - (age / EARN_S).min(1.0)).powi(3))
+}
+
+/// The earn chip, centred over `anchor` (the player's screen point), risen by `earn_rise(age)`.
+pub fn earn_chip_rect(anchor: Vec2, age: f32, measure: Measure) -> Rect {
+    let w = (measure(EARN_LABEL, BODY, Weight::SemiBold) + 2.0 * BUTTON_PAD).ceil();
+    let bottom = anchor.y - CHIP_GAP - earn_rise(age);
+    Rect::new(
+        (anchor.x - w / 2.0).round(),
+        (bottom - CHIP_H).round(),
+        w,
+        CHIP_H,
+    )
+}
+
+/// The "+10 €" chip that pops over the player on arrival; nothing once it has faded.
+pub fn draw_earn_chip(font: &LabelFont, anchor: Vec2, age: f32) {
+    let a = earn_alpha(age);
+    if a <= 0.0 {
+        return;
+    }
+    let measure = |s: &str, size, weight| font.measure(s, size, weight);
+    let r = earn_chip_rect(anchor, age, &measure);
+    shadow(r, PILL_RADIUS, 2, 0.06 * a);
+    rounded_ring(r, PILL_RADIUS, 1.0, rgba(style::ACCENT, a));
+    let inner = Rect::new(r.x + 1.0, r.y + 1.0, r.w - 2.0, r.h - 2.0);
+    rounded_rect(inner, PILL_RADIUS - 1.0, rgba(style::ACCENT_TINT, a));
+    let w = font.measure(EARN_LABEL, BODY, Weight::SemiBold);
+    let line = baseline(r.y + r.h / 2.0, BODY);
+    let ink = rgba(style::ACCENT_STRONG, a);
+    text(
+        font,
+        EARN_LABEL,
+        (r.x + (r.w - w) / 2.0).round(),
+        line,
+        BODY,
+        Weight::SemiBold,
+        ink,
+    );
+}
+
+/// A rounded rect's edge, `width` wide inside it, so a translucent edge never overlaps a fill
+/// drawn within it.
+pub fn rounded_ring(r: Rect, radius: f32, width: f32, color: Color) {
+    let outer = rounded_points(r, radius);
+    let inset = Rect::new(
+        r.x + width,
+        r.y + width,
+        r.w - 2.0 * width,
+        r.h - 2.0 * width,
+    );
+    let inner = rounded_points(inset, radius - width);
+    let vertex = |p: &Vec2| Vertex::new(p.x, p.y, 0.0, 0.0, 0.0, color);
+    let vertices = outer.iter().chain(&inner).map(vertex).collect();
+    // Both outlines have the same points, one inside the other: a quad between each pair.
+    let n = outer.len() as u16;
+    let indices = (0..n)
+        .flat_map(|i| {
+            let j = (i + 1) % n;
+            [i, j, n + i, j, n + j, n + i]
+        })
+        .collect();
+    draw_mesh(&Mesh {
+        vertices,
+        indices,
+        texture: None,
+    });
+}
+
 /// This frame's mouse, for `Column`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Input {
@@ -927,10 +1079,121 @@ pub mod tests {
             "Levels · Classes · Paths",
             "1 · Points",
             "0123456789.,- m km",
+            SCORE_SAMPLE,
+            EARN_LABEL,
+            "0123456789 €",
         ];
         for s in fixed {
             assert!(s.chars().all(is_common), "{s}");
         }
+        assert_eq!(EARN_LABEL, format!("+{} €", crate::save::EARN));
+    }
+
+    /// Noto Sans Bold's widths, near enough: 0.572 em per character, 0.26 em per space.
+    fn noto_measure(s: &str, size: u16, _: Weight) -> f32 {
+        let ems: f32 = s.chars().map(|c| if c == ' ' { 0.26 } else { 0.572 }).sum();
+        ems * size as f32
+    }
+
+    /// The open debug window's left edge.
+    #[cfg(debug_assertions)]
+    fn window_x(screen: Vec2) -> Option<f32> {
+        let c = corners(screen, &noto_measure);
+        let chrome = crate::debug_ui::Chrome {
+            pill: c.debug,
+            panel: None,
+            attribution: c.attribution,
+        };
+        Some(crate::debug_ui::window_rect(screen, 600.0, &chrome).x)
+    }
+
+    /// Release builds have no debug window.
+    #[cfg(not(debug_assertions))]
+    fn window_x(_: Vec2) -> Option<f32> {
+        None
+    }
+
+    /// The release build has no top-right chrome: its limit keeps the pill `MARGIN` from the edge.
+    fn release_limit(screen: Vec2) -> f32 {
+        screen.x - MARGIN + 8.0
+    }
+
+    #[test]
+    fn score_pill_at_800x600_is_pinned() {
+        let screen = vec2(800.0, 600.0);
+        let c = corners(screen, &noto_measure);
+        let pill = |limit, amount| score_pill(screen, &noto_measure, c.fps, limit, amount);
+        for limit in [Some(c.debug.x), window_x(screen)].into_iter().flatten() {
+            for amount in [0, 10, 999] {
+                assert_eq!(pill(limit, amount), Rect::new(366.0, 12.0, 68.0, 32.0));
+            }
+            assert_eq!(pill(limit, 1000), Rect::new(361.0, 12.0, 78.0, 32.0));
+            assert_eq!(pill(limit, 12345), Rect::new(357.0, 12.0, 87.0, 32.0));
+            for amount in [0, 1000, 12345] {
+                let r = pill(limit, amount);
+                assert!(
+                    r.x >= c.fps.right() + 8.0 && r.right() + 8.0 <= limit,
+                    "{r:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn score_pill_clamps_and_falls_back() {
+        let at = |screen: Vec2, limit| {
+            let fps = corners(screen, &noto_measure).fps;
+            score_pill(screen, &noto_measure, fps, limit, 0)
+        };
+        let (w800, w480) = (vec2(800.0, 600.0), vec2(480.0, 360.0));
+        assert_eq!(
+            at(w800, release_limit(w800)),
+            Rect::new(366.0, 12.0, 68.0, 32.0)
+        );
+        let closed = corners(w480, &noto_measure).debug.x;
+        assert_eq!(at(w480, closed), Rect::new(206.0, 12.0, 68.0, 32.0));
+        let (w640, w380) = (vec2(640.0, 600.0), vec2(380.0, 600.0));
+        if let (Some(x640), Some(x380)) = (window_x(w640), window_x(w380)) {
+            assert_eq!(at(w640, x640), Rect::new(252.0, 12.0, 68.0, 32.0));
+            // No room between the FPS pill and the window: under the FPS pill.
+            assert_eq!(at(w380, x380), Rect::new(12.0, 44.0, 68.0, 32.0));
+        }
+        let limits = [Some(closed), Some(release_limit(w480)), window_x(w480)];
+        for limit in limits.into_iter().flatten() {
+            let r = at(w480, limit);
+            assert!(
+                r.x >= 0.0 && r.y >= 0.0 && r.right() <= w480.x && r.bottom() <= w480.y,
+                "{r:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn earn_curves() {
+        let ages = [0.0, 0.15, 0.6, 1.0, 1.25, 1.5, 2.0];
+        let tint = [1.0, 1.0, 1.0, 1.0, 0.5, 0.0, 0.0];
+        let alpha = [0.0, 1.0, 1.0, 1.0, 0.5, 0.0, 0.0];
+        for (i, age) in ages.into_iter().enumerate() {
+            assert!((earn_tint(age) - tint[i]).abs() < 1e-6, "tint at {age}");
+            assert!((earn_alpha(age) - alpha[i]).abs() < 1e-6, "alpha at {age}");
+        }
+        assert_eq!(earn_rise(0.0), 0.0);
+        assert!((earn_rise(0.6) - 12.544).abs() < 1e-3, "{}", earn_rise(0.6));
+        assert_eq!(earn_rise(EARN_S), 16.0);
+        assert_eq!(earn_rise(2.0), 16.0);
+    }
+
+    #[test]
+    fn earn_chip_rises_over_the_anchor() {
+        let anchor = vec2(400.0, 300.0);
+        assert_eq!(
+            earn_chip_rect(anchor, 0.0, &noto_measure),
+            Rect::new(373.0, 250.0, 54.0, 24.0)
+        );
+        assert_eq!(
+            earn_chip_rect(anchor, EARN_S, &noto_measure),
+            Rect::new(373.0, 234.0, 54.0, 24.0)
+        );
     }
 
     #[test]

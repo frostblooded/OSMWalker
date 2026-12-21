@@ -15,8 +15,9 @@ How to place and style UI in OSM Walker. Every UI change follows these (CLAUDE.m
 The app is one 800x600 macroquad window (resizable). Everything that is not the map is chrome:
 
 - **Game panel**: bottom left. The game's only player-facing controls and status.
+- **Score pill**: top centre. The player's money, the one piece of game status outside the panel.
 - **Corner chrome**: FPS counter (top left) and the attribution (bottom right). Quiet, never competing with the panel.
-- **Map marks**: the player marker, the walk route and the goal ring. They sit on the map and must read on every Carto colour (roads, parks, water, buildings) at every zoom.
+- **Map marks**: the player marker, the walk route and the goal ring, and the transient "+10 €" earn chip over the player on arrival. They sit on the map and must read on every Carto colour (roads, parks, water, buildings) at every zoom.
 - **Debug window**: debug builds only, top right, behind the "Debug" button. A tool for the maintainer; dense is fine, but it follows the same system.
 
 Labels on the map keep clear of every chrome rect (`blocked` in `src/main.rs`). A new chrome element adds its rect there.
@@ -32,7 +33,7 @@ Labels on the map keep clear of every chrome rect (`blocked` in `src/main.rs`). 
 
 - Put a control next to the thing it acts on. Walk controls go with the walk status in the game panel; debug controls go in the debug window (never loose on the map).
 - Group with space first. Use a surface (card) only when space cannot separate a group from the map, which over a busy map is usually needed for text: a solid surface keeps text legible.
-- Corners have fixed jobs: top left FPS, top right Debug, bottom left game panel, bottom right attribution. Keep each element in the same place whatever state the game is in, so the eye learns it.
+- Corners have fixed jobs: top left FPS, top centre money, top right Debug, bottom left game panel, bottom right attribution. Keep each element in the same place whatever state the game is in, so the eye learns it.
 - Within a row, the primary group starts at the left, utilities end at the right.
 
 ## Icons and labels

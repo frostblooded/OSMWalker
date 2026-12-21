@@ -62,6 +62,8 @@ pub struct Walker {
     pub state: State,
     /// Most tiles one goal's search may request.
     pub tile_limit: usize,
+    /// True on exactly the `update` that reached the goal.
+    pub arrived: bool,
 }
 
 impl Walker {
@@ -73,6 +75,7 @@ impl Walker {
             name_cells: Vec::new(),
             state: State::Idle,
             tile_limit: TILE_LIMIT,
+            arrived: false,
         }
     }
 
@@ -87,6 +90,7 @@ impl Walker {
         pick: impl FnOnce(&StreetGraph, NodeId) -> Option<NodeId>,
     ) -> Vec<TileId> {
         let mut fetch = Vec::new();
+        self.arrived = false;
         match &mut self.state {
             State::Idle => {}
             State::Searching { loader, run } => match loader.step(graph, &state, run) {
@@ -108,6 +112,7 @@ impl Walker {
                 if *walked_m >= path.length_m {
                     self.at = self.goal.unwrap_or(self.at);
                     self.state = State::Idle;
+                    self.arrived = true;
                 }
             }
         }
@@ -403,6 +408,7 @@ mod tests {
         assert!(matches!(walker.state, State::Searching { .. }));
         assert_eq!((walker.goal, walker.position()), (Some(c), node_world(a)));
         assert_eq!(walker.remaining_m(), None);
+        assert!(!walker.arrived);
 
         // The search arrives: walking, not yet moved.
         walker.update(&graph, only_cell, 1.0, |_, _| None);
@@ -411,8 +417,10 @@ mod tests {
             distance_m(node_world(a), node_world(b)) + distance_m(node_world(b), node_world(c));
         assert!((length - want).abs() < 1e-6, "{length} vs {want}");
         assert_eq!(walker.position(), node_world(a));
+        assert!(!walker.arrived);
 
         walker.update(&graph, only_cell, 0.5, |_, _| None);
+        assert!(!walker.arrived);
         assert!((distance_m(node_world(a), walker.position()) - 5.0).abs() < 1e-6);
         assert!((walker.remaining_m().unwrap() - (length - 5.0)).abs() < 1e-6);
         let rest = walker.remaining();
@@ -430,6 +438,10 @@ mod tests {
         assert_eq!(walker.goal, Some(a));
         assert_eq!(walker.position(), node_world(c));
         assert!(matches!(walker.state, State::Searching { .. }));
+        assert!(walker.arrived);
+        // Only on that update.
+        walker.update(&graph, only_cell, 1.0, |_, _| None);
+        assert!(!walker.arrived);
     }
 
     #[test]
@@ -489,6 +501,7 @@ mod tests {
             None
         });
         assert!(again, "a goal with no route is dropped");
+        assert!(!walker.arrived, "a dropped goal is no arrival");
         assert!(matches!(walker.state, State::Idle));
         assert_eq!(walker.at, a);
     }

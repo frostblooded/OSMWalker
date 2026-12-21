@@ -293,11 +293,12 @@ fn debug_config_is_written_only_on_change() {
     );
 }
 
-/// The game panel's `settings.json` (in the working directory, all builds) is read at start, a
-/// corrupt one falls back to defaults without a crash, an old one with only `show_path` loads, and
-/// nothing is written while the settings stay unchanged.
+/// The game panel's `settings.json` and the player's `save.json` (in the working directory, all
+/// builds) are read at start, a corrupt one falls back to defaults without a crash, an old settings
+/// file with only `show_path` loads, and nothing is written while they stay unchanged. He may reach
+/// a goal during a run, so the save may also be rewritten with 10 € more per arrival.
 #[test]
-fn settings_are_written_only_on_change() {
+fn settings_and_save_are_written_only_on_change() {
     if !window_tests_enabled() {
         return;
     }
@@ -316,24 +317,171 @@ fn settings_are_written_only_on_change() {
         assert!(exited.is_none(), "app exited early with {exited:?}");
     };
 
-    let missing = fresh_dir("settings_missing");
-    run_in(&missing);
-    assert!(!missing.join("settings.json").exists());
-
-    for (name, text) in [
-        ("settings_corrupt", "{\"show_path\": "),
-        ("settings_old", "{\"show_path\":false}"),
-        ("settings_free", "{\"camera\":\"free\",\"show_path\":false}"),
+    // Each run's seeded settings and save (None: no file), and the money the save starts with.
+    for (name, settings, save, money) in [
+        ("settings_missing", None, None, 0),
+        (
+            "settings_corrupt",
+            Some("{\"show_path\": "),
+            Some("{\"money\": "),
+            0,
+        ),
+        (
+            "settings_old",
+            Some("{\"show_path\":false}"),
+            Some("{\"money\":120}"),
+            120,
+        ),
+        (
+            "settings_free",
+            Some("{\"camera\":\"free\",\"show_path\":false}"),
+            None,
+            0,
+        ),
     ] {
         let dir = fresh_dir(name);
-        std::fs::write(dir.join("settings.json"), text).unwrap();
+        for (file, text) in [("settings.json", settings), ("save.json", save)] {
+            if let Some(text) = text {
+                std::fs::write(dir.join(file), text).unwrap();
+            }
+        }
         run_in(&dir);
-        assert_eq!(
-            std::fs::read_to_string(dir.join("settings.json")).unwrap(),
-            text,
-            "{name}"
+        let read = |file| std::fs::read_to_string(dir.join(file)).ok();
+        assert_eq!(read("settings.json").as_deref(), settings, "{name}");
+        let after = read("save.json");
+        assert!(
+            after.as_deref() == save || after.as_deref().is_some_and(|t| earned(t, money)),
+            "{name}: save.json is {after:?}"
         );
     }
+}
+
+/// Whether `text` is the pretty save of `from` € plus 10 € for each of one or more arrivals.
+fn earned(text: &str, from: u64) -> bool {
+    let json: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+    json["money"].as_u64().is_some_and(|m| {
+        m > from && (m - from).is_multiple_of(10) && text == format!("{{\n  \"money\": {m}\n}}\n")
+    })
+}
+
+/// The share of the pixels in `xs` by `ys` within `tolerance` of `rgb`.
+fn share_close(
+    image: &Image,
+    xs: std::ops::Range<usize>,
+    ys: std::ops::Range<usize>,
+    rgb: u32,
+    tolerance: u8,
+) -> f32 {
+    let (w, data) = (image.width(), image.get_image_data());
+    let band: Vec<_> = ys
+        .flat_map(|y| xs.clone().map(move |x| y * w + x))
+        .collect();
+    let near = band
+        .iter()
+        .filter(|&&i| close(&data[i], rgb, tolerance))
+        .count();
+    near as f32 / band.len() as f32
+}
+
+/// Smoke UI shots show the score pill top centre with the money in `save.json`, and never write
+/// it; `OSM_WALKER_SMOKE_EARN=1` adds the arrival tint and the "+10 €" chip over the player. Plain
+/// smoke mode neither reads nor writes the save.
+#[test]
+fn smoke_ui_shows_the_score_pill_and_never_writes_the_save() {
+    if !window_tests_enabled() {
+        return;
+    }
+    // One dir for every run, so they share its tile cache.
+    let dir = fresh_dir("score_pill");
+    let save = dir.join("save.json");
+    let shot = |name: &str, env: &[(&str, &str)]| {
+        let path = dir.join(name);
+        let mut app = Command::new(env!("CARGO_BIN_EXE_osm_walker"));
+        app.current_dir(&dir)
+            .env("OSM_WALKER_SMOKE_SCREENSHOT", &path)
+            .env_remove("OSM_WALKER_SMOKE_UI")
+            .env_remove("OSM_WALKER_SMOKE_EARN")
+            .env_remove("OSM_WALKER_BENCH");
+        for (key, value) in env {
+            app.env(key, value);
+        }
+        let status = app.status().unwrap();
+        assert!(status.success(), "{name}: app exited with {status}");
+        let bytes = std::fs::read(&path).unwrap();
+        Image::from_file_with_format(&bytes, None).unwrap()
+    };
+    use osm_walker::style::{ACCENT_STRONG, ACCENT_TINT, SURFACE};
+
+    // (A) No save: "0 €" in the 68 wide pill at x 366..434, y 12..44; its top padding is white.
+    let a = shot("a.png", &[("OSM_WALKER_SMOKE_UI", "panel")]);
+    let white = share_close(&a, 374..426, 14..17, SURFACE, 16);
+    assert!(white >= 0.8, "only {white} of the pill's top is white");
+    assert!(!save.exists(), "a smoke UI shot wrote the save");
+
+    // (B) 12345 € widens the pill to 87 (x 357..444); the arrival frozen at 0.6 s tints it, and
+    // the chip over the player (centre 400, 300) is at y 237..261.
+    let seeded = "{\"money\":12345}";
+    std::fs::write(&save, seeded).unwrap();
+    let b = shot(
+        "b.png",
+        &[
+            ("OSM_WALKER_SMOKE_UI", "panel"),
+            ("OSM_WALKER_SMOKE_EARN", "1"),
+        ],
+    );
+    for xs in [359..362, 439..442] {
+        let tint = share_close(&b, xs.clone(), 20..36, ACCENT_TINT, 12);
+        assert!(tint >= 0.8, "only {tint} of x {xs:?} is the arrival tint");
+    }
+    let outside = share_close(&b, 350..354, 20..36, ACCENT_TINT, 12);
+    assert!(outside < 0.2, "{outside} of x 350..354 is tinted");
+    let strong = share_close(&b, 357..444, 12..44, ACCENT_STRONG, 40) * (87.0 * 32.0);
+    assert!(
+        strong >= 30.0,
+        "only {strong} ACCENT_STRONG pixels in the pill"
+    );
+    let chip = share_close(&b, 380..420, 239..242, ACCENT_TINT, 12);
+    assert!(chip >= 0.8, "only {chip} of the chip's top is its fill");
+    assert_eq!(std::fs::read_to_string(&save).unwrap(), seeded);
+
+    // (C) Plain smoke.
+    shot("c.png", &[]);
+    assert_eq!(std::fs::read_to_string(&save).unwrap(), seeded);
+}
+
+/// Normal mode reads the money in `save.json` and, when the player first reaches a goal, writes it
+/// back pretty with exactly 10 € more.
+#[test]
+fn normal_mode_saves_ten_euros_per_goal_reached() {
+    if !window_tests_enabled() {
+        return;
+    }
+    let dir = fresh_dir("save_earn");
+    let save = dir.join("save.json");
+    let seeded = "{\"money\":120}";
+    std::fs::write(&save, seeded).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_osm_walker"))
+        .current_dir(&dir)
+        .env_remove("OSM_WALKER_SMOKE_SCREENSHOT")
+        .env_remove("OSM_WALKER_BENCH")
+        .spawn()
+        .unwrap();
+    // Spawn plus a walk to a random goal up to a few km away at 10 m/s.
+    let deadline = std::time::Instant::now() + Duration::from_secs(600);
+    let mut text = seeded.to_string();
+    while text == seeded && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+        if let Some(status) = child.try_wait().unwrap() {
+            panic!("app exited early with {status}");
+        }
+        text = std::fs::read_to_string(&save).unwrap_or_default();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(
+        text, "{\n  \"money\": 130\n}\n",
+        "no arrival saved in time?"
+    );
 }
 
 /// Posts a left click at client pixel `at` to the app window of process `pid` (on this test's
@@ -590,6 +738,9 @@ fn bench_mode_writes_stats_and_screenshots() {
     }
     let dir = fresh_dir("bench");
     let stats_path = dir.join("bench.txt");
+    // Bench runs in the working directory and never touches its save, though the player arrives.
+    let save = || std::fs::read_to_string("save.json").ok();
+    let save_before = save();
 
     let status = Command::new(env!("CARGO_BIN_EXE_osm_walker"))
         .env("OSM_WALKER_BENCH", &stats_path)
@@ -598,6 +749,7 @@ fn bench_mode_writes_stats_and_screenshots() {
         .unwrap();
 
     assert!(status.success(), "app exited with {status}");
+    assert_eq!(save(), save_before, "bench mode wrote save.json");
 
     // "frames N max_tiles T" then "avg A p95 P max M".
     let stats = std::fs::read_to_string(&stats_path).unwrap();

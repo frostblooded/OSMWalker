@@ -776,6 +776,8 @@ fn walk_branch(
                 Picks::Fixed(goal) => (picked_total == 0).then_some(*goal),
             }
         });
+        // He arrives (and earns) exactly when a walk ends in a pick.
+        assert_eq!(walker.arrived, was_walking && picked == 1, "{ctx}");
         // Walking, he only asks for the cells near his goal that name it, each once.
         let naming = matches!(walker.state, State::Walking { .. });
         for &t in &requested {

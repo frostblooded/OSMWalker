@@ -9,7 +9,7 @@ All values are in pixels at the 800x600 window. All colours live in `src/style.r
 | Token | Value | Use |
 |---|---|---|
 | `SURFACE` | `#ffffff` | Cards, debug window, hover card, buttons |
-| `SURFACE_PILL` | `#ffffff` at 94% | Corner pills (FPS, Debug button) |
+| `SURFACE_PILL` | `#ffffff` at 94% | Corner pills (FPS, Debug button) and the score pill |
 | `SURFACE_ATTRIBUTION` | `#ffffff` at 85% | Attribution box |
 | `TEXT` | `#1f2933` | Main text, values |
 | `TEXT_MUTED` | `#44505c` | Secondary values, FPS, unselected tabs |
@@ -18,9 +18,9 @@ All values are in pixels at the 800x600 window. All colours live in `src/style.r
 | `CONTROL_BORDER` | `#cfd5dc` | Button and field borders |
 | `SWITCH_OFF` | `#8a96a3` | Switch track when off (3:1 on white) |
 | `TRACK` | `#eef1f4` | Segmented control track |
-| `ACCENT` | `#1a73e8` | Walk route, player, switch on, primary button, progress fill |
-| `ACCENT_STRONG` | `#0b57d0` | Text on `ACCENT_TINT` (armed state) |
-| `ACCENT_TINT` | `#e8f0fe` | Armed button fill (waiting for a map click) |
+| `ACCENT` | `#1a73e8` | Walk route, player, switch on, primary button, progress fill, earn chip edge |
+| `ACCENT_STRONG` | `#0b57d0` | Text on `ACCENT_TINT` (armed state, arrival tint, earn chip) |
+| `ACCENT_TINT` | `#e8f0fe` | Armed button fill (waiting for a map click), arrival tint, earn chip fill |
 | `SHADOW` | `#000000` | Faked shadow layers (see Elevation) |
 | `PATH_START` | `#2e7d32` | Pathfind start marker and its status dot |
 | `PATH_END` | `#c62828` | Pathfind end marker and its status dot |
@@ -35,11 +35,11 @@ Noto Sans, bundled in `assets/fonts/` in three weights: Regular, SemiBold and Bo
 
 | Style | Size | Weight | Use |
 |---|---|---|---|
-| Title | 17 | SemiBold (street name), Bold (distances) | Goal street name, route and straight distances |
+| Title | 17 | SemiBold (street name), Bold (distances, money) | Goal street name, route and straight distances, money |
 | Body | 13 | Regular; SemiBold for the window title and the selected tab | Controls, debug values, FPS, menu rows |
 | Caption | 11 | Regular; SemiBold uppercase with 0.06 em tracking for section headings | Captions under values, section headings, attribution |
 
-Numbers that change (distances, FPS, counts, coordinates) use the same advance for every digit where the font allows; at least their right edge stays put.
+Numbers that change (distances, FPS, counts, coordinates) use the same advance for every digit where the font allows; at least their right edge stays put (except the centred score pill, see Components).
 
 ## Shape and spacing
 
@@ -62,6 +62,10 @@ One helper draws a rounded rect and one draws a shadowed card; every surface use
 **Card.** `SURFACE`, radius 12, padding 12, card shadow. Game panel 248 wide, debug window 300 wide, hover card fits its text.
 
 **Corner pill.** `SURFACE_PILL`, radius 8, pill shadow, height 24 (FPS) or 32 (Debug button), padding 10 to 12 sideways. FPS reads "60 fps", Body, `TEXT_MUTED`. Debug button: a sliders icon (three lines with knobs, `TEXT_MUTED`) and "Debug", Body, `TEXT`.
+
+**Score pill.** A corner pill (`SURFACE_PILL`, radius 8, pill shadow), 32 high, top at the 12 margin like FPS and Debug, padding 12 sideways. It reads "{amount} €" in whole euros with no separator ("0 €", "12500 €"): the amount in Title Bold `TEXT`, a space, then "€" in Title Bold `TEXT_SUBTLE`, the group centred, baseline at y 34. Width `ceil(max(width("000 €"), width(text)) + 24)`: 68 from 0 € to 999 €, wider by a digit's advance per extra digit. It is centred on the window (366, 12 at 800x600) and moves sideways only to keep 8 px from the FPS pill and the top-right chrome (Debug pill or open debug window); with no room between them it drops under the FPS pill (12, 44). Inside its minimum width the text moves by half a digit when the digit count changes, the one exception to "right edge stays put", because a centred score reads better. No hover, press or tooltip. On arrival it is tinted: the fill blends toward `ACCENT_TINT` at 94% and both inks toward `ACCENT_STRONG`, fully for 1 s, then back linearly by 1.5 s.
+
+**Earn chip.** "+10 €" in Body SemiBold `ACCENT_STRONG`, 24 high, padding 10 sideways (54 wide), radius 8: pill shadow, a 1 px `ACCENT` edge and an `ACCENT_TINT` fill. Centred over the goal reached (the player at arrival), its bottom 26 above that point (halo 18 + 8) and rising 16 more, ease-out cubic, over 1.5 s. Opacity: in over 0.15 s, full until 1.0 s, out by 1.5 s; every colour, the shadow included, takes it. A second arrival restarts it.
 
 **Switch.** The only on/off control; there are no checkboxes. Track 36x20, fully round, `ACCENT` when on, `SWITCH_OFF` when off; white knob 16 with 2 inset, right when on. The label sits left in the row, the switch right-aligned; the whole row is the hit target.
 
@@ -100,6 +104,8 @@ One helper draws a rounded rect and one draws a shadowed card; every surface use
 3. Divider.
 4. One row: a Follow | Free segmented control (tooltip "Camera") left, the "Path" switch right.
 
+**Score pill** (top centre, 12 in): the player's money, shown with the game panel once he has spawned.
+
 **Debug window** (top right, 12 in, 300 wide, height fits its content): a Card. Header row: "Debug" Body SemiBold and a close icon button. Then the page segmented control (Graph, Pathfind, Tiles). Then the page, sections 12 apart. Every checkbox of the old window is a switch row. Filter sections (Levels, Classes, Paths with All/None buttons) sit in a collapsible "Filters" row on the Graph and Pathfind pages. The Debug corner pill is hidden while the window is open.
 
 ## Map marks
@@ -109,5 +115,6 @@ All marks keep their pixel size at every zoom.
 - **Player:** halo circle r 18 `ACCENT` at 28%, white circle r 10, `ACCENT` circle r 7.
 - **Walk route:** white casing 9 wide under an `ACCENT` line 5 wide, round joins and caps.
 - **Goal:** white circle r 9, `TEXT` circle r 6, white centre r 2.5.
+- **Earn chip:** the transient "+10 €" over the goal just reached (see Components). Drawn right after the player, under all chrome; labels don't avoid it and clicks go through it.
 - **Pathfind route:** white casing 7 under a 4 wide line, `PATH_ROUTE`, or `PATH_PARTIAL` while partial.
 - **Pathfind start and end:** white circle r 7 with a 3 wide ring in `PATH_START` or `PATH_END`; snap points are 3 r dots in the same colour with a white 1 px edge.

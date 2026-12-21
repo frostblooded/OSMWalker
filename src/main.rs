@@ -7,6 +7,7 @@ mod game_panel;
 mod graph_overlay;
 mod label_draw;
 mod render;
+mod save;
 #[cfg(debug_assertions)]
 mod tile_overlay;
 mod ui;
@@ -43,6 +44,10 @@ const SMOKE_TIMEOUT: Duration = Duration::from_secs(60);
 /// With smoke mode, also draw the UI (FPS, game panel, Debug pill) and wait for a route, for
 /// design screenshots. A debug page name (`graph`, `pathfind`, `tiles`) also opens the debug window on it.
 const SMOKE_UI_ENV: &str = "OSM_WALKER_SMOKE_UI";
+/// With a smoke UI shot, `1` freezes the arrival feedback (pill tint and "+10 €" chip over the
+/// player) at `REVIEW_AGE` seconds, for design review. It never credits money.
+const SMOKE_EARN_ENV: &str = "OSM_WALKER_SMOKE_EARN";
+const REVIEW_AGE: f64 = 0.6;
 
 enum TileState {
     Loading,
@@ -114,6 +119,12 @@ async fn main() {
         .filter(|_| smoke_screenshot.is_some());
     let show_fps = (smoke_screenshot.is_none() || smoke_ui.is_some()) && bench_out.is_none();
     let mut panel = show_fps.then(game_panel::GamePanel::load);
+    // The player's save, with the panel; smoke UI shots read it but never write it.
+    let mut save =
+        show_fps.then(|| save::SaveFile::load(save::SAVE_PATH, smoke_screenshot.is_none()));
+    let earn_review = smoke_ui.is_some() && std::env::var(SMOKE_EARN_ENV).is_ok_and(|v| v == "1");
+    // When (`get_time`) and where (world) he last reached a goal: the arrival feedback's clock.
+    let mut earned: Option<(f64, (f64, f64))> = None;
     let mut fps = FpsCounter::default();
     #[cfg(debug_assertions)]
     let mut debug_ui = show_fps.then(|| {
@@ -160,6 +171,20 @@ async fn main() {
         let screen_size = vec2(screen.0 as f32, screen.1 as f32);
         let measure = |s: &str, size, weight| font.measure(s, size, weight);
         let corners = ui::corners(screen_size, &measure);
+        let now = get_time();
+        // The x of the top-right chrome: the Debug pill or the open window (last frame's).
+        #[cfg(debug_assertions)]
+        let right_limit = debug_ui
+            .as_ref()
+            .map_or(screen_size.x - ui::MARGIN + 8.0, |ui| ui.rect().x);
+        #[cfg(not(debug_assertions))]
+        let right_limit = screen_size.x - ui::MARGIN + 8.0;
+        // The score pill and the money it shows, once the player has spawned (shown with the panel).
+        let score = |save: &Option<save::SaveFile>, spawned: bool| {
+            let money = save.as_ref().filter(|_| spawned)?.save.money;
+            let r = ui::score_pill(screen_size, &measure, corners.fps, right_limit, money);
+            Some((r, money))
+        };
         if let Some(panel) = &mut panel {
             let text = walker.as_ref().map(game_panel::text);
             panel.layout(screen_size, text.as_ref(), corners.attribution);
@@ -170,6 +195,7 @@ async fn main() {
         if show_fps {
             chrome.push(corners.fps);
         }
+        chrome.extend(score(&save, walker.is_some()).map(|(r, _)| r));
         #[cfg(debug_assertions)]
         chrome.extend(debug_ui.as_ref().map(|ui| ui.rect()));
         let over_ui = chrome.iter().any(|r| r.contains(mouse.into()))
@@ -284,9 +310,19 @@ async fn main() {
                 tiles.insert(tile, TileState::Loading);
                 fetcher.request(tile);
             }
+            if walker.arrived
+                && let Some(save) = &mut save
+            {
+                save.save.earn();
+                save.store();
+                earned = Some((now, walker.position()));
+            }
             if bench.is_none() && follow {
                 view.center = walker.position();
             }
+        }
+        if earn_review && let Some(walker) = &walker {
+            earned = Some((now - REVIEW_AGE, walker.position()));
         }
 
         // Drawn in whole-pixel steps, so panning never changes how lines and text rasterise.
@@ -370,6 +406,9 @@ async fn main() {
         if let Some(panel) = &mut panel {
             blocked.extend(panel.layout(screen_size, panel_text.as_ref(), corners.attribution));
         }
+        // He may have spawned or earned since the input layout.
+        let score_pill = score(&save, walker.is_some());
+        blocked.extend(score_pill.map(|(r, _)| r));
         let labels: Vec<(&LabelCandidate, Placed)> = placement
             .visible(offset, screen_rect, &blocked)
             .into_iter()
@@ -465,8 +504,16 @@ async fn main() {
         if let Some(walker) = &walker {
             draw_player(draw_view.world_to_screen(walker.position(), screen));
         }
+        if let Some((at, anchor)) = earned {
+            let (x, y) = draw_view.world_to_screen(anchor, screen);
+            ui::draw_earn_chip(&font, vec2(x as f32, y as f32), (now - at) as f32);
+        }
         if show_fps {
-            ui::draw_fps(&font, corners.fps, fps.tick(get_time()));
+            ui::draw_fps(&font, corners.fps, fps.tick(now));
+        }
+        if let Some((r, money)) = score_pill {
+            let tint = earned.map_or(0.0, |(at, _)| ui::earn_tint((now - at) as f32));
+            ui::draw_score_pill(&font, r, money, tint);
         }
         ui::draw_attribution(&font, corners.attribution);
         if let (Some(panel), Some(text)) = (&mut panel, &panel_text) {

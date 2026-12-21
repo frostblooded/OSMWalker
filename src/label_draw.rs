@@ -127,7 +127,7 @@ impl LabelFont {
     }
 }
 
-const COMMON_EXTRA: &str = "„“”«»–—№·…©";
+const COMMON_EXTRA: &str = "„“”«»–—№·…©€";
 
 pub fn is_common(c: char) -> bool {
     matches!(c, ' '..='~' | '\u{400}'..='\u{45f}') || COMMON_EXTRA.contains(c)
@@ -212,6 +212,8 @@ mod tests {
     #[test]
     fn latin_and_cyrillic_are_common_other_scripts_are_not() {
         assert!("Sofia София „ул. №1“ – 2 · Node…".chars().all(is_common));
+        // The score pill's unit.
+        assert!(is_common('€'));
         assert!(!"Café".chars().all(is_common));
         assert!(!"Σ".chars().all(is_common));
         assert!(!"🖐".chars().all(is_common));
