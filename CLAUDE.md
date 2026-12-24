@@ -74,6 +74,7 @@ The user wants hands-off work. They steer through occasional questions and revie
 
 - Read `docs/design-guidelines.md` before any UI change, plus `docs/design-system.md` once it exists; `docs/ui-practices.md` is the reviewer's checklist.
 - Every UI addition or change is shown to the user as a mockup and approved before any code. `ui-designer` makes the proposals (up to 3 when there are ideas: throwaway HTML mockups over a real screenshot, one switcher, a recommendation) and, once the user picks, writes the spec the implementation follows. Build only the picked one.
+- **Approval means the user saw the picture.** Send a full-window PNG of every option, looking as the app will render it (real font, colours, opacity and sizes; name any difference), even for a one-word change. Then end the turn with the question in chat, and start the code only after the user's reply. Ask in chat because a question card can cover the pictures, and its text previews don't show the UI.
 - Screenshot the real UI with smoke mode plus `OSM_WALKER_SMOKE_UI=panel` (or a debug page name: `graph`, `pathfind`, `tiles`, which also opens the debug window). Show the user before and after shots of every UI change.
 - `ui-designer` reviews every UI change (step 2 above) and must approve it.
 

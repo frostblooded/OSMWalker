@@ -66,7 +66,7 @@ Labels on the map keep clear of every chrome rect (`blocked` in `src/main.rs`). 
 
 ## Proposals
 
-When a UI change can be done in more than one clear way, show 3 proposals before building: throwaway HTML mockups over a real screenshot (`OSM_WALKER_SMOKE_UI`, see `.claude/skills/verify-osm-walker/SKILL.md`), behind one switcher, each labelled, with a recommendation. Build only the one the maintainer picks. Skip proposals when the change follows directly from these rules or the design system.
+When a UI change can be done in more than one clear way, show 3 proposals before building: throwaway HTML mockups over a real screenshot (`OSM_WALKER_SMOKE_UI`, see `.claude/skills/verify-osm-walker/SKILL.md`), behind one switcher, each labelled, with a recommendation. Build only the one the maintainer picks. When the change follows directly from these rules or the design system, one mockup is enough; the maintainer still sees and approves it before any code (`CLAUDE.md`, UI work).
 
 ## Proof
 
