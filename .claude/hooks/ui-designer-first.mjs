@@ -1,6 +1,8 @@
 // Keeps UI work from starting without the ui-designer agent (CLAUDE.md, "How to work here").
 // UserPromptSubmit: reminds when the message sounds like UI work.
 // PreToolUse (Write, Edit): denies UI files and mockups until ui-designer was called in the session.
+// SubagentStop (ui-designer): sends it back once if it did not read the design docs or its report
+// has no rules check.
 import { readFileSync } from "node:fs";
 
 const UI_WORDS =
@@ -21,6 +23,16 @@ if (input.hook_event_name === "UserPromptSubmit") {
         "If this request reviews, designs or changes what the OSM Walker window shows, call the ui-designer agent first, before any critique, mockup or code of your own. A new UI request needs a new call, even if ui-designer already ran in this session. Otherwise ignore this.",
     });
   }
+} else if (input.hook_event_name === "SubagentStop") {
+  const missing = input.stop_hook_active ? [] : missingFromReport(input);
+  if (missing.length) {
+    console.log(
+      JSON.stringify({
+        decision: "block",
+        reason: `Not done yet: ${missing.join("; ")}. Then give your full report again.`,
+      }),
+    );
+  }
 } else if (isUi(input.tool_input) && input.agent_type !== "ui-designer" && !designerCalled()) {
   reply({
     permissionDecision: "deny",
@@ -39,4 +51,25 @@ function isUi({ file_path = "", new_string = "", old_string = "", content = "" }
 // Quoted text is escaped (\") in the transcript, so only a real agent call matches.
 function designerCalled() {
   return /"subagent_type":\s*"ui-designer"/.test(readFileSync(input.transcript_path, "utf8"));
+}
+
+function missingFromReport({ agent_transcript_path, last_assistant_message = "" }) {
+  const transcript = readFileSync(agent_transcript_path, "utf8");
+  const missing = ["design-guidelines.md", "design-system.md", "ui-practices.md"]
+    .filter((doc) => !toolInputs(transcript).some((call) => call.includes(doc)))
+    .map((doc) => `read docs/${doc}`);
+  if (!/^#+ *rules check/im.test(last_assistant_message)) {
+    missing.push('end the report with a "## Rules check" section');
+  }
+  return missing;
+}
+
+// Only what the agent's own tool calls asked for: a prompt that names a doc is not a read.
+function toolInputs(transcript) {
+  return transcript
+    .split("\n")
+    .filter(Boolean)
+    .flatMap((line) => JSON.parse(line).message?.content ?? [])
+    .filter((part) => part.type === "tool_use")
+    .map((part) => JSON.stringify(part.input));
 }

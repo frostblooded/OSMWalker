@@ -23,7 +23,8 @@ function run(input) {
     encoding: "utf8",
   });
   assert.equal(status, 0, stderr);
-  return stdout ? JSON.parse(stdout).hookSpecificOutput : null;
+  const output = stdout ? JSON.parse(stdout) : null;
+  return output?.hookSpecificOutput ?? output;
 }
 const edit = (file_path, transcript_path, more = {}) =>
   run({
@@ -60,4 +61,32 @@ test("other files pass", () => {
 test("UI prompts get the reminder, others do not", () => {
   assert.match(prompt("Do a quick ui pass").additionalContext, /ui-designer/);
   assert.equal(prompt("build the A* route faster"), null);
+});
+
+test("ui-designer is sent back once without the docs or the rules check", () => {
+  const docs = ["design-guidelines.md", "design-system.md", "ui-practices.md"];
+  const task = JSON.stringify({ message: { content: "Read " + docs.join(", ") } });
+  const stop = (name, read, report, active = false) => {
+    const path = join(dir, name);
+    const reads = read.map((doc) =>
+      JSON.stringify({
+        message: { content: [{ type: "tool_use", input: { file_path: `C:\\r\\docs\\${doc}` } }] },
+      }),
+    );
+    writeFileSync(path, [task, ...reads].join("\n") + "\n");
+    return run({
+      hook_event_name: "SubagentStop",
+      agent_type: "ui-designer",
+      agent_transcript_path: path,
+      last_assistant_message: report,
+      stop_hook_active: active,
+    });
+  };
+  const good = "**Approved**\n\n## Rules check\n- follows";
+  assert.equal(stop("good.jsonl", docs, good), null);
+  const unread = stop("unread.jsonl", docs.slice(1), good);
+  assert.equal(unread.decision, "block");
+  assert.match(unread.reason, /read docs\/design-guidelines\.md/);
+  assert.match(stop("bare.jsonl", docs, "**Approved**").reason, /Rules check/);
+  assert.equal(stop("again.jsonl", [], "**Approved**", true), null);
 });
