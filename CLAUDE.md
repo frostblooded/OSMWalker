@@ -51,6 +51,8 @@ cargo fmt
 
 The user wants hands-off work. They steer through occasional questions and reviews of results.
 
+**Caveman and ponytail (level full) are always on**, in every session, poteto mode and subagents included; `.claude/settings.json` enables both plugins and pins their modes. Caveman shapes every chat reply: answer first, terse, no filler; code, docs, commits and questions to the user stay in normal prose. Ponytail shapes every change: the smallest one that fully solves the task, reusing what exists, and a closing line or two on what was skipped or not checked. If their session-start text is missing, invoke the `caveman:caveman` and `ponytail:ponytail` skills. Only the user turns them off, for that session. This does not add a ponytail review or audit; run those only when the user asks.
+
 **Always work in poteto mode on anything that is not simple**, even when the user does not type `/pstack:poteto-mode`. Simple tasks (a question, a one-line fix, a small text edit) may skip it. The `Skill` tool refuses it, so before starting, read `skills/poteto-mode/SKILL.md` and `docs/harness/claude-code.md` under the pstack `installPath` in `~/.claude/plugins/installed_plugins.json`, then the matching playbook, and follow them. This is for the main session; a subagent does only its own brief. Poteto mode decides which agents do the work. Where it differs from this file on anything else, this file wins:
 
 - **UI:** `ui-designer` runs as step 2 says, and the user approves a mockup before any code.

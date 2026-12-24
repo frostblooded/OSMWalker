@@ -1,4 +1,27 @@
 {
+  "env": {
+    "CAVEMAN_DEFAULT_MODE": "caveman",
+    "CAVEMAN_REINFORCE": "on",
+    "PONYTAIL_DEFAULT_MODE": "full"
+  },
+  "extraKnownMarketplaces": {
+    "caveman": {
+      "source": {
+        "source": "github",
+        "repo": "JuliusBrussee/caveman"
+      }
+    },
+    "ponytail": {
+      "source": {
+        "source": "github",
+        "repo": "DietrichGebert/ponytail"
+      }
+    }
+  },
+  "enabledPlugins": {
+    "caveman@caveman": true,
+    "ponytail@ponytail": true
+  },
   "hooks": {
     "UserPromptSubmit": [
       {
