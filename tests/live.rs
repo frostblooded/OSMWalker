@@ -60,6 +60,7 @@ impl App {
             .current_dir(dir)
             .env_remove("OSM_WALKER_SMOKE_SCREENSHOT")
             .env_remove("OSM_WALKER_BENCH")
+            .env_remove("NO_PROXY")
             .envs(env.iter().copied())
             .stderr(Stdio::piped())
             .spawn()
@@ -87,6 +88,21 @@ impl App {
     fn assert_running(&mut self) {
         let exited = self.child.try_wait().unwrap();
         assert!(exited.is_none(), "app exited early with {exited:?}");
+    }
+
+    /// Closes the window as its X does and waits until the app has exited by itself.
+    #[cfg(windows)]
+    fn close(mut self) -> std::process::ExitStatus {
+        post_to_window(self.child.id(), &[(0x10, 0, 0)]);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return status;
+            }
+            let waiting = std::time::Instant::now() < deadline;
+            assert!(waiting, "still running 10 s after its window was closed");
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 }
 
@@ -221,8 +237,10 @@ fn smoke_ui_shows_the_debug_window() {
     if !window_tests_enabled() {
         return;
     }
-    let screenshot = fresh_dir("smoke_ui").join("screen.png");
+    let dir = seeded_dir("smoke_ui");
+    let screenshot = dir.join("screen.png");
     let status = Command::new(env!("CARGO_BIN_EXE_osm_walker"))
+        .current_dir(&dir)
         .env("OSM_WALKER_SMOKE_SCREENSHOT", &screenshot)
         .env("OSM_WALKER_SMOKE_UI", "graph")
         .env_remove("OSM_WALKER_BENCH")
@@ -384,8 +402,9 @@ fn debug_config_is_written_only_on_change() {
 
 /// The game panel's `settings.json` and the player's `save.json` (in the working directory, all
 /// builds) are read at start, a corrupt one falls back to defaults without a crash, an old settings
-/// file with only `show_path` loads, and nothing is written while they stay unchanged. He may reach
-/// a goal during a run, so the save may also be rewritten with 10 € more per arrival.
+/// file with only `show_path` loads, and nothing is written while they stay unchanged. The runs end
+/// long before the first autosave and by a kill, but he may reach a goal during one, so the save may
+/// also be rewritten with 10 € more per arrival.
 #[test]
 fn settings_and_save_are_written_only_on_change() {
     if !window_tests_enabled() {
@@ -435,12 +454,26 @@ fn settings_and_save_are_written_only_on_change() {
     });
 }
 
-/// Whether `text` is the pretty save of `from` € plus 10 € for each of one or more arrivals.
+/// Whether `text` is a whole save of `from` € plus 10 € for each of one or more arrivals.
 fn earned(text: &str, from: u64) -> bool {
-    let json: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
-    json["money"].as_u64().is_some_and(|m| {
-        m > from && (m - from).is_multiple_of(10) && text == format!("{{\n  \"money\": {m}\n}}\n")
-    })
+    whole_save(text).is_some_and(|(money, _, _)| money > from && (money - from).is_multiple_of(10))
+}
+
+/// The money, position (latitude, longitude) and goal in `text`, if it is a save as the app writes
+/// it: pretty, with exactly these keys, and a goal that is a node or null.
+fn whole_save(text: &str) -> Option<(u64, (f64, f64), Option<u64>)> {
+    let json: serde_json::Value = serde_json::from_str(text).ok()?;
+    let keys: Vec<_> = json.as_object()?.keys().collect();
+    let [lat, lon] = json["position"].as_array()?.as_slice() else {
+        return None;
+    };
+    let goal = json["goal"].as_u64();
+    let whole = keys == ["goal", "money", "position"]
+        && (goal.is_some() || json["goal"].is_null())
+        && text.starts_with("{\n  \"goal\": ")
+        && text.ends_with("\n}\n");
+    let position = (lat.as_f64()?, lon.as_f64()?);
+    whole.then_some((json["money"].as_u64()?, position, goal))
 }
 
 /// The share of the pixels in `xs` by `ys` (logical; only real pixels wholly inside count) within
@@ -542,8 +575,8 @@ fn smoke_ui_shows_the_score_pill_and_never_writes_the_save() {
     assert!(chip >= 0.8, "only {chip} of the chip's top is its fill");
 }
 
-/// Normal mode reads the money in `save.json` and, when the player first reaches a goal, writes it
-/// back pretty with exactly 10 € more.
+/// Normal mode reads the money in `save.json` and, when the player first reaches a goal, writes the
+/// whole save with exactly 10 € more.
 #[test]
 fn normal_mode_saves_ten_euros_per_goal_reached() {
     if !window_tests_enabled() {
@@ -560,13 +593,99 @@ fn normal_mode_saves_ten_euros_per_goal_reached() {
     while text == seeded && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(100));
         app.assert_running();
-        text = std::fs::read_to_string(&save).unwrap_or_default();
+        // The app may be replacing the file right now.
+        text = std::fs::read_to_string(&save).unwrap_or(text);
     }
     drop(app);
-    assert_eq!(
-        text, "{\n  \"money\": 130\n}\n",
-        "no arrival saved in time?"
-    );
+    let money = whole_save(&text).map(|(money, _, _)| money);
+    assert_eq!(money, Some(130), "no arrival saved in time? {text}");
+}
+
+/// Closing the window saves the money, the player's place and his goal, and the next start goes on
+/// from there: twice in a row he keeps the goal and only walks on from where he was.
+#[cfg(windows)]
+#[test]
+fn closing_saves_and_the_next_start_resumes() {
+    if !window_tests_enabled() {
+        return;
+    }
+    use osm_walker::graph::{StreetGraph, distance_m, node_world};
+    use osm_walker::{route::snap_cells, walker, world_fraction, world_lat_lon};
+
+    let dir = seeded_dir("save_close");
+    let save = dir.join("save.json");
+    let centre = world_fraction(42.6977, 23.3219);
+    let fetcher = TileFetcher::start(dir.join("cache/tiles"));
+    let cells = snap_cells(centre, 1000.0);
+    for &tile in &cells {
+        fetcher.request(tile);
+    }
+    let mut graph = StreetGraph::default();
+    for _ in &cells {
+        let (tile, decoded) = fetcher
+            .wait(Duration::from_secs(30))
+            .expect("no answer in 30 s");
+        let cell = decoded.unwrap_or_else(|e| panic!("{tile:?}: {e}")).1;
+        graph.add_cell(cell.expect("a z14 tile builds a cell"));
+    }
+    // A goal 500 m or more away takes him 50 s at least: no arrival, and no autosave either.
+    let near = graph.nodes_within(centre, 1000.0);
+    let mut part: Vec<_> = walker::largest_part(&graph, &near).into_iter().collect();
+    let from = |n: &u64| distance_m(centre, node_world(*n));
+    part.sort_by(|a, b| from(a).total_cmp(&from(b)));
+    let at = node_world(part[0]);
+    let goal = *part
+        .iter()
+        .find(|&&n| distance_m(at, node_world(n)) >= 500.0)
+        .expect("a goal 500 m away");
+
+    let mut last = world_lat_lon(at);
+    let seed = serde_json::json!({ "money": 120, "position": [last.0, last.1], "goal": goal });
+    std::fs::write(&save, seed.to_string()).unwrap();
+    for run in 1..=2 {
+        let started = std::time::Instant::now();
+        let app = App::start(&dir, &[]);
+        app.wait_spawned();
+        std::thread::sleep(Duration::from_secs(2));
+        let status = app.close();
+        let walked_at_most = started.elapsed().as_secs_f64() * walker::SPEED_MPS;
+        assert_eq!(status.code(), Some(0), "run {run}");
+
+        let text = std::fs::read_to_string(&save).unwrap();
+        let (money, position, saved_goal) = whole_save(&text).expect(&text);
+        assert_eq!((money, saved_goal), (120, Some(goal)), "run {run}");
+        let world = |(lat, lon)| world_fraction(lat, lon);
+        let walked = distance_m(world(last), world(position));
+        assert!(
+            (1.0..=walked_at_most).contains(&walked),
+            "run {run}: {walked} m from the saved place, at most {walked_at_most} m to walk"
+        );
+        last = position;
+    }
+}
+
+/// Closing the window before the player has spawned leaves the save as it was, byte for byte.
+#[cfg(windows)]
+#[test]
+fn closing_before_the_spawn_keeps_the_save() {
+    if !window_tests_enabled() {
+        return;
+    }
+    let dir = fresh_dir("save_close_early");
+    let save = dir.join("save.json");
+    let seeded = "{\"money\":120,\"position\":[42.6977,23.3219],\"goal\":null}";
+    std::fs::write(&save, seeded).unwrap();
+    // Takes connections and never answers, so no tile arrives and he can't spawn.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy = format!("http://{}", silent.local_addr().unwrap());
+    let mut app = App::start(&dir, &[("HTTPS_PROXY", &proxy)]);
+    // Time for the first frames.
+    std::thread::sleep(Duration::from_secs(2));
+    app.assert_running();
+    assert!(app.spawned.try_recv().is_err(), "he spawned with no tiles");
+    let status = app.close();
+    assert_eq!(status.code(), Some(0));
+    assert_eq!(std::fs::read_to_string(&save).unwrap(), seeded);
 }
 
 /// Posts a left click at client pixel `at` (logical) to the app window of process `pid` (on this
@@ -633,7 +752,7 @@ fn post_to_window(pid: u32, messages: &[(u32, usize, i32)]) {
     }
     assert!(!window.is_null(), "the app opened no window");
     for &(message, w, l) in messages {
-        // SAFETY: these mouse and key messages carry plain numbers, no pointers.
+        // SAFETY: these mouse, key and close messages carry plain numbers, no pointers.
         let posted = unsafe { PostMessageW(window, message, w, l as isize) };
         assert!(posted != 0, "could not post to the app window");
         std::thread::sleep(Duration::from_millis(200));

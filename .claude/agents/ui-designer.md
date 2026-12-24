@@ -25,7 +25,7 @@ Use only the project's driver (`.claude/skills/verify-osm-walker/SKILL.md`). App
 & .claude\skills\verify-osm-walker\scripts\hidden.ps1 -Log target\verify\<run>\<name>.log -Cmd "set OSM_WALKER_SMOKE_SCREENSHOT=target\verify\<run>\<name>.png&& set OSM_WALKER_SMOKE_UI=<panel|graph|pathfind|tiles>&& target\debug\osm_walker.exe"
 ```
 
-`panel` shows the game chrome; a debug page name also opens the debug window on that page. Take at least two shots (the spawn is random, so each shows different streets and goal names) and open every PNG with Read. For mockups (HTML prototypes), screenshot them with the browser tools at 800x600.
+`panel` shows the game chrome; a debug page name also opens the debug window on that page. Take at least two shots (from a folder with no `save.json`, `-Cwd` in `shots.ps1`, the spawn is random, so each shows different streets and goal names; in the repo root they start where the user's save left off) and open every PNG with Read. For mockups (HTML prototypes), screenshot them with the browser tools at 800x600.
 
 **Assume the change looks wrong until the pictures prove otherwise.** Judge only what you see. "Different" is not "better". Compare with the before shots when you were given them.
 

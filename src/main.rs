@@ -52,6 +52,8 @@ const SMOKE_EARN_ENV: &str = "OSM_WALKER_SMOKE_EARN";
 const NEAR_GOAL_ENV: &str = "OSM_WALKER_NEAR_GOAL";
 const NEAR_GOAL_M: f64 = 50.0;
 const REVIEW_AGE: f64 = 0.6;
+/// Seconds (`get_time`) between two saves at most.
+const AUTOSAVE_S: f64 = 60.0;
 
 enum TileState {
     Loading,
@@ -107,6 +109,8 @@ fn window_conf() -> Conf {
 
 #[macroquad::main(window_conf)]
 async fn main() {
+    // The loop saves first, then exits.
+    prevent_quit();
     let fetcher = TileFetcher::start(PathBuf::from(CACHE_DIR));
     let smoke_screenshot = std::env::var(SMOKE_ENV).ok();
     let started = Instant::now();
@@ -119,10 +123,28 @@ async fn main() {
     // Decoded tiles not yet taken in.
     let mut arrived = VecDeque::new();
 
-    // The player spawns on a random node within this distance of the start, once every z14 cell
-    // in reach has loaded (or failed).
+    // Bench mode flies around the player's spawn, so it starts once he has spawned.
+    let bench_out = std::env::var_os(bench::BENCH_ENV);
+    let mut bench: Option<bench::Bench> = None;
+    // Screenshots stay comparable without the FPS counter.
+    let smoke_ui = std::env::var(SMOKE_UI_ENV)
+        .ok()
+        .filter(|_| smoke_screenshot.is_some());
+    let show_fps = (smoke_screenshot.is_none() || smoke_ui.is_some()) && bench_out.is_none();
+    let mut panel = show_fps.then(game_panel::GamePanel::load);
+    // The player's save, with the panel; smoke UI shots read it but never write it.
+    let mut save =
+        show_fps.then(|| save::SaveFile::load(save::SAVE_PATH, smoke_screenshot.is_none()));
+    let mut last_save = 0.0;
+    // Where a saved player stood and was going.
+    let resume = save
+        .as_ref()
+        .and_then(|file| Some((file.save.position?, file.save.goal)));
+
+    // A new player spawns on a random node within this distance of the start, once every z14 cell
+    // in reach has loaded (or failed); a saved one where he stood.
     const SPAWN_RADIUS_M: f64 = 1000.0;
-    let start = world_fraction(START_LAT, START_LON);
+    let start = resume.map_or(world_fraction(START_LAT, START_LON), |(at, _)| at);
     // macroquad's default seed is fixed.
     let nanos = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -131,6 +153,10 @@ async fn main() {
     rand::srand(nanos as u64);
     // The cells to wait for before spawning; None once the player has spawned.
     let mut spawn_cells = Some(route::snap_cells(start, SPAWN_RADIUS_M));
+    if let (Some(cells), Some((_, Some(goal)))) = (&mut spawn_cells, resume) {
+        // So the saved goal gets its street name at once.
+        cells.extend(route::snap_cells(node_world(goal), walker::NAME_RADIUS_M));
+    }
     let mut walker: Option<Walker> = None;
     for &tile in spawn_cells.iter().flatten() {
         request_tile(&mut tiles, &fetcher, tile);
@@ -145,18 +171,6 @@ async fn main() {
     let font = label_draw::LabelFont::load();
     let icons = label_draw::Icons::load();
     let painter = render::Painter::new();
-    // Bench mode flies around the player's spawn, so it starts once he has spawned.
-    let bench_out = std::env::var_os(bench::BENCH_ENV);
-    let mut bench: Option<bench::Bench> = None;
-    // Screenshots stay comparable without the FPS counter.
-    let smoke_ui = std::env::var(SMOKE_UI_ENV)
-        .ok()
-        .filter(|_| smoke_screenshot.is_some());
-    let show_fps = (smoke_screenshot.is_none() || smoke_ui.is_some()) && bench_out.is_none();
-    let mut panel = show_fps.then(game_panel::GamePanel::load);
-    // The player's save, with the panel; smoke UI shots read it but never write it.
-    let mut save =
-        show_fps.then(|| save::SaveFile::load(save::SAVE_PATH, smoke_screenshot.is_none()));
     let earn_review = smoke_ui.is_some() && std::env::var(SMOKE_EARN_ENV).is_ok_and(|v| v == "1");
     let near_goals = std::env::var(NEAR_GOAL_ENV).is_ok_and(|v| v == "1");
     // When (`get_time`) and where (world) he last reached a goal: the arrival feedback's clock.
@@ -183,6 +197,12 @@ async fn main() {
     let mut placement: Option<(f64, Placement)> = None;
 
     loop {
+        if is_quit_requested() {
+            if let (Some(save), Some(walker)) = (&mut save, &walker) {
+                save.store(walker);
+            }
+            std::process::exit(0);
+        }
         // At the loop top, so the bench's first frame is a whole one.
         if bench.is_none()
             && let (Some(out), Some(walker)) = (&bench_out, &walker)
@@ -319,24 +339,41 @@ async fn main() {
             graph.add_cell(cell);
         });
 
+        let failed = |tile: &TileId| matches!(tiles.get(tile), Some(TileState::Failed));
         if let Some(cells) = &spawn_cells
-            && cells.iter().all(|&tile| {
-                graph.has_cell(tile) || matches!(tiles.get(&tile), Some(TileState::Failed))
-            })
+            && cells
+                .iter()
+                .all(|tile| graph.has_cell(*tile) || failed(tile))
         {
             spawn_cells = None;
-            let mut nodes = graph.nodes_within(start, SPAWN_RADIUS_M);
-            let connected = walker::largest_part(&graph);
-            nodes.retain(|n| connected.contains(n));
-            walker = nodes.choose().copied().map(Walker::new);
+            walker = resume.and_then(|(at, goal)| Walker::resume(&graph, at, goal));
+            // His streets could not load: a random spawn would then overwrite his place.
+            let lost = walker.is_none()
+                && resume.is_some_and(|(at, _)| {
+                    route::snap_cells(at, walker::SNAP_M).iter().any(failed)
+                });
+            if walker.is_none() && !lost {
+                let mut nodes = graph.nodes_within(start, SPAWN_RADIUS_M);
+                let connected = walker::largest_part(&graph, &nodes);
+                nodes.retain(|n| connected.contains(n));
+                walker = nodes.choose().copied().map(Walker::new);
+            }
             match &walker {
                 Some(walker) => {
-                    view.center = node_world(walker.at);
+                    view.center = walker.position();
+                    last_save = now;
                     // The window tests wait for this line.
                     eprintln!("player spawned");
                 }
                 None => {
-                    eprintln!("no street node within {SPAWN_RADIUS_M} m of the start");
+                    if lost {
+                        eprintln!(
+                            "the map tiles at the saved position failed to load, so the player \
+                             did not spawn; his save is kept, start the app again to retry"
+                        );
+                    } else {
+                        eprintln!("no street node within {SPAWN_RADIUS_M} m of the start");
+                    }
                     if smoke_screenshot.is_some() || bench_out.is_some() {
                         std::process::exit(1);
                     }
@@ -365,12 +402,15 @@ async fn main() {
                 tiles.insert(tile, TileState::Loading);
                 fetcher.request(tile);
             }
-            if walker.arrived
-                && let Some(save) = &mut save
-            {
-                save.save.earn();
-                save.store();
-                earned = Some((now, walker.position()));
+            if let Some(save) = &mut save {
+                if walker.arrived {
+                    save.save.earn();
+                    earned = Some((now, walker.position()));
+                }
+                if walker.arrived || now - last_save >= AUTOSAVE_S {
+                    save.store(walker);
+                    last_save = now;
+                }
             }
             if bench.is_none() && follow {
                 view.center = walker.position();

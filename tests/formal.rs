@@ -1,17 +1,17 @@
 //! Exhaustive checks over small hand-built worlds: every cell load order for the graph merge,
-//! every road combination and point pair for the route search, and every goal pick and tile
-//! outcome for the walker. Offline; each test prints how many cases it checked.
+//! every road combination and point pair for the route search, every goal pick and tile outcome
+//! for the walker, and every point of his walks for resuming from a save. Offline; each test prints how many cases it checked.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::Instant;
 
-use osm_walker::TileId;
 use osm_walker::cell::{Cell, NodeId, RoadClass, Way, node_id};
 use osm_walker::graph::{StreetGraph, closest_point, distance_m, node_world};
 use osm_walker::mesh::GraphFilter;
 use osm_walker::pathfind::{CellState, PathSettings, run_pathfind};
 use osm_walker::route::{MAX_SEARCH_NODES, Path, Snap, Stop, find_path, snap, snap_cells};
 use osm_walker::walker::{self, State, Walker};
+use osm_walker::{TileId, world_fraction, world_lat_lon};
 
 /// The corner shared by the 2x2 block NW, NE, SW, SE, in world grid units.
 const X: i64 = 9254 * 4096;
@@ -620,6 +620,8 @@ enum Fetch {
     Failed,
 }
 
+type World = HashMap<TileId, Vec<Way>>;
+
 enum Picks {
     /// Every walkable node, as `pick_goal` with each `r`.
     Every,
@@ -659,16 +661,21 @@ struct WalkStats {
     name_tiles: usize,
 }
 
+/// `world`'s cell of `tile`; empty where the world has no ways.
+fn cell_of(world: &World, tile: TileId) -> Cell {
+    Cell {
+        places: Vec::new(),
+        tile,
+        ways: world.get(&tile).cloned().unwrap_or_default(),
+    }
+}
+
 /// The graph of the `init` tiles that start in it.
-fn initial_graph(world: &HashMap<TileId, Vec<Way>>, init: &[(TileId, CellState)]) -> StreetGraph {
+fn initial_graph(world: &World, init: &[(TileId, CellState)]) -> StreetGraph {
     let mut graph = StreetGraph::default();
     for &(tile, state) in init {
         if state == CellState::InGraph {
-            graph.add_cell(Cell {
-                places: Vec::new(),
-                tile,
-                ways: world.get(&tile).cloned().unwrap_or_default(),
-            });
+            graph.add_cell(cell_of(world, tile));
         }
     }
     graph
@@ -677,7 +684,7 @@ fn initial_graph(world: &HashMap<TileId, Vec<Way>>, init: &[(TileId, CellState)]
 /// One branch: up to 40 frames of 1.7 s, ending at his second pick. `init` tiles start
 /// InGraph or Failed, the rest not requested.
 fn walk_branch(
-    world: &HashMap<TileId, Vec<Way>>,
+    world: &World,
     init: &[(TileId, CellState)],
     limit: usize,
     start: NodeId,
@@ -685,11 +692,6 @@ fn walk_branch(
     choices: &mut Choices,
     stats: &mut WalkStats,
 ) -> bool {
-    let cell = |tile| Cell {
-        places: Vec::new(),
-        tile,
-        ways: world.get(&tile).cloned().unwrap_or_default(),
-    };
     let mut graph = initial_graph(world, init);
     let mut segments = walk_segments(&graph);
     let mut fetch: BTreeMap<(u32, u32), Fetch> = init
@@ -722,11 +724,12 @@ fn walk_branch(
             match choices.choose(if stayed { 2 } else { 3 }) {
                 0 => {
                     fetch.remove(key);
-                    graph.add_cell(cell(TileId {
+                    let tile = TileId {
                         z: 14,
                         x: key.0,
                         y: key.1,
-                    }));
+                    };
+                    graph.add_cell(cell_of(world, tile));
                     segments = walk_segments(&graph);
                 }
                 1 => {
@@ -924,7 +927,7 @@ fn walk_branch(
 
 /// Every branch of every start node in `world`, for each tile limit and each starting state
 /// (InGraph, Failed or not requested) of the 4 tiles. Returns the number of branches.
-fn walk_world(name: &str, world: HashMap<TileId, Vec<Way>>, stats: &mut WalkStats) -> usize {
+fn walk_world(name: &str, world: &World, stats: &mut WalkStats) -> usize {
     let states = [
         CellState::InGraph,
         CellState::Failed,
@@ -937,7 +940,7 @@ fn walk_world(name: &str, world: HashMap<TileId, Vec<Way>>, stats: &mut WalkStat
             .enumerate()
             .map(|(i, &t)| (t, states[code / 3usize.pow(i as u32) % 3]))
             .collect();
-        let graph = initial_graph(&world, &init);
+        let graph = initial_graph(world, &init);
         let mut starts: Vec<NodeId> = graph
             .nodes()
             .filter(|&n| walker::walkable(&graph, n))
@@ -952,7 +955,7 @@ fn walk_world(name: &str, world: HashMap<TileId, Vec<Way>>, stats: &mut WalkStat
                 let mut choices = Choices::default();
                 loop {
                     let picks = Picks::Every;
-                    if !walk_branch(&world, &init, limit, start, &picks, &mut choices, stats) {
+                    if !walk_branch(world, &init, limit, start, &picks, &mut choices, stats) {
                         capped += 1;
                     }
                     branches += 1;
@@ -967,9 +970,8 @@ fn walk_world(name: &str, world: HashMap<TileId, Vec<Way>>, stats: &mut WalkStat
     branches
 }
 
-#[test]
-fn the_walker_keeps_his_promises() {
-    let begin = Instant::now();
+/// The worlds he is checked in.
+fn worlds() -> [(&'static str, World); 5] {
     let minor = |nodes: &[(i64, i64)]| way(PLAIN, nodes);
     // Each way has an inner node besides its cut, so cuts and the corner are neither the
     // start's seeds nor the goal's ends from the far side, and must be loaded to walk past.
@@ -982,67 +984,71 @@ fn the_walker_keeps_his_promises() {
         (X + 100, Y + 100),
         (X + 200, Y + 100),
     );
+    let (cut_c, cut_d) = ((X - 100, Y), (X, Y + 100));
+    let row = |x| (x, Y - 100);
+    [
+        // W1: around through NE, cut on the NW|NE and NE/SE edges.
+        (
+            "around",
+            HashMap::from([
+                (NW, vec![minor(&[n0, n1, cut_a])]),
+                (NE, vec![minor(&[cut_a, q, cut_b])]),
+                (SE, vec![minor(&[cut_b, s0, s1])]),
+            ]),
+        ),
+        // W2: through a node on the corner, which needs NE and SW loaded.
+        (
+            "corner",
+            HashMap::from([
+                (NW, vec![minor(&[n0, n1, (X, Y)])]),
+                (SE, vec![minor(&[(X, Y), s0, s1])]),
+            ]),
+        ),
+        // W3: as W1, but the NE piece is rail.
+        (
+            "rail gap",
+            HashMap::from([
+                (NW, vec![minor(&[n0, n1, cut_a])]),
+                (NE, vec![way(("", 0, RoadClass::Rail), &[cut_a, q, cut_b])]),
+                (SE, vec![minor(&[cut_b, s0, s1])]),
+            ]),
+        ),
+        // W4: two ways, through NE and through SW, whose NW/SW cuts miss by 4 units.
+        (
+            "two ways",
+            HashMap::from([
+                (NW, vec![minor(&[n0, n1]), minor(&[cut_a, n1, cut_c])]),
+                (NE, vec![minor(&[cut_a, q, cut_b])]),
+                (SW, vec![minor(&[(X - 96, Y), (X - 50, Y + 50), cut_d])]),
+                (SE, vec![minor(&[cut_b, s0, s1]), minor(&[cut_d, s0])]),
+            ]),
+        ),
+        // W5: a rail shortcut inside NW.
+        (
+            "rail shortcut",
+            HashMap::from([
+                (
+                    NW,
+                    vec![
+                        way(("", 0, RoadClass::Footway), &[row(X - 400), row(X - 300)]),
+                        way(("", 0, RoadClass::Rail), &[row(X - 300), row(X - 200)]),
+                        way(("", 0, RoadClass::Footway), &[row(X - 200), row(X - 100)]),
+                    ],
+                ),
+                (SE, vec![minor(&[s0, s1])]),
+            ]),
+        ),
+    ]
+}
+
+#[test]
+fn the_walker_keeps_his_promises() {
+    let begin = Instant::now();
     let mut branches = 0;
     let mut stats = WalkStats::default();
-
-    // W1: around through NE, cut on the NW|NE and NE/SE edges.
-    branches += walk_world(
-        "around",
-        HashMap::from([
-            (NW, vec![minor(&[n0, n1, cut_a])]),
-            (NE, vec![minor(&[cut_a, q, cut_b])]),
-            (SE, vec![minor(&[cut_b, s0, s1])]),
-        ]),
-        &mut stats,
-    );
-    // W2: through a node on the corner, which needs NE and SW loaded.
-    branches += walk_world(
-        "corner",
-        HashMap::from([
-            (NW, vec![minor(&[n0, n1, (X, Y)])]),
-            (SE, vec![minor(&[(X, Y), s0, s1])]),
-        ]),
-        &mut stats,
-    );
-    // W3: as W1, but the NE piece is rail.
-    branches += walk_world(
-        "rail gap",
-        HashMap::from([
-            (NW, vec![minor(&[n0, n1, cut_a])]),
-            (NE, vec![way(("", 0, RoadClass::Rail), &[cut_a, q, cut_b])]),
-            (SE, vec![minor(&[cut_b, s0, s1])]),
-        ]),
-        &mut stats,
-    );
-    // W4: two ways, through NE and through SW, whose NW/SW cuts miss by 4 units.
-    let (cut_c, cut_d) = ((X - 100, Y), (X, Y + 100));
-    branches += walk_world(
-        "two ways",
-        HashMap::from([
-            (NW, vec![minor(&[n0, n1]), minor(&[cut_a, n1, cut_c])]),
-            (NE, vec![minor(&[cut_a, q, cut_b])]),
-            (SW, vec![minor(&[(X - 96, Y), (X - 50, Y + 50), cut_d])]),
-            (SE, vec![minor(&[cut_b, s0, s1]), minor(&[cut_d, s0])]),
-        ]),
-        &mut stats,
-    );
-    // W5: a rail shortcut inside NW.
-    let row = |x| (x, Y - 100);
-    branches += walk_world(
-        "rail shortcut",
-        HashMap::from([
-            (
-                NW,
-                vec![
-                    way(("", 0, RoadClass::Footway), &[row(X - 400), row(X - 300)]),
-                    way(("", 0, RoadClass::Rail), &[row(X - 300), row(X - 200)]),
-                    way(("", 0, RoadClass::Footway), &[row(X - 200), row(X - 100)]),
-                ],
-            ),
-            (SE, vec![minor(&[s0, s1])]),
-        ]),
-        &mut stats,
-    );
+    for (name, world) in worlds() {
+        branches += walk_world(name, &world, &mut stats);
+    }
     // Every way a search can end was reached; Budget has its own test below.
     assert!(
         stats.walks > 0
@@ -1101,6 +1107,152 @@ fn the_walker_drops_a_goal_over_the_search_budget() {
     assert_eq!(stats.budget, branches, "{stats:?}");
     println!(
         "the_walker_drops_a_goal_over_the_search_budget: {branches} branches in {:.2?}",
+        begin.elapsed()
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// P4: resuming from a save goes on as if the app was never closed.
+
+/// The graph with the cells of `BLOCK` whose bit is set in `mask` loaded.
+fn part_loaded(world: &World, mask: usize) -> StreetGraph {
+    let mut graph = StreetGraph::default();
+    for (i, &tile) in BLOCK.iter().enumerate() {
+        if mask >> i & 1 == 1 {
+            graph.add_cell(cell_of(world, tile));
+        }
+    }
+    graph
+}
+
+/// One frame `dt` seconds long; every tile he asks for loads at once.
+fn frame(
+    walker: &mut Walker,
+    graph: &mut StreetGraph,
+    world: &World,
+    dt: f64,
+    pick: Option<NodeId>,
+) {
+    let state = |t| {
+        if graph.has_cell(t) {
+            CellState::InGraph
+        } else {
+            CellState::NotRequested
+        }
+    };
+    for tile in walker.update(graph, state, dt, |_, _| pick) {
+        graph.add_cell(cell_of(world, tile));
+    }
+}
+
+/// Runs his search: true once he walks, false when he dropped the goal.
+fn finds_a_route(walker: &mut Walker, graph: &mut StreetGraph, world: &World) -> bool {
+    for _ in 0..20 {
+        match walker.state {
+            State::Walking { .. } => return true,
+            State::Idle => return false,
+            State::Searching { .. } => frame(walker, graph, world, 0.0, None),
+        }
+    }
+    panic!("searching too long");
+}
+
+/// Whether all cells the ends of the edge under `at` touch are loaded, as the app makes sure
+/// (within 1 km) before he spawns: a search runs past the ends of its first edge either way.
+fn street_loaded(graph: &StreetGraph, at: (f64, f64)) -> bool {
+    snap(graph, at, &walker::filter(), walker::SNAP_M)
+        .is_some_and(|s| graph.is_complete(s.edge.0) && graph.is_complete(s.edge.1))
+}
+
+#[test]
+fn a_resumed_walk_ends_as_the_saved_one_would() {
+    let begin = Instant::now();
+    const DT: f64 = 1.7;
+    // `distance_m` over a split edge does not add up to the last micrometres.
+    const MM: f64 = 1e-3;
+    // Resumed with his street loaded, with only some of it, and not at all.
+    let (mut walks, mut same, mut partly, mut off) = (0, 0, 0, 0);
+    for (name, world) in worlds() {
+        for mask in 1..16 {
+            let start_graph = part_loaded(&world, mask);
+            let nodes: Vec<NodeId> = start_graph
+                .nodes()
+                .filter(|&n| walker::walkable(&start_graph, n))
+                .collect();
+            for &start in &nodes {
+                if !street_loaded(&start_graph, node_world(start)) {
+                    continue;
+                }
+                for &goal in nodes.iter().filter(|&&n| n != start) {
+                    let mut graph = part_loaded(&world, mask);
+                    let mut walker = Walker::new(start);
+                    frame(&mut walker, &mut graph, &world, 0.0, Some(goal));
+                    let searching = walker.position();
+                    if !finds_a_route(&mut walker, &mut graph, &world) {
+                        continue;
+                    }
+                    walks += 1;
+                    // Where he was and how far he had to go: while searching, then each frame.
+                    let mut saves = vec![(searching, walker.remaining_m().unwrap())];
+                    while !walker.arrived {
+                        saves.push((walker.position(), walker.remaining_m().unwrap()));
+                        frame(&mut walker, &mut graph, &world, DT, None);
+                    }
+
+                    for (at, left) in saves {
+                        // As the save file keeps it.
+                        let (lat, lon) = world_lat_lon(at);
+                        let at = world_fraction(lat, lon);
+                        for loaded in 0..16 {
+                            let ctx = format!(
+                                "{name}, loaded {mask:04b}, {start} to {goal}, {left} m left, \
+                                 resumed with {loaded:04b}"
+                            );
+                            let mut graph = part_loaded(&world, loaded);
+                            let whole = street_loaded(&graph, at);
+                            let Some(mut resumed) = Walker::resume(&graph, at, Some(goal)) else {
+                                let mut cells = snap_cells(at, walker::SNAP_M).into_iter();
+                                assert!(cells.any(|t| !graph.has_cell(t)), "lost: {ctx}");
+                                off += 1;
+                                continue;
+                            };
+                            // The saved goal's search must not depend on it.
+                            resumed.tile_limit = 0;
+                            assert_eq!(resumed.position(), at, "{ctx}");
+                            assert!(
+                                finds_a_route(&mut resumed, &mut graph, &world),
+                                "dropped the goal: {ctx}"
+                            );
+                            assert_eq!(resumed.goal, Some(goal), "{ctx}");
+                            // Without his own cell he may snap onto a street that starts beside him.
+                            let off_by = if whole { MM } else { walker::SNAP_M };
+                            assert!(distance_m(resumed.position(), at) <= off_by, "{ctx}");
+                            let mut now = resumed.remaining_m().unwrap();
+                            if whole {
+                                assert!((now - left).abs() <= off_by, "{now} m: {ctx}");
+                                same += 1;
+                            } else {
+                                assert!(now >= left - off_by - MM, "{now} m: {ctx}");
+                                partly += 1;
+                            }
+                            while !resumed.arrived {
+                                frame(&mut resumed, &mut graph, &world, DT, None);
+                                let next = resumed.remaining_m().unwrap_or(0.0);
+                                assert!((now - next - 17.0).abs() < 1e-6 || next == 0.0, "{ctx}");
+                                now = next;
+                            }
+                            assert_eq!(resumed.at, goal, "{ctx}");
+                            assert_eq!(resumed.position(), node_world(goal), "{ctx}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(same > 0 && partly > 0 && off > 0);
+    println!(
+        "a_resumed_walk_ends_as_the_saved_one_would: {walks} walks, resumed {same} times with his \
+         street loaded, {partly} with part of it, {off} times refused, in {:.2?}",
         begin.elapsed()
     );
 }

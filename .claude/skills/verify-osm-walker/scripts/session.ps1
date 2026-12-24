@@ -10,7 +10,7 @@
 #   files (prints settings.json and debug_config.json from -Out)
 # No screenshot step: PrintWindow returns black for the OpenGL window on a hidden desktop. Pixel
 # evidence comes from smoke and bench mode, which save PNGs from the GPU themselves.
-# The app runs with -Out as its working directory, so settings.json and debug_config.json land there
+# The app runs with -Out as its working directory, so settings.json, debug_config.json and save.json land there
 # and the repo's own copies are untouched. It kills only the process it started, and exits 1 if
 # the app died before the steps finished.
 param([Parameter(Mandatory)][string]$Out, [Parameter(Mandatory)][string]$Steps,

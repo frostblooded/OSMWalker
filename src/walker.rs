@@ -8,14 +8,15 @@ use crate::cell::{NodeId, RoadClass};
 use crate::graph::{StreetGraph, closest_point, distance_m, node_world};
 use crate::mesh::GraphFilter;
 use crate::pathfind::{CellState, Loader, PathSettings, Run, Step};
-use crate::route::{Path, Stop, snap_cells};
+use crate::route::{Path, Stop, snap, snap_cells};
 use crate::{TileId, world_lat_lon};
 
 pub const SPEED_MPS: f64 = 10.0;
 /// Most z14 tiles one goal's search may request before he gives up on it.
 pub const TILE_LIMIT: usize = 200;
-/// He starts and ends on nodes, so the snaps only need to find that node's own edges.
-const SNAP_M: f64 = 1.0;
+/// He starts on a node or a saved point of an edge and ends on a node, so the snaps only need to
+/// find the edges right there.
+pub const SNAP_M: f64 = 1.0;
 
 /// Every road but rail.
 pub fn filter() -> GraphFilter {
@@ -45,12 +46,12 @@ pub fn pick_goal_in(
     (!nodes.is_empty()).then(|| nodes[r % nodes.len()])
 }
 
-/// The largest set of nodes joined by walkable links. He spawns in it: on a small fragment cut off
-/// from the other streets he would never find a route.
-pub fn largest_part(graph: &StreetGraph) -> HashSet<NodeId> {
+/// The largest set of nodes joined by walkable links that has one of `near` in it. He spawns in it:
+/// on a small fragment cut off from the other streets he would never find a route.
+pub fn largest_part(graph: &StreetGraph, near: &[NodeId]) -> HashSet<NodeId> {
     let mut seen = HashSet::new();
     let mut largest = Vec::new();
-    for start in graph.nodes().filter(|&n| walkable(graph, n)) {
+    for &start in near.iter().filter(|&&n| walkable(graph, n)) {
         if !seen.insert(start) {
             continue;
         }
@@ -100,8 +101,11 @@ pub struct GoalName {
 
 #[derive(Debug)]
 pub struct Walker {
-    /// The node he last stood on.
+    /// The node he last stood on; after `resume` the one nearest to him.
     pub at: NodeId,
+    /// Where he stands when not walking, as a world fraction: on `at`, or after `resume` anywhere
+    /// on an edge until his first arrival.
+    stands: (f64, f64),
     pub goal: Option<NodeId>,
     /// `goal_text` of the goal; `None` exactly with no goal. Worked out when it is picked and
     /// again once he walks and `name_cells` have loaded or failed.
@@ -120,12 +124,52 @@ impl Walker {
     pub fn new(at: NodeId) -> Self {
         Walker {
             at,
+            stands: node_world(at),
             goal: None,
             goal_name: None,
             name_cells: Vec::new(),
             state: State::Idle,
             tile_limit: TILE_LIMIT,
             arrived: false,
+        }
+    }
+
+    /// Goes on from a save: standing at `position`, on his way to `goal`. None when no walkable
+    /// edge is within `SNAP_M` of `position`. The route he had to `goal` may cross any number of
+    /// tiles loaded before, so its search has no tile limit.
+    pub fn resume(graph: &StreetGraph, position: (f64, f64), goal: Option<NodeId>) -> Option<Self> {
+        let (a, b) = snap(graph, position, &filter(), SNAP_M)?.edge;
+        let away = |n| distance_m(position, node_world(n));
+        let mut walker = Walker::new(if away(b) < away(a) { b } else { a });
+        walker.stands = position;
+        walker.set_goal(graph, goal, usize::MAX);
+        Some(walker)
+    }
+
+    /// Takes `goal`, names it and starts the search for a route there from where he stands,
+    /// which may request `tile_limit` tiles.
+    fn set_goal(&mut self, graph: &StreetGraph, goal: Option<NodeId>, tile_limit: usize) {
+        self.goal = goal;
+        self.goal_name = goal.map(|g| goal_text(graph, g));
+        self.name_cells = goal.map_or(Vec::new(), |g| {
+            snap_cells(node_world(g), NAME_RADIUS_M)
+                .into_iter()
+                .filter(|&t| !graph.has_cell(t))
+                .collect()
+        });
+        if let Some(goal) = goal {
+            let settings = PathSettings {
+                snap_m: SNAP_M,
+                filter: filter(),
+                tile_limit,
+            };
+            let loader = Box::new(Loader::new(settings, [self.stands, node_world(goal)]));
+            let run = Run {
+                snaps: [None, None],
+                path: None,
+                message: String::new(),
+            };
+            self.state = State::Searching { loader, run };
         }
     }
 
@@ -161,6 +205,7 @@ impl Walker {
                 *walked_m += SPEED_MPS * dt;
                 if *walked_m >= path.length_m {
                     self.at = self.goal.unwrap_or(self.at);
+                    self.stands = node_world(self.at);
                     self.state = State::Idle;
                     self.arrived = true;
                 }
@@ -168,31 +213,8 @@ impl Walker {
         }
 
         if matches!(self.state, State::Idle) {
-            self.goal = pick(graph, self.at);
-            self.goal_name = self.goal.map(|g| goal_text(graph, g));
-            self.name_cells = self.goal.map_or(Vec::new(), |g| {
-                snap_cells(node_world(g), NAME_RADIUS_M)
-                    .into_iter()
-                    .filter(|&t| state(t) != CellState::InGraph)
-                    .collect()
-            });
-            if let Some(goal) = self.goal {
-                let settings = PathSettings {
-                    snap_m: SNAP_M,
-                    filter: filter(),
-                    tile_limit: self.tile_limit,
-                };
-                let loader = Box::new(Loader::new(
-                    settings,
-                    [node_world(self.at), node_world(goal)],
-                ));
-                let run = Run {
-                    snaps: [None, None],
-                    path: None,
-                    message: String::new(),
-                };
-                self.state = State::Searching { loader, run };
-            }
+            let goal = pick(graph, self.at);
+            self.set_goal(graph, goal, self.tile_limit);
         }
 
         // Once the route search is over, the name cells load and the goal is named again.
@@ -222,7 +244,7 @@ impl Walker {
     pub fn position(&self) -> (f64, f64) {
         match &self.state {
             State::Walking { path, walked_m } => point_along(&path.points, *walked_m).0,
-            _ => node_world(self.at),
+            _ => self.stands,
         }
     }
 
@@ -477,8 +499,11 @@ mod tests {
                 way(RoadClass::Rail, "", vec![e, f]),
             ],
         )]);
-        assert_eq!(largest_part(&graph), HashSet::from([a, b, c]));
-        assert!(largest_part(&graph_of(vec![])).is_empty());
+        let all = [a, b, c, d, e, f];
+        assert_eq!(largest_part(&graph, &all), HashSet::from([a, b, c]));
+        // A larger part that is nowhere near does not count.
+        assert_eq!(largest_part(&graph, &[d, f]), HashSet::from([d, e]));
+        assert!(largest_part(&graph_of(vec![]), &all).is_empty());
     }
 
     #[test]
@@ -568,6 +593,148 @@ mod tests {
         assert!(fetch.is_empty());
         assert!(matches!(walker.state, State::Idle) && walker.goal.is_none());
         assert_eq!(walker.at, a);
+    }
+
+    /// The point `t` of the way from `a` to `b`.
+    fn between(a: NodeId, b: NodeId, t: f64) -> (f64, f64) {
+        let (a, b) = (node_world(a), node_world(b));
+        (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1))
+    }
+
+    #[test]
+    fn a_resumed_walk_goes_on_from_the_same_point() {
+        let (a, b, c) = (at(100, 100), at(600, 100), at(600, 600));
+        let graph = graph_of(vec![(
+            CELL,
+            vec![way(RoadClass::Minor, "ул. Шипка", vec![a, b, c])],
+        )]);
+        let mut saved = Walker::new(a);
+        saved.update(&graph, only_cell, 1.0, |_, _| Some(c));
+        saved.update(&graph, only_cell, 1.0, |_, _| None);
+        // Past the middle of a-b, so `b` is the nearer end.
+        saved.update(&graph, only_cell, 14.0, |_, _| None);
+        assert!(saved.position().0 > between(a, b, 0.5).0);
+
+        let mut walker = Walker::resume(&graph, saved.position(), saved.goal).expect("on a street");
+        assert_eq!(walker.position(), saved.position());
+        assert_eq!((walker.at, walker.goal), (b, Some(c)));
+        assert_eq!(walker.goal_name, saved.goal_name);
+        assert_eq!(walker.name_cells, saved.name_cells);
+        assert!(matches!(walker.state, State::Searching { .. }));
+
+        walker.update(&graph, only_cell, 1.0, |_, _| None);
+        let (left, want) = (walker.remaining_m(), saved.remaining_m());
+        assert!((left.unwrap() - want.unwrap()).abs() < 1e-6);
+        assert_eq!(walker.remaining().len(), 3);
+        for (p, q) in walker.remaining().into_iter().zip(saved.remaining()) {
+            assert!(distance_m(p, q) < 1e-6, "{p:?} vs {q:?}");
+        }
+
+        walker.update(&graph, only_cell, want.unwrap(), |_, _| None);
+        assert!(walker.arrived);
+        assert_eq!((walker.at, walker.position()), (c, node_world(c)));
+    }
+
+    #[test]
+    fn resumed_with_no_goal_he_can_reach_he_stays_where_he_stood_and_picks_one() {
+        let (a, b, c, d) = (at(100, 100), at(600, 100), at(1100, 100), at(1600, 100));
+        let graph = graph_of(vec![(
+            CELL,
+            vec![
+                way(RoadClass::Minor, "", vec![a, b]),
+                way(RoadClass::Rail, "", vec![b, c]),
+                way(RoadClass::Minor, "", vec![c, d]),
+            ],
+        )]);
+        let here = between(a, b, 0.3);
+        for unreachable in [None, Some(d), Some(at(9, 9))] {
+            let mut walker = Walker::resume(&graph, here, unreachable).expect("on a street");
+            let mut picked = None;
+            for _ in 0..3 {
+                assert_eq!(walker.position(), here, "{unreachable:?}");
+                walker.update(
+                    &graph,
+                    |t| match only_cell(t) {
+                        CellState::InGraph => CellState::InGraph,
+                        _ => CellState::Failed,
+                    },
+                    0.0,
+                    |_, from| {
+                        picked = Some(from);
+                        Some(b)
+                    },
+                );
+                if picked.is_some() {
+                    break;
+                }
+            }
+            assert_eq!(picked, Some(a), "from the nearer end: {unreachable:?}");
+            assert!(!walker.arrived);
+            walker.update(&graph, only_cell, 0.0, |_, _| None);
+            let want = distance_m(here, node_world(b));
+            assert!((walker.remaining_m().unwrap() - want).abs() < 1e-6);
+            assert!(distance_m(walker.position(), here) < 1e-6);
+        }
+    }
+
+    #[test]
+    fn he_resumes_only_on_a_walkable_edge() {
+        let (a, b, c) = (at(100, 100), at(600, 100), at(1100, 100));
+        let graph = graph_of(vec![(
+            CELL,
+            vec![
+                way(RoadClass::Minor, "", vec![a, b]),
+                way(RoadClass::Rail, "", vec![b, c]),
+            ],
+        )]);
+        assert!(Walker::resume(&graph, node_world(a), None).is_some());
+        assert!(Walker::resume(&graph, between(b, c, 0.5), None).is_none());
+        assert!(Walker::resume(&graph, node_world(at(300, 110)), None).is_none());
+        assert!(Walker::resume(&StreetGraph::default(), node_world(a), None).is_none());
+    }
+
+    #[test]
+    fn only_a_resumed_goal_may_load_past_the_tile_limit() {
+        let east = |dx| TileId {
+            x: CELL.x + dx,
+            ..CELL
+        };
+        let (a, cut) = (at(3000, 1000), at(4096, 1000));
+        let (cut2, e) = (at(8192, 1000), at(8500, 1000));
+        let graph = graph_of(vec![
+            (CELL, vec![way(RoadClass::Minor, "", vec![a, cut])]),
+            (east(2), vec![way(RoadClass::Minor, "", vec![cut2, e])]),
+        ]);
+        let state = |t| {
+            if graph.has_cell(t) {
+                CellState::InGraph
+            } else {
+                CellState::NotRequested
+            }
+        };
+        let mut walker = Walker::resume(&graph, between(a, cut, 0.5), Some(e)).unwrap();
+        walker.tile_limit = 0;
+        let fetch = walker.update(&graph, state, 0.0, |_, _| None);
+        assert_eq!(fetch, vec![east(1)]);
+        assert_eq!(walker.goal, Some(e));
+
+        // The tile fails twice: the goal is dropped, and the next one has the usual limit.
+        let failed = |t| match state(t) {
+            CellState::InGraph => CellState::InGraph,
+            _ => CellState::Failed,
+        };
+        assert_eq!(
+            walker.update(&graph, failed, 0.0, |_, _| None),
+            vec![east(1)]
+        );
+        assert!(
+            walker
+                .update(&graph, failed, 0.0, |_, _| Some(e))
+                .is_empty()
+        );
+        assert!(matches!(walker.state, State::Searching { .. }));
+        assert!(walker.update(&graph, state, 0.0, |_, _| None).is_empty());
+        assert_eq!(walker.goal, None);
     }
 
     #[test]
