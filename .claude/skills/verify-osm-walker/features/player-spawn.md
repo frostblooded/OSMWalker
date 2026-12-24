@@ -6,7 +6,7 @@ The first time the app starts, it loads the streets within 1 km of central Sofia
 
 - `spawn-node` puts the player on a street node within 1 km of the start (42.6977, 23.3219).
 - `spawn-random` puts him at a different node on each launch without a saved position (plain smoke and bench never read the save).
-- `spawn-resume` puts him back at the position in `save.json`, walking to the goal in it. The app writes the file on every arrival, every 60 s and when the window is closed.
+- `spawn-resume` puts him back at the position in `save.json`, walking to the goal in it. The app writes the file at the spawn, on every arrival, every 60 s, on Save in the [Esc menu](./esc-menu.md) and when it is closed.
 - `camera-follow` keeps the view centred on him.
 - `spawn-fail` makes smoke and bench mode exit 1 when no street node is in reach.
 
@@ -23,7 +23,7 @@ Preconditions:
 - **Launch smoke.** Start the app in smoke mode: `hidden.ps1 -Log target\verify\<run>\smoke.log -Cmd "set OSM_WALKER_SMOKE_SCREENSHOT=target\verify\<run>\smoke.png&& target\debug\osm_walker.exe"`. It exits 0 and `smoke.png` exists.
 - **See the player.** Read `smoke.png`. A blue dot (`style::PLAYER`) sits at the centre (400,300), on a street, with the map drawn around it.
 - **Randomness.** Run smoke a second time into `smoke2.png`. The map around the dot is different.
-- **Resume.** `cargo test --test live closing` with `OSM_WALKER_WINDOW_TESTS=1` closes the window, reads `save.json` and starts again from it. `session.ps1` can't show it: it kills the app, which saves nothing.
+- **Resume.** `cargo test --test live closing` with `OSM_WALKER_WINDOW_TESTS=1` closes the window, reads `save.json` and starts again from it. `session.ps1` can't show it: it kills the app, which saves nothing at that moment.
 - **Full check.** `tests/live.rs` has `app_renders_streets_in_a_window` and `smoke_spawns_the_player_at_a_random_node`. Run the live suite through `hidden.ps1` (see SKILL.md Helpers).
 
 ## Gotchas

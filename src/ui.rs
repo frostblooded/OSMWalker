@@ -105,7 +105,7 @@ pub fn pill(r: Rect) {
 }
 
 /// How a text looks: size, weight and colour.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look(pub u16, pub Weight, pub Color);
 
 /// Body text in `rgb`.
@@ -496,6 +496,69 @@ pub fn draw_score_pill(font: &LabelFont, r: Rect, amount: u64, tint: f32) {
     text(font, &amount, x, cy, look(style::TEXT));
     let euro_x = (x + amount_w + space_w).round();
     text(font, "€", euro_x, cy, look(style::TEXT_SUBTLE));
+}
+
+/// How dark the Esc menu's scrim is.
+const SCRIM_ALPHA: f32 = 0.35;
+const SAVE_LABEL: &str = "Save";
+const QUIT_LABEL: &str = "Quit";
+/// The Esc menu keeps this line's width up to 999 seconds.
+const SAVED_SAMPLE: &str = "Saved 000 seconds ago";
+const MENU_GAP: f32 = 8.0;
+const SAVE_LINE_H: f32 = 12.0;
+
+/// The Esc menu: its card in the middle of the window, the two buttons and the save line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MenuLayout {
+    pub card: Rect,
+    pub save: Rect,
+    pub quit: Rect,
+    pub line: Rect,
+}
+
+/// The buttons are equally wide, and together at least as wide as the save line.
+pub fn menu_layout(screen: Vec2, line: &(String, Look), measure: Measure) -> MenuLayout {
+    let &(ref text, Look(size, weight, _)) = line;
+    let line_w = measure(SAVED_SAMPLE, CAPTION, Weight::Regular).max(measure(text, size, weight));
+    let w = button_width(SAVE_LABEL, ButtonKind::Primary, measure)
+        .max(button_width(QUIT_LABEL, ButtonKind::Secondary, measure))
+        .max(((line_w - MENU_GAP) / 2.0).ceil());
+    let size = vec2(
+        2.0 * w + MENU_GAP + 2.0 * PAD,
+        CONTROL_H + MENU_GAP + SAVE_LINE_H + 2.0 * PAD,
+    );
+    let at = ((screen - size) / 2.0).round();
+    let card = Rect::new(at.x, at.y, size.x, size.y);
+    let inner = inset(card, PAD);
+    let save = Rect::new(inner.x, inner.y, w, CONTROL_H);
+    MenuLayout {
+        card,
+        save,
+        quit: Rect::new(save.right() + MENU_GAP, save.y, w, CONTROL_H),
+        line: Rect::new(inner.x, save.bottom() + MENU_GAP, inner.w, SAVE_LINE_H),
+    }
+}
+
+/// The Esc menu, over a scrim that dims the whole window. Save looks disabled unless `can_save`.
+pub fn draw_menu(
+    font: &LabelFont,
+    screen: Vec2,
+    menu: &MenuLayout,
+    line: &(String, Look),
+    mouse: Vec2,
+    can_save: bool,
+) {
+    let scrim = rgba(style::SCRIM, SCRIM_ALPHA);
+    draw_rectangle(0.0, 0.0, screen.x, screen.y, scrim);
+    card(menu.card);
+    let hovered = can_save && menu.save.contains(mouse);
+    button(font, menu.save, SAVE_LABEL, ButtonKind::Primary, hovered);
+    if !can_save {
+        rounded_rect(menu.save, CONTROL_RADIUS, rgba(style::SURFACE, 0.6));
+    }
+    let hovered = menu.quit.contains(mouse);
+    button(font, menu.quit, QUIT_LABEL, ButtonKind::Secondary, hovered);
+    text_centred(font, &line.0, menu.line, line.1);
 }
 
 /// How long the arrival feedback (pill tint, earn chip) lasts, in seconds.
@@ -942,6 +1005,9 @@ pub mod tests {
             SCORE_SAMPLE,
             EARN_LABEL,
             "0123456789 €",
+            SAVE_LABEL,
+            QUIT_LABEL,
+            SAVED_SAMPLE,
         ];
         for s in fixed {
             assert!(s.chars().all(is_common), "{s}");
@@ -950,7 +1016,7 @@ pub mod tests {
     }
 
     /// Noto Sans Bold's widths, near enough: 0.572 em per character, 0.26 em per space.
-    fn noto_measure(s: &str, size: u16, _: Weight) -> f32 {
+    pub fn noto_measure(s: &str, size: u16, _: Weight) -> f32 {
         let ems: f32 = s.chars().map(|c| if c == ' ' { 0.26 } else { 0.572 }).sum();
         ems * size as f32
     }
@@ -1026,6 +1092,43 @@ pub mod tests {
                 "{r:?}"
             );
         }
+    }
+
+    #[test]
+    fn menu_at_two_window_sizes_is_pinned() {
+        let line = |s: &str| (s.to_string(), caption(style::TEXT_SUBTLE));
+        let at = |screen: Vec2, s: &str| menu_layout(screen, &line(s), &noto_measure);
+        let (w800, w480) = (vec2(800.0, 600.0), vec2(480.0, 360.0));
+        let menu = at(w800, "Saved 23 seconds ago");
+        assert_eq!(
+            menu,
+            MenuLayout {
+                card: Rect::new(327.0, 264.0, 146.0, 72.0),
+                save: Rect::new(339.0, 276.0, 57.0, 28.0),
+                quit: Rect::new(404.0, 276.0, 57.0, 28.0),
+                line: Rect::new(339.0, 312.0, 122.0, 12.0),
+            }
+        );
+        // No line up to 999 seconds changes it.
+        for s in ["Saved just now", "Saved 999 seconds ago"] {
+            assert_eq!(at(w800, s), menu, "{s}");
+        }
+        assert_eq!(
+            at(w480, "Not saved yet"),
+            MenuLayout {
+                card: Rect::new(167.0, 144.0, 146.0, 72.0),
+                save: Rect::new(179.0, 156.0, 57.0, 28.0),
+                quit: Rect::new(244.0, 156.0, 57.0, 28.0),
+                line: Rect::new(179.0, 192.0, 122.0, 12.0),
+            }
+        );
+        // A longer line widens both buttons, and the card stays centred.
+        let long = at(w800, "Saved 123456 seconds ago");
+        assert!(long.card.w > menu.card.w && long.save.w == long.quit.w);
+        assert!((long.card.center() - w800 / 2.0).abs().max_element() <= 0.5);
+        assert_eq!(long.quit.x, long.save.right() + 8.0);
+        let text_w = noto_measure("Saved 123456 seconds ago", CAPTION, Weight::Regular);
+        assert!(long.line.w >= text_w && long.line.right() + PAD == long.card.right());
     }
 
     #[test]

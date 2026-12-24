@@ -6,6 +6,7 @@ mod game_panel;
 #[cfg(debug_assertions)]
 mod graph_overlay;
 mod label_draw;
+mod menu;
 mod pixel;
 mod render;
 mod save;
@@ -19,6 +20,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use macroquad::prelude::*;
 use macroquad::rand::ChooseRandom;
+use menu::Menu;
 use osm_walker::fetch::TileFetcher;
 use osm_walker::graph::{StreetGraph, node_world};
 #[cfg(debug_assertions)]
@@ -45,7 +47,8 @@ const CACHE_DIR: &str = "cache/tiles";
 const SMOKE_ENV: &str = "OSM_WALKER_SMOKE_SCREENSHOT";
 const SMOKE_TIMEOUT: Duration = Duration::from_secs(60);
 /// With smoke mode, also draw the UI (FPS, game panel, Debug pill) and wait for a route, for
-/// design screenshots. A debug page name (`graph`, `pathfind`, `tiles`) also opens the debug window on it.
+/// design screenshots. A debug page name (`graph`, `pathfind`, `tiles`) also opens the debug window on it,
+/// and `menu` the Esc menu.
 const SMOKE_UI_ENV: &str = "OSM_WALKER_SMOKE_UI";
 /// With a smoke UI shot, `1` freezes the arrival feedback (pill tint and "+10 €" chip over the
 /// player) at `REVIEW_AGE` seconds, for design review. It never credits money.
@@ -54,8 +57,13 @@ const SMOKE_EARN_ENV: &str = "OSM_WALKER_SMOKE_EARN";
 const NEAR_GOAL_ENV: &str = "OSM_WALKER_NEAR_GOAL";
 const NEAR_GOAL_M: f64 = 50.0;
 const REVIEW_AGE: f64 = 0.6;
+/// Seconds since the last save that the Esc menu shows in a smoke UI shot.
+const REVIEW_SAVE_AGE: f64 = 23.0;
 /// Seconds (`get_time`) between two saves at most.
 const AUTOSAVE_S: f64 = 60.0;
+
+/// A mouse position that hovers nothing.
+const OFF_WINDOW: Vec2 = vec2(-1.0, -1.0);
 
 enum TileState {
     Loading,
@@ -137,7 +145,13 @@ async fn main() {
     // The player's save, with the panel; smoke UI shots read it but never write it.
     let mut save =
         show_fps.then(|| save::SaveFile::load(save::SAVE_PATH, smoke_screenshot.is_none()));
+    // The last try to save (`get_time`), which paces the autosave, and the last one that worked.
     let mut last_save = 0.0;
+    let mut saved_at: Option<f64> = None;
+    let mut menu = match smoke_ui.as_deref() {
+        Some("menu") => Menu::OPENED,
+        _ => Menu::Closed,
+    };
     // Where a saved player stood and was going.
     let resume = save
         .as_ref()
@@ -247,6 +261,46 @@ async fn main() {
             panel.layout(screen_size, walker.is_some(), corners.attribution);
         }
 
+        // The Esc menu's save line and rects.
+        let menu_view = |menu: Menu, spawned: bool, saved_at: Option<f64>| {
+            let age = if smoke_screenshot.is_some() {
+                Some(REVIEW_SAVE_AGE)
+            } else {
+                saved_at.map(|at| now - at)
+            };
+            let line = menu.save_line(spawned, age);
+            (ui::menu_layout(screen_size, &line, &measure), line)
+        };
+        let pressed = is_mouse_button_pressed(MouseButton::Left);
+        #[cfg(debug_assertions)]
+        let esc_taken = debug_ui.as_ref().is_some_and(|ui| ui.wants_esc());
+        #[cfg(not(debug_assertions))]
+        let esc_taken = false;
+        let was_open = menu.is_open();
+        let mut action = None;
+        if show_fps && smoke_screenshot.is_none() {
+            let input = menu::Input {
+                esc: is_key_pressed(KeyCode::Escape) && !esc_taken,
+                enter: is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter),
+                press: pressed.then_some(mouse.into()),
+            };
+            let (layout, _) = menu_view(menu, walker.is_some(), saved_at);
+            action = menu.step(input, &layout, walker.is_some());
+        }
+        if action == Some(menu::Action::Quit) {
+            // As the window's X does: the loop top saves and exits.
+            miniquad::window::request_quit();
+        }
+        // With the menu open, or in the frame that closes it, nothing else gets any input.
+        let masked = was_open || menu.is_open();
+        let (pressed, wheel) = if masked {
+            (false, 0.0)
+        } else {
+            (pressed, mouse_wheel().1)
+        };
+        // Where the chrome sees the mouse.
+        let pointer = if masked { OFF_WINDOW } else { mouse.into() };
+
         // Every chrome rect (the debug window's from last frame): the map ignores the mouse over them.
         let mut chrome = vec![corners.attribution];
         if show_fps {
@@ -260,7 +314,14 @@ async fn main() {
             .is_some_and(|p| p.is_mouse_over(mouse.into()));
         let over_ui = over_panel || chrome.iter().any(|r| r.contains(mouse.into()));
 
-        if is_mouse_button_pressed(MouseButton::Left) {
+        if masked {
+            dragging = false;
+            #[cfg(debug_assertions)]
+            {
+                press_at = None;
+            }
+        }
+        if pressed {
             dragging = !over_ui;
             if let Some(panel) = &mut panel {
                 panel.input(mouse.into());
@@ -294,10 +355,9 @@ async fn main() {
         }
 
         last_mouse = mouse;
-        let wheel = mouse_wheel().1;
         let key_steps = key_zoom_steps(is_key_down, is_key_pressed);
 
-        if key_steps != 0.0 {
+        if key_steps != 0.0 && !masked {
             let new_zoom = (view.zoom + ZOOM_STEP * key_steps).clamp(MIN_ZOOM, MAX_ZOOM);
             view.zoom_at(new_zoom, centre, screen);
         }
@@ -335,6 +395,7 @@ async fn main() {
             graph.add_cell(cell);
         });
 
+        let mut save_now = action == Some(menu::Action::Save);
         let failed = |tile: &TileId| matches!(tiles.get(tile), Some(TileState::Failed));
         if let Some(cells) = &spawn_cells
             && cells
@@ -357,7 +418,7 @@ async fn main() {
             match &walker {
                 Some(walker) => {
                     view.center = walker.position();
-                    last_save = now;
+                    save_now = true;
                     // The window tests wait for this line.
                     eprintln!("player spawned");
                 }
@@ -378,31 +439,43 @@ async fn main() {
         }
 
         // He picks goals, waits for the tiles his route needs, and walks; the camera follows him
-        // unless the bench flies it or it is free.
+        // unless the bench flies it or it is free. The Esc menu pauses him, but not in a smoke shot,
+        // which waits for his route.
         if let Some(walker) = &mut walker {
-            let fetch = walker.update(
-                &graph,
-                |t| cell_state(&tiles, &graph, t),
-                get_frame_time() as f64,
-                |graph, from| {
-                    let near = if near_goals {
-                        graph.nodes_within(node_world(from), NEAR_GOAL_M)
-                    } else {
-                        Vec::new()
-                    };
-                    walker::pick_goal_in(graph, from, near, rand::rand() as usize)
-                        .or_else(|| walker::pick_goal(graph, from, rand::rand() as usize))
-                },
-            );
-            load(&mut tiles, &fetcher, fetch);
-            if let Some(save) = &mut save {
-                if walker.arrived {
+            if !menu.is_open() || smoke_screenshot.is_some() {
+                let fetch = walker.update(
+                    &graph,
+                    |t| cell_state(&tiles, &graph, t),
+                    get_frame_time() as f64,
+                    |graph, from| {
+                        let near = if near_goals {
+                            graph.nodes_within(node_world(from), NEAR_GOAL_M)
+                        } else {
+                            Vec::new()
+                        };
+                        walker::pick_goal_in(graph, from, near, rand::rand() as usize)
+                            .or_else(|| walker::pick_goal(graph, from, rand::rand() as usize))
+                    },
+                );
+                load(&mut tiles, &fetcher, fetch);
+                if walker.arrived
+                    && let Some(save) = &mut save
+                {
                     save.save.earn();
                     earned = Some((now, walker.position()));
                 }
-                if walker.arrived || now - last_save >= AUTOSAVE_S {
-                    save.store(walker);
-                    last_save = now;
+                save_now |= walker.arrived || now - last_save >= AUTOSAVE_S;
+            }
+            if save_now && let Some(save) = &mut save {
+                let stored = save.store(walker);
+                last_save = now;
+                if stored {
+                    saved_at = Some(now);
+                }
+                if action == Some(menu::Action::Save) {
+                    menu = Menu::Open {
+                        save_failed: !stored,
+                    };
                 }
             }
             if bench.is_none() && follow {
@@ -536,7 +609,10 @@ async fn main() {
 
                 // Only with the debug window (so not in smoke or bench mode), off it and not panning.
                 let panning = dragging && is_mouse_button_down(MouseButton::Left);
-                if let Some(ui) = debug_ui.as_ref().filter(|_| !over_ui && !panning) {
+                if let Some(ui) = debug_ui
+                    .as_ref()
+                    .filter(|_| !over_ui && !panning && !masked)
+                {
                     let hover = hit_test(&graph, &filter, &draw_view, screen, mouse_pixel);
                     hover_card = hover.map(|hover| (hover, filter, ui.rect));
                 }
@@ -552,7 +628,9 @@ async fn main() {
         // At every zoom, whatever page the debug window shows.
         #[cfg(debug_assertions)]
         if let Some(ui) = &mut debug_ui {
-            ui.pick(map_click);
+            if !masked {
+                ui.pick(map_click);
+            }
             let run = ui.pathfind.run.as_ref();
             let snaps = run.map_or(&[None, None], |run| &run.snaps);
             let path = run.and_then(|run| run.path.as_ref());
@@ -582,7 +660,7 @@ async fn main() {
         }
         ui::draw_attribution(&font, corners.attribution);
         if let (Some(panel), Some(walker)) = (&mut panel, &walker) {
-            panel.draw(&game_panel::text(walker), &font, mouse.into());
+            panel.draw(&game_panel::text(walker), &font, pointer);
         }
 
         #[cfg(debug_assertions)]
@@ -597,7 +675,22 @@ async fn main() {
                 panel: panel.as_ref().and_then(|p| p.card()),
                 attribution: corners.attribution,
             };
-            debug_ui.draw(&graph, draw_view.zoom, &counts, &font, chrome);
+            let input = ui::Input {
+                mouse: pointer,
+                pressed,
+            };
+            debug_ui.draw(&graph, draw_view.zoom, &counts, &font, chrome, input, wheel);
+        }
+
+        if menu.is_open() {
+            let spawned = walker.is_some();
+            let (layout, line) = menu_view(menu, spawned, saved_at);
+            let mouse = if smoke_screenshot.is_some() {
+                OFF_WINDOW
+            } else {
+                mouse.into()
+            };
+            ui::draw_menu(&font, screen_size, &layout, &line, mouse, spawned);
         }
 
         if let Some(path) = &smoke_screenshot {

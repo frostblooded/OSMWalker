@@ -56,6 +56,8 @@ pub const ACCENT_STRONG: u32 = 0x0b57d0;
 pub const ACCENT_TINT: u32 = 0xe8f0fe;
 /// Faked shadow layers, drawn at low alpha.
 pub const SHADOW: u32 = 0x000000;
+/// Dims the window behind the Esc menu, at `ui::SCRIM_ALPHA`.
+pub const SCRIM: u32 = 0x000000;
 /// Debug pathfind: the start and end markers, a complete route and a partial one.
 pub const PATH_START: u32 = 0x2e7d32;
 pub const PATH_END: u32 = 0xc62828;

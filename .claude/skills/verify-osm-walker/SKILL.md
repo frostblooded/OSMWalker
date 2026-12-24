@@ -8,7 +8,7 @@ description: Drive the real OSM Walker desktop app (Rust/macroquad, 800x600 logi
 The app is a single desktop window. There is no web UI, API or CLI surface. Three ways in:
 
 - **Smoke mode** (`OSM_WALKER_SMOKE_SCREENSHOT=<png>`): the app waits until the player has spawned and every tile in or within 256 px of the window is ready, saves one screenshot from the GPU (800x600 times the display scale: 1000x750 at 125%), and exits (0 ok; 1 on a failed tile, no street node near the start, or the 60 s timeout). This is the only way to get a picture of the normal view.
-- **Smoke UI** (add `OSM_WALKER_SMOKE_UI=panel` to smoke mode): also draws the FPS pill, the game panel and the Debug pill, and waits until the player has a route before the shot. A debug page name (`graph`, `pathfind`, `tiles`) also opens the debug window on that page; it is hand-drawn, so it is in the shot. Use this for every design screenshot. It starts where the `save.json` in its working directory left the player (it never writes it); with none, at random.
+- **Smoke UI** (add `OSM_WALKER_SMOKE_UI=panel` to smoke mode): also draws the FPS pill, the game panel and the Debug pill, and waits until the player has a route before the shot. A debug page name (`graph`, `pathfind`, `tiles`) also opens the debug window on that page; it is hand-drawn, so it is in the shot. `menu` shows the Esc menu over the dimmed window, its line frozen at "Saved 23 seconds ago". Use this for every design screenshot. It starts where the `save.json` in its working directory left the player (it never writes it); with none, at random.
 - **Bench mode** (`OSM_WALKER_BENCH=<txt>`): flies zoom 2 to 19 around the spawn, writes frame stats to the file and `<stem>_z13.png`, `_z14.5.png`, `_z16.png`, `_z18.png` next to it, exits 0. Add `OSM_WALKER_BENCH_OVERLAY=1` (debug build) to force the street-graph overlay on.
 - **Session** (`scripts/session.ps1`): normal mode, with posted mouse clicks at window pixels. Its proof is files and the exit state, not pixels. Screenshots of a normal-mode window come out all black (PrintWindow can't read the OpenGL surface on a hidden desktop). Smoke and bench mode hide the game panel and the debug UI, so clicks on them can only be proven by the files they write: `settings.json` (game panel), `debug_config.json` (debug UI) and `save.json` (the player).
 
@@ -46,7 +46,7 @@ Session (normal mode, clicks; the script waits for the window titled `OSM Walker
 & .claude\skills\verify-osm-walker\scripts\hidden.ps1 -Log target\verify\<run>\session.log -Cmd "powershell -NoProfile -ExecutionPolicy Bypass -File .claude\skills\verify-osm-walker\scripts\session.ps1 -Out target\verify\<run> -Steps `"wait:20;click:220,560;wait:1;files`""
 ```
 
-Steps are separated by `;`: `wait:<s>`, `click:<x>,<y>` (logical pixels at any display scale; the window is 800x600, origin top left), `files` (prints `settings.json` and `debug_config.json` from the run folder). The app runs with `target\verify\<run>` as its working directory, so in a new `<run>` it starts from defaults (no `settings.json`, `debug_config.json` or `save.json`) and never touches the repo's own copies. It is stopped by a kill, not closed, so `save.json` there holds only the last arrival or 60 s autosave. The repo's `cache\` is linked in for the session and unlinked afterwards. Wait about 20 s before the first click: the game panel shows only once the player has spawned. The script exits 1 and prints `FAILED: ...` if the window never appears or the app dies before the steps finish.
+Steps are separated by `;`: `wait:<s>`, `click:<x>,<y>` (logical pixels at any display scale; the window is 800x600, origin top left), `files` (prints `settings.json` and `debug_config.json` from the run folder). The app runs with `target\verify\<run>` as its working directory, so in a new `<run>` it starts from defaults (no `settings.json`, `debug_config.json` or `save.json`) and never touches the repo's own copies. It is stopped by a kill, not closed, so `save.json` there holds only the save made at the spawn, the last arrival or the 60 s autosave. The repo's `cache\` is linked in for the session and unlinked afterwards. Wait about 20 s before the first click: the game panel shows only once the player has spawned. The script exits 1 and prints `FAILED: ...` if the window never appears or the app dies before the steps finish.
 
 The first launch on a cold `cache\tiles` downloads from `https://tiles.openfreemap.org`; later ones read the cache.
 
@@ -76,6 +76,9 @@ Window landmarks (800x600 logical pixels, from `src/game_panel.rs`, `src/debug_u
 | Debug window close (X) | `762,38` | closes the window |
 | Debug page tabs Graph / Pathfind / Tiles | `546,76` / `638,76` / `730,76` | switch the page; writes `debug_config.json` |
 | Graph "Show roads and nodes" / Tiles "Show tiles" switch | `638,118` | toggles it; writes `debug_config.json` |
+| Esc menu, once Esc has opened it: Save / Quit | `367,290` / `432,290` | Save writes `save.json` and keeps the menu open; Quit saves and exits 0. A click outside the card (x 327-473, y 264-336) only closes the menu |
+
+`session.ps1` posts no keys, so it can't open the Esc menu: drive it with the window tests (see [`features/esc-menu.md`](features/esc-menu.md)).
 
 The debug window is hand-drawn (`src/ui.rs` `Column`) with no accessible handles. Its body starts at y 104 and lays out top-down from `src/debug_ui.rs`; read other controls' places there (or from a smoke UI shot) before you click them, and check the result through `debug_config.json`.
 

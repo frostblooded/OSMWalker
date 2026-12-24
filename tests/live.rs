@@ -92,15 +92,29 @@ impl App {
 
     /// Closes the window as its X does and waits until the app has exited by itself.
     #[cfg(windows)]
-    fn close(mut self) -> std::process::ExitStatus {
+    fn close(self) -> std::process::ExitStatus {
         post_to_window(self.child.id(), &[(0x10, 0, 0)]);
+        self.wait_exit()
+    }
+
+    /// Presses Quit in the open Esc menu and waits until the app has exited by itself. The press
+    /// alone quits, so there may be no window left to take a release.
+    #[cfg(windows)]
+    fn quit(self) -> std::process::ExitStatus {
+        let at = (290 << 16) | 432;
+        post_to_window(self.child.id(), &[(0x200, 0, at), (0x201, 1, at)]);
+        self.wait_exit()
+    }
+
+    #[cfg(windows)]
+    fn wait_exit(mut self) -> std::process::ExitStatus {
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         loop {
             if let Some(status) = self.child.try_wait().unwrap() {
                 return status;
             }
             let waiting = std::time::Instant::now() < deadline;
-            assert!(waiting, "still running 10 s after its window was closed");
+            assert!(waiting, "still running 10 s after it was closed");
             std::thread::sleep(Duration::from_millis(50));
         }
     }
@@ -402,9 +416,9 @@ fn debug_config_is_written_only_on_change() {
 
 /// The game panel's `settings.json` and the player's `save.json` (in the working directory, all
 /// builds) are read at start, a corrupt one falls back to defaults without a crash, an old settings
-/// file with only `show_path` loads, and nothing is written while they stay unchanged. The runs end
-/// long before the first autosave and by a kill, but he may reach a goal during one, so the save may
-/// also be rewritten with 10 € more per arrival.
+/// file with only `show_path` loads, and the settings are not written while they stay unchanged. The
+/// spawn writes the whole save with the money it had, and he may reach a goal during a run, which
+/// adds 10 € per arrival.
 #[test]
 fn settings_and_save_are_written_only_on_change() {
     if !window_tests_enabled() {
@@ -446,7 +460,7 @@ fn settings_and_save_are_written_only_on_change() {
                 assert_eq!(read("settings.json").as_deref(), settings, "{name}");
                 let after = read("save.json");
                 assert!(
-                    after.as_deref() == save || after.as_deref().is_some_and(|t| earned(t, money)),
+                    after.as_deref().is_some_and(|t| earned(t, money)),
                     "{name}: save.json is {after:?}"
                 );
             });
@@ -454,9 +468,9 @@ fn settings_and_save_are_written_only_on_change() {
     });
 }
 
-/// Whether `text` is a whole save of `from` € plus 10 € for each of one or more arrivals.
+/// Whether `text` is a whole save of `from` € plus 10 € for each arrival, if any.
 fn earned(text: &str, from: u64) -> bool {
-    whole_save(text).is_some_and(|(money, _, _)| money > from && (money - from).is_multiple_of(10))
+    whole_save(text).is_some_and(|(money, _, _)| money >= from && (money - from).is_multiple_of(10))
 }
 
 /// The money, position (latitude, longitude) and goal in `text`, if it is a save as the app writes
@@ -502,8 +516,8 @@ fn share_close(
 }
 
 /// Smoke UI shots show the score pill top centre with the money in `save.json`, and never write
-/// it; `OSM_WALKER_SMOKE_EARN=1` adds the arrival tint and the "+10 €" chip over the player. Plain
-/// smoke mode neither reads nor writes the save.
+/// it; `OSM_WALKER_SMOKE_EARN=1` adds the arrival tint and the "+10 €" chip over the player, and the
+/// `menu` page the Esc menu over the dimmed window. Plain smoke mode neither reads nor writes the save.
 #[test]
 fn smoke_ui_shows_the_score_pill_and_never_writes_the_save() {
     if !window_tests_enabled() {
@@ -537,16 +551,17 @@ fn smoke_ui_shows_the_score_pill_and_never_writes_the_save() {
         let bytes = std::fs::read(&path).unwrap();
         Image::from_file_with_format(&bytes, None).unwrap()
     };
-    use osm_walker::style::{ACCENT_STRONG, ACCENT_TINT, SURFACE};
+    use osm_walker::style::{ACCENT, ACCENT_STRONG, ACCENT_TINT, SURFACE};
 
     let seeded = Some("{\"money\":12345}");
     let panel = ("OSM_WALKER_SMOKE_UI", "panel");
-    let (a, b) = std::thread::scope(|s| {
+    let (a, b, menu) = std::thread::scope(|s| {
+        let menu = s.spawn(|| shot("menu", seeded, &[("OSM_WALKER_SMOKE_UI", "menu")]));
         let a = s.spawn(|| shot("a", None, &[panel]));
         let b = s.spawn(|| shot("b", seeded, &[panel, ("OSM_WALKER_SMOKE_EARN", "1")]));
         // Plain smoke: only the save matters.
         shot("c", seeded, &[]);
-        (a.join().unwrap(), b.join().unwrap())
+        (a.join().unwrap(), b.join().unwrap(), menu.join().unwrap())
     });
 
     // (A) No save: "0 €" in the 68 wide pill at x 366..434, y 12..44; its top padding is white.
@@ -573,6 +588,15 @@ fn smoke_ui_shows_the_score_pill_and_never_writes_the_save() {
     );
     let chip = share_close(&b, 380..420, 239..242, ACCENT_TINT, 12);
     assert!(chip >= 0.8, "only {chip} of the chip's top is its fill");
+
+    // The Esc menu: the card's white top padding, Save's fill left of its label, and white dimmed
+    // to 65% in the game panel's top padding.
+    let card = share_close(&menu, 340..460, 266..274, SURFACE, 4);
+    assert!(card >= 0.95, "only {card} of the menu's top is white");
+    let save = share_close(&menu, 341..350, 280..300, ACCENT, 4);
+    assert!(save >= 0.95, "only {save} of Save's left end is its fill");
+    let dimmed = share_close(&menu, 24..248, 482..490, 0xa6a6a6, 4);
+    assert!(dimmed >= 0.95, "only {dimmed} of the panel's top is dimmed");
 }
 
 /// Normal mode reads the money in `save.json` and, when the player first reaches a goal, writes the
@@ -589,31 +613,26 @@ fn normal_mode_saves_ten_euros_per_goal_reached() {
     let mut app = App::start(&dir, &[("OSM_WALKER_NEAR_GOAL", "1")]);
     // Spawn plus a walk to a goal within 50 m (a few times that by road) at 10 m/s.
     let deadline = std::time::Instant::now() + Duration::from_secs(120);
+    let money = |text: &str| whole_save(text).map(|(money, _, _)| money);
     let mut text = seeded.to_string();
-    while text == seeded && std::time::Instant::now() < deadline {
+    // The spawn already writes the whole save, with the 120 € it had.
+    while money(&text).is_none_or(|m| m == 120) && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(100));
         app.assert_running();
         // The app may be replacing the file right now.
         text = std::fs::read_to_string(&save).unwrap_or(text);
     }
     drop(app);
-    let money = whole_save(&text).map(|(money, _, _)| money);
-    assert_eq!(money, Some(130), "no arrival saved in time? {text}");
+    assert_eq!(money(&text), Some(130), "no arrival saved in time? {text}");
 }
 
-/// Closing the window saves the money, the player's place and his goal, and the next start goes on
-/// from there: twice in a row he keeps the goal and only walks on from where he was.
+/// Writes a save of 120 € to `dir` that starts him in central Sofia with a goal 500 m or more away:
+/// 50 s of walking at least, so no arrival in a short test. Returns his place and the goal.
 #[cfg(windows)]
-#[test]
-fn closing_saves_and_the_next_start_resumes() {
-    if !window_tests_enabled() {
-        return;
-    }
+fn seed_far_goal(dir: &Path) -> ((f64, f64), u64) {
     use osm_walker::graph::{StreetGraph, distance_m, node_world};
     use osm_walker::{route::snap_cells, walker, world_fraction, world_lat_lon};
 
-    let dir = seeded_dir("save_close");
-    let save = dir.join("save.json");
     let centre = world_fraction(42.6977, 23.3219);
     let fetcher = TileFetcher::start(dir.join("cache/tiles"));
     let cells = snap_cells(centre, 1000.0);
@@ -628,7 +647,6 @@ fn closing_saves_and_the_next_start_resumes() {
         let cell = decoded.unwrap_or_else(|e| panic!("{tile:?}: {e}")).1;
         graph.add_cell(cell.expect("a z14 tile builds a cell"));
     }
-    // A goal 500 m or more away takes him 50 s at least: no arrival, and no autosave either.
     let near = graph.nodes_within(centre, 1000.0);
     let mut part: Vec<_> = walker::largest_part(&graph, &near).into_iter().collect();
     let from = |n: &u64| distance_m(centre, node_world(*n));
@@ -639,23 +657,45 @@ fn closing_saves_and_the_next_start_resumes() {
         .find(|&&n| distance_m(at, node_world(n)) >= 500.0)
         .expect("a goal 500 m away");
 
-    let mut last = world_lat_lon(at);
-    let seed = serde_json::json!({ "money": 120, "position": [last.0, last.1], "goal": goal });
-    std::fs::write(&save, seed.to_string()).unwrap();
+    let at = world_lat_lon(at);
+    let seed = serde_json::json!({ "money": 120, "position": [at.0, at.1], "goal": goal });
+    std::fs::write(dir.join("save.json"), seed.to_string()).unwrap();
+    (at, goal)
+}
+
+/// Metres between two saved positions.
+#[cfg(windows)]
+fn metres((a, b): (f64, f64), (c, d): (f64, f64)) -> f64 {
+    use osm_walker::world_fraction;
+    osm_walker::graph::distance_m(world_fraction(a, b), world_fraction(c, d))
+}
+
+/// Closing the window saves the money, the player's place and his goal, and the next start goes on
+/// from there: twice in a row he keeps the goal and only walks on from where he was.
+#[cfg(windows)]
+#[test]
+fn closing_saves_and_the_next_start_resumes() {
+    if !window_tests_enabled() {
+        return;
+    }
+    use osm_walker::walker::SPEED_MPS;
+
+    let dir = seeded_dir("save_close");
+    let save = dir.join("save.json");
+    let (mut last, goal) = seed_far_goal(&dir);
     for run in 1..=2 {
         let started = std::time::Instant::now();
         let app = App::start(&dir, &[]);
         app.wait_spawned();
         std::thread::sleep(Duration::from_secs(2));
         let status = app.close();
-        let walked_at_most = started.elapsed().as_secs_f64() * walker::SPEED_MPS;
+        let walked_at_most = started.elapsed().as_secs_f64() * SPEED_MPS;
         assert_eq!(status.code(), Some(0), "run {run}");
 
         let text = std::fs::read_to_string(&save).unwrap();
         let (money, position, saved_goal) = whole_save(&text).expect(&text);
         assert_eq!((money, saved_goal), (120, Some(goal)), "run {run}");
-        let world = |(lat, lon)| world_fraction(lat, lon);
-        let walked = distance_m(world(last), world(position));
+        let walked = metres(last, position);
         assert!(
             (1.0..=walked_at_most).contains(&walked),
             "run {run}: {walked} m from the saved place, at most {walked_at_most} m to walk"
@@ -664,28 +704,145 @@ fn closing_saves_and_the_next_start_resumes() {
     }
 }
 
-/// Closing the window before the player has spawned leaves the save as it was, byte for byte.
+/// Leaving before the player has spawned, by closing the window or with the Esc menu's Quit, keeps
+/// the save as it was, byte for byte; so does the menu's Save.
 #[cfg(windows)]
 #[test]
 fn closing_before_the_spawn_keeps_the_save() {
     if !window_tests_enabled() {
         return;
     }
-    let dir = fresh_dir("save_close_early");
-    let save = dir.join("save.json");
-    let seeded = "{\"money\":120,\"position\":[42.6977,23.3219],\"goal\":null}";
-    std::fs::write(&save, seeded).unwrap();
     // Takes connections and never answers, so no tile arrives and he can't spawn.
     let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let proxy = format!("http://{}", silent.local_addr().unwrap());
-    let mut app = App::start(&dir, &[("HTTPS_PROXY", &proxy)]);
-    // Time for the first frames.
-    std::thread::sleep(Duration::from_secs(2));
+    let proxy = &format!("http://{}", silent.local_addr().unwrap());
+    let leave = |name: &str, by_menu: bool| {
+        let dir = fresh_dir(name);
+        let save = dir.join("save.json");
+        let seeded = "{\"money\":120,\"position\":[42.6977,23.3219],\"goal\":null}";
+        std::fs::write(&save, seeded).unwrap();
+        let mut app = App::start(&dir, &[("HTTPS_PROXY", proxy)]);
+        // Time for the first frames.
+        std::thread::sleep(Duration::from_secs(2));
+        app.assert_running();
+        assert!(app.spawned.try_recv().is_err(), "he spawned with no tiles");
+        let status = if by_menu {
+            press_key(app.child.id(), ESC.0, ESC.1);
+            click_window(app.child.id(), MENU_SAVE);
+            app.assert_running();
+            app.quit()
+        } else {
+            app.close()
+        };
+        assert_eq!(status.code(), Some(0), "{name}");
+        assert_eq!(std::fs::read_to_string(&save).unwrap(), seeded, "{name}");
+    };
+    std::thread::scope(|s| {
+        s.spawn(|| leave("save_close_early", false));
+        leave("save_quit_early", true);
+    });
+}
+
+/// Esc's and Enter's virtual key and scan code.
+#[cfg(windows)]
+const ESC: (usize, i32) = (0x1b, 0x01);
+#[cfg(windows)]
+const ENTER: (usize, i32) = (0x0d, 0x1c);
+/// The Esc menu's Save button (Quit is in `App::quit`): the card is centred in the window.
+#[cfg(windows)]
+const MENU_SAVE: (i32, i32) = (367, 290);
+
+/// The Esc menu: Save writes the whole save and the app goes on, with the player standing still
+/// until Esc closes the menu; Enter saves too; Quit exits with a whole save.
+#[cfg(windows)]
+#[test]
+fn esc_menu_saves_pauses_and_quits() {
+    if !window_tests_enabled() {
+        return;
+    }
+    let dir = seeded_dir("menu_save_quit");
+    let (start, goal) = seed_far_goal(&dir);
+    let read = || std::fs::read_to_string(dir.join("save.json")).unwrap();
+    let place = |text: &str| {
+        let (money, position, saved_goal) = whole_save(text).expect(text);
+        assert_eq!((money, saved_goal), (120, Some(goal)));
+        position
+    };
+    let mut app = App::start(&dir, &[]);
+    app.wait_spawned();
+    let pid = app.child.id();
+    std::thread::sleep(Duration::from_secs(1));
+
+    press_key(pid, ESC.0, ESC.1);
+    click_window(pid, MENU_SAVE);
+    let first = read();
+    let walked = metres(start, place(&first));
+    assert!(walked >= 1.0, "Save kept his place of {walked} m ago");
+    std::thread::sleep(Duration::from_secs(1));
+    click_window(pid, MENU_SAVE);
+    assert_eq!(read(), first, "he walked with the menu open");
+
+    press_key(pid, ESC.0, ESC.1);
+    std::thread::sleep(Duration::from_secs(1));
+    press_key(pid, ESC.0, ESC.1);
+    press_key(pid, ENTER.0, ENTER.1);
+    let second = read();
+    let walked = metres(place(&first), place(&second));
+    assert!(walked >= 1.0, "{walked} m walked with the menu closed");
     app.assert_running();
-    assert!(app.spawned.try_recv().is_err(), "he spawned with no tiles");
-    let status = app.close();
-    assert_eq!(status.code(), Some(0));
-    assert_eq!(std::fs::read_to_string(&save).unwrap(), seeded);
+    assert_eq!(app.quit().code(), Some(0));
+    assert_eq!(read(), second, "he walked with the menu open");
+}
+
+/// Save that fails (a folder is in the temporary file's place) leaves the app running and the
+/// file alone, and Quit exits all the same.
+#[cfg(windows)]
+#[test]
+fn esc_menu_quits_even_when_saving_fails() {
+    if !window_tests_enabled() {
+        return;
+    }
+    let dir = seeded_dir("menu_save_fails");
+    let seeded = "{\"money\":120}";
+    std::fs::write(dir.join("save.json"), seeded).unwrap();
+    std::fs::create_dir(dir.join("save.json.tmp")).unwrap();
+    let mut app = App::start(&dir, &[]);
+    app.wait_spawned();
+    press_key(app.child.id(), ESC.0, ESC.1);
+    click_window(app.child.id(), MENU_SAVE);
+    app.assert_running();
+    assert_eq!(app.quit().code(), Some(0));
+    let after = std::fs::read_to_string(dir.join("save.json")).unwrap();
+    assert_eq!(after, seeded);
+}
+
+/// While the Esc menu is open he earns nothing and nothing is saved, though his goals are only
+/// seconds away; closing it lets him go on.
+#[cfg(windows)]
+#[test]
+fn esc_menu_pauses_earning_and_saving() {
+    if !window_tests_enabled() {
+        return;
+    }
+    let dir = seeded_dir("menu_pause");
+    let mut app = App::start(&dir, &[("OSM_WALKER_NEAR_GOAL", "1")]);
+    app.wait_spawned();
+    let read = || std::fs::read_to_string(dir.join("save.json")).ok();
+    let money = |text: Option<String>| Some(whole_save(&text?)?.0);
+    press_key(app.child.id(), ESC.0, ESC.1);
+    let paused = read();
+    let before = money(paused.clone()).expect("the spawn saves");
+    std::thread::sleep(Duration::from_secs(20));
+    assert_eq!(read(), paused, "saved with the menu open");
+
+    press_key(app.child.id(), ESC.0, ESC.1);
+    let deadline = std::time::Instant::now() + Duration::from_secs(120);
+    // None: the app may be replacing the file right now.
+    while money(read()).is_none_or(|m| m == before) {
+        app.assert_running();
+        let waiting = std::time::Instant::now() < deadline;
+        assert!(waiting, "no arrival after the menu closed");
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// Posts a left click at client pixel `at` (logical) to the app window of process `pid` (on this
@@ -728,6 +885,15 @@ fn post_to_window(pid: u32, messages: &[(u32, usize, i32)]) {
         ) -> Handle;
         fn GetWindowThreadProcessId(window: Handle, pid: *mut u32) -> u32;
         fn PostMessageW(window: Handle, message: u32, w: usize, l: isize) -> i32;
+        fn SendMessageTimeoutW(
+            window: Handle,
+            message: u32,
+            w: usize,
+            l: isize,
+            flags: u32,
+            timeout_ms: u32,
+            result: *mut usize,
+        ) -> isize;
     }
 
     let title: Vec<u16> = "OSM Walker\0".encode_utf16().collect();
@@ -755,6 +921,10 @@ fn post_to_window(pid: u32, messages: &[(u32, usize, i32)]) {
         // SAFETY: these mouse, key and close messages carry plain numbers, no pointers.
         let posted = unsafe { PostMessageW(window, message, w, l as isize) };
         assert!(posted != 0, "could not post to the app window");
+        // An empty message, which returns once the app takes its messages: a slow start or frame
+        // must not put this one and the next in the same frame, where one press can hide another.
+        // SAFETY: WM_NULL carries nothing, and a null result pointer is allowed.
+        unsafe { SendMessageTimeoutW(window, 0, 0, 0, 0, 30_000, null_mut()) };
         std::thread::sleep(Duration::from_millis(200));
     }
     std::thread::sleep(Duration::from_millis(300));
@@ -858,7 +1028,8 @@ fn camera_tooltip_sits_above_the_panel_and_path_off_hides_the_guide() {
 }
 
 /// The debug window in the real app: the Debug pill opens it, a tab switches the page and saves
-/// it; a number field takes typed digits, Esc throws them away and Enter saves them.
+/// it; a number field takes typed digits, Esc throws them away and Enter saves them. Esc also
+/// cancels picking a point, and opens the menu only when the debug window has no use for it.
 #[cfg(all(windows, debug_assertions))]
 #[test]
 fn debug_window_tabs_and_number_field_keys() {
@@ -912,11 +1083,26 @@ fn debug_window_tabs_and_number_field_keys() {
         Some(257.0),
         "Enter did not save 25 + 7"
     );
+
+    // Set start, then Esc: the pick is cancelled and no menu opens, so the Graph tab works at once.
+    let on_page = |page: &str| read().unwrap().contains(&format!("\"page\": \"{page}\""));
+    let (graph_tab, pathfind_tab) = ((546, 76), (638, 76));
+    click_window(pid, (530, 138));
+    press_key(pid, ESC.0, ESC.1);
+    click_window(pid, graph_tab);
+    assert!(on_page("Graph"), "Esc opened the menu during a pick");
+    click_window(pid, pathfind_tab);
+    assert!(on_page("Pathfind"));
+    // With the pick gone Esc opens the menu: the next click on a tab only closes it.
+    press_key(pid, ESC.0, ESC.1);
+    click_window(pid, graph_tab);
+    assert!(on_page("Pathfind"), "Esc did not cancel the pick");
     app.assert_running();
 }
 
 /// Clicks on the panel's last row (bottom left) save both settings: Free and Follow pick the
-/// camera, Path toggles the route; clicks on the panel's text rows or on the map save nothing.
+/// camera, Path toggles the route; clicks on the panel's text rows, on the map or while the Esc menu
+/// is open save nothing.
 #[cfg(windows)]
 #[test]
 fn clicking_panel_controls_toggles_and_saves_them() {
@@ -945,6 +1131,13 @@ fn clicking_panel_controls_toggles_and_saves_them() {
     assert_eq!(read(), Some(saved("free", false)));
     click_window(pid, follow);
     assert_eq!(read(), Some(saved("follow", false)));
+
+    // With the Esc menu open a click outside it only closes it.
+    press_key(pid, ESC.0, ESC.1);
+    click_window(pid, path);
+    assert_eq!(read(), Some(saved("follow", false)), "clicked through");
+    click_window(pid, path);
+    assert_eq!(read(), Some(saved("follow", true)));
     app.assert_running();
 }
 

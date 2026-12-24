@@ -398,6 +398,11 @@ impl DebugUi {
         self.pathfind.step(graph, state)
     }
 
+    /// Whether Esc is this window's: it cancels a pick or leaves a number field.
+    pub fn wants_esc(&self) -> bool {
+        self.pathfind.picking.is_some() || self.focus.is_some()
+    }
+
     /// Takes this frame's input for picking: Esc or a right press cancels, `map_click` (a world
     /// point clicked on the map, if any) sets the point being picked. Call before drawing the
     /// pathfind, so a new marker shows the same frame.
@@ -435,6 +440,7 @@ impl DebugUi {
 
     /// Draws the Debug pill, or the window when open, and takes their clicks; saves the settings
     /// when they changed.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
         graph: &StreetGraph,
@@ -442,13 +448,11 @@ impl DebugUi {
         tiles: &TileCounts,
         font: &LabelFont,
         chrome: Chrome,
+        input: Input,
+        wheel: f32,
     ) {
         self.type_into_field();
         let screen = vec2(screen_width(), screen_height());
-        let input = Input {
-            mouse: mouse_position().into(),
-            pressed: is_mouse_button_pressed(MouseButton::Left),
-        };
 
         if !self.open {
             self.rect = chrome.pill;
@@ -458,7 +462,7 @@ impl DebugUi {
                 self.open = true;
             }
         } else {
-            let (measure, wheel) = (font.measurer(), mouse_wheel().1);
+            let measure = font.measurer();
             let font = Some(font);
             self.window(
                 graph, zoom, tiles, font, &measure, chrome, screen, input, wheel,

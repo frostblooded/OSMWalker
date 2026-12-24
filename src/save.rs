@@ -91,19 +91,21 @@ impl SaveFile {
     /// The only way to write the file: takes in where `walker` is and is going, and writes the
     /// whole save if it changed since it was last read or written. The file is replaced in one
     /// step, so a crash never leaves half of it; after a failed write the next call tries again.
-    pub fn store(&mut self, walker: &Walker) {
+    /// False only when the write failed.
+    pub fn store(&mut self, walker: &Walker) -> bool {
         self.save.position = Some(walker.position());
         self.save.goal = walker.goal;
         if !self.writes || self.save == self.saved {
-            return;
+            return true;
         }
         let temporary = self.path.with_extension("json.tmp");
         let written = std::fs::write(&temporary, save_json(&self.save))
             .and_then(|()| std::fs::rename(&temporary, &self.path));
-        match written {
+        match &written {
             Ok(()) => self.saved = self.save.clone(),
             Err(error) => eprintln!("could not save {}: {error}", self.path.display()),
         }
+        written.is_ok()
     }
 }
 
@@ -227,7 +229,7 @@ mod tests {
 
         let mut file = SaveFile::load(&path, true);
         file.save.earn();
-        file.store(&walker);
+        assert!(file.store(&walker), "written");
         assert_eq!(read(), Some(save_json(&at(10, None))));
         // The goal alone changed: money and position are written with it.
         walker.goal = Some(GOAL);
@@ -235,22 +237,22 @@ mod tests {
         assert_eq!(read(), Some(save_json(&at(10, Some(GOAL)))));
         assert_same(&SaveFile::load(&path, true).save, &at(10, Some(GOAL)));
         std::fs::remove_file(&path).unwrap();
-        file.store(&walker);
+        assert!(file.store(&walker), "unchanged");
         assert_eq!(read(), None, "an unchanged save was written again");
         let left: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
         assert!(left.is_empty(), "files left behind: {left:?}");
 
         let mut file = SaveFile::load(&path, false);
         file.save.earn();
-        file.store(&walker);
+        assert!(file.store(&walker), "read-only");
         assert_eq!(read(), None, "a read-only save was written");
 
         // A write that fails (a folder is in the way) is tried again.
         std::fs::create_dir(&path).unwrap();
         let mut file = SaveFile::load(&path, true);
-        file.store(&walker);
+        assert!(!file.store(&walker), "failed");
         std::fs::remove_dir(&path).unwrap();
-        file.store(&walker);
+        assert!(file.store(&walker), "tried again");
         assert_eq!(read(), Some(save_json(&at(0, Some(GOAL)))));
 
         let _ = std::fs::remove_dir_all(&dir);

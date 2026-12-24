@@ -20,6 +20,7 @@ All values are in logical pixels at the 800x600 window; Windows' display scale m
 | `ACCENT_STRONG` | `#0b57d0` | Text on `ACCENT_TINT` (armed state, arrival tint, earn chip) |
 | `ACCENT_TINT` | `#e8f0fe` | Armed button fill (waiting for a map click), arrival tint, earn chip fill |
 | `SHADOW` | `#000000` | Faked shadow layers (see Elevation) |
+| `SCRIM` | `#000000` | Dim behind the Esc menu, at 35% |
 | `PATH_START` | `#2e7d32` | Pathfind start marker and its status dot |
 | `PATH_END` | `#c62828` | Pathfind end marker and its status dot |
 | `PATH_ROUTE` | `#00796b` | Pathfind route, complete |
@@ -35,9 +36,9 @@ Noto Sans, bundled in `assets/fonts/` in three weights: Regular, SemiBold and Bo
 |---|---|---|---|
 | Title | 17 | SemiBold (goal name), Bold (money) | Goal name, money |
 | Body | 13 | Regular; SemiBold for the window title, the selected tab and the route distance | Controls, route distance and time, debug values, FPS, menu rows |
-| Caption | 11 | Regular; SemiBold uppercase with 0.06 em tracking for section headings | Section headings, attribution |
+| Caption | 11 | Regular; SemiBold uppercase with 0.06 em tracking for section headings | Section headings, attribution, the Esc menu's save line (SemiBold when a save failed) |
 
-Numbers that change (distances, FPS, counts, coordinates) use the same advance for every digit where the font allows; at least their right edge stays put (except the centred score pill, see Components).
+Numbers that change (distances, FPS, counts, coordinates) use the same advance for every digit where the font allows; at least their right edge stays put (except the centred score pill and the Esc menu's centred save line, see Components).
 
 ## Shape and spacing
 
@@ -71,7 +72,7 @@ One helper draws a rounded rect and one draws a shadowed card; every surface use
 
 **Corner pill.** `SURFACE`, radius 8, pill shadow, height 24 (FPS) or 32 (Debug button), padding 10 to 12 sideways. FPS reads "60 fps · z15.00" (the zoom always with two decimals), right-aligned, Body, `TEXT_MUTED`. Debug button: a sliders icon (three lines with knobs, `TEXT_MUTED`) and "Debug", Body, `TEXT`.
 
-**Score pill.** A corner pill (`SURFACE`, radius 8, pill shadow), 32 high, top at the 12 margin like FPS and Debug, padding 12 sideways. It reads "{amount} €" in whole euros with no separator ("0 €", "12500 €"): the amount in Title Bold `TEXT`, a space, then "€" in Title Bold `TEXT_SUBTLE`, the group centred, baseline at y 34. Width `ceil(max(width("000 €"), width(text)) + 24)`: 68 from 0 € to 999 €, wider by a digit's advance per extra digit. It is centred on the window (366, 12 at 800x600) and moves sideways only to keep 8 px from the FPS pill and the top-right chrome (Debug pill or open debug window); with no room between them it drops under the FPS pill (12, 44). Inside its minimum width the text moves by half a digit when the digit count changes, the one exception to "right edge stays put", because a centred score reads better. No hover, press or tooltip. On arrival it is tinted: the fill blends toward `ACCENT_TINT` and both inks toward `ACCENT_STRONG`, fully for 1 s, then back linearly by 1.5 s.
+**Score pill.** A corner pill (`SURFACE`, radius 8, pill shadow), 32 high, top at the 12 margin like FPS and Debug, padding 12 sideways. It reads "{amount} €" in whole euros with no separator ("0 €", "12500 €"): the amount in Title Bold `TEXT`, a space, then "€" in Title Bold `TEXT_SUBTLE`, the group centred, baseline at y 34. Width `ceil(max(width("000 €"), width(text)) + 24)`: 68 from 0 € to 999 €, wider by a digit's advance per extra digit. It is centred on the window (366, 12 at 800x600) and moves sideways only to keep 8 px from the FPS pill and the top-right chrome (Debug pill or open debug window); with no room between them it drops under the FPS pill (12, 44). Inside its minimum width the text moves by half a digit when the digit count changes, an exception to "right edge stays put", because a centred score reads better. No hover, press or tooltip. On arrival it is tinted: the fill blends toward `ACCENT_TINT` and both inks toward `ACCENT_STRONG`, fully for 1 s, then back linearly by 1.5 s.
 
 **Earn chip.** "+10 €" in Body SemiBold `ACCENT_STRONG`, 24 high, padding 10 sideways (54 wide), radius 8: pill shadow, a 1 px `ACCENT` edge and an `ACCENT_TINT` fill. Centred over the goal reached (the player at arrival), its bottom 26 above that point (halo 18 + 8) and rising 16 more, ease-out cubic, over 1.5 s. Opacity: in over 0.15 s, full until 1.0 s, out by 1.5 s; every colour, the shadow included, takes it. A second arrival restarts it.
 
@@ -79,12 +80,12 @@ One helper draws a rounded rect and one draws a shadowed card; every surface use
 
 **Button.** Height 28, radius 6, Body, padding 10 sideways.
 - Secondary: `SURFACE` fill, 1 px `CONTROL_BORDER`, `TEXT`.
-- Primary: `ACCENT` fill and border, white SemiBold text. At most one per view (Start pathfind).
+- Primary: `ACCENT` fill and border, white SemiBold text. At most one per view (Start pathfind; Save in the Esc menu, which dims everything else).
 - Armed (waiting for a map click, e.g. Set end): `ACCENT_TINT` fill, `ACCENT` border, `ACCENT_STRONG` text, label "Cancel".
 - Disabled: 40% opacity, no hover.
 - Hover: secondary darkens its fill to `TRACK`; primary darkens to `ACCENT_STRONG`.
 
-A button that would do nothing is hidden, not disabled. In a row, the button that comes and goes sits last, so the others never move sideways.
+A button that would do nothing is hidden, not disabled, except Save in the Esc menu before the player has spawned, so Quit never moves under the mouse. In a row, the button that comes and goes sits last, so the others never move sideways.
 
 **Icon button.** 28x28, no fill until hover (`TRACK`), radius 6. Close (X) and chevrons. Shows its name in a tooltip.
 
@@ -105,6 +106,8 @@ A button that would do nothing is hidden, not disabled. In a row, the button tha
 **Hover card.** A Card with Body text: title SemiBold `TEXT`, rows `TEXT_MUTED`, placed by the cursor as now.
 
 **Attribution.** `SURFACE`, top-left radius 6, padding 2x8, Caption `TEXT_MUTED`: "© OpenFreeMap © OpenMapTiles · Data © OpenStreetMap", flush bottom right.
+
+**Esc menu.** The only modal. A Card centred in the window over a `SCRIM` that dims everything, chrome included. One row of two equal buttons, 8 apart: Save (Primary) and Quit (Secondary). 8 under them the save line: Caption `TEXT_SUBTLE`, centred, "Saved 23 seconds ago"; "Could not save" in SemiBold `TEXT`. About 148x72. No title and no close button: Esc or a press outside closes it, Enter saves. Save keeps it open; Quit saves and always exits. While it is open the player stands still and nothing else takes input.
 
 ## Surfaces
 
@@ -129,4 +132,4 @@ All marks keep their pixel size at every zoom.
 - **Pathfind route:** white casing 7 under a 4 wide line, `PATH_ROUTE`, or `PATH_PARTIAL` while partial.
 - **Pathfind start and end:** white circle r 7 with a 3 wide ring in `PATH_START` or `PATH_END`; snap points are 3 r dots in the same colour with a white 1 px edge.
 
-**Order, bottom to top:** map, line labels (street names), walk route, point labels (places, water, parks, POIs), debug tile and graph overlays, goal ring or edge marker, debug pathfind, hover card, player, earn chip, chrome.
+**Order, bottom to top:** map, line labels (street names), walk route, point labels (places, water, parks, POIs), debug tile and graph overlays, goal ring or edge marker, debug pathfind, hover card, player, earn chip, chrome, scrim, Esc menu.

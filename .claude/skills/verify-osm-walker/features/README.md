@@ -31,5 +31,6 @@ Each feature file starts with an H1 title and one paragraph on the user-visible 
 - [Player spawn and camera](./player-spawn.md): the player appears on a street near the start, or where the last run left him, and the view follows him.
 - [Walk and route path](./walk-route.md): he walks to random goals, and the remaining route draws in purple.
 - [Show path toggle](./show-path.md): the game panel switch hides or shows the route, and is saved.
+- [Esc menu](./esc-menu.md): Esc dims and pauses the game and offers Save and Quit.
 - [Map across zooms](./map-zoom.md): Carto-style map rendering from z2 to z19 with labels and icons.
 - [Debug window](./debug-window.md): the Debug button, its pages and saved switches (debug builds only).

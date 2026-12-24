@@ -19,8 +19,9 @@ The app is one 800x600 (logical pixels) macroquad window (resizable). Everything
 - **Corner chrome**: FPS and zoom (top left) and the attribution (bottom right). Quiet, never competing with the panel.
 - **Map marks**: the player marker, the walk route, the goal ring or its edge marker, and the transient "+10 €" earn chip over the player on arrival. They sit on the map and must read on every Carto colour (roads, parks, water, buildings) at every zoom.
 - **Debug window**: debug builds only, top right, behind the "Debug" button. A tool for the maintainer; dense is fine, but it follows the same system.
+- **Esc menu**: window centre, only while open. The one surface that may dim the map and cover the player, because the game is paused.
 
-Map labels slide under the chrome, like roads and buildings; never hide a label because chrome covers it, or it flickers while panning. So every chrome surface is opaque. A new chrome element adds its rect to `blocked` in `src/main.rs`, which keeps the edge goal marker clear of it.
+Map labels slide under the chrome, like roads and buildings; never hide a label because chrome covers it, or it flickers while panning. So every chrome surface is opaque. A new chrome element adds its rect to `blocked` in `src/main.rs`, which keeps the edge goal marker clear of it, except the Esc menu, which lies over everything.
 
 ## Focus
 
