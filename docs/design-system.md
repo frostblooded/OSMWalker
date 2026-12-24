@@ -8,10 +8,10 @@ All values are in logical pixels at the 800x600 window; Windows' display scale m
 
 | Token | Value | Use |
 |---|---|---|
-| `SURFACE` | `#ffffff` | Cards, debug window, hover card, buttons, corner pills, score pill, attribution |
+| `SURFACE` | `#ffffff` | Cards, debug window, hover card, buttons, corner pills, score pill, goal card, attribution strip |
 | `TEXT` | `#1f2933` | Main text, values |
 | `TEXT_MUTED` | `#44505c` | Secondary values, FPS, unselected tabs |
-| `TEXT_SUBTLE` | `#5f6b77` | Section headings, units, time left (4.5:1 on white) |
+| `TEXT_SUBTLE` | `#5f6b77` | Section headings, units, time left, "near" and "in" before a goal name (4.5:1 on white) |
 | `HAIRLINE` | `#e4e7eb` | Dividers, progress track |
 | `CONTROL_BORDER` | `#cfd5dc` | Button and field borders |
 | `SWITCH_OFF` | `#8a96a3` | Switch track when off (3:1 on white) |
@@ -35,16 +35,16 @@ Noto Sans, bundled in `assets/fonts/` in three weights: Regular, SemiBold and Bo
 | Style | Size | Weight | Use |
 |---|---|---|---|
 | Title | 17 | SemiBold (goal name), Bold (money) | Goal name, money |
-| Body | 13 | Regular; SemiBold for the window title, the selected tab and the route distance | Controls, route distance and time, debug values, FPS, menu rows |
-| Caption | 11 | Regular; SemiBold uppercase with 0.06 em tracking for section headings | Section headings, attribution, the Esc menu's save line (SemiBold when a save failed) |
+| Body | 13 | Regular; SemiBold for the window title, the selected tab and the route distance | Controls, "near" and "in", route distance and time, debug values, menu rows |
+| Caption | 11 | Regular; SemiBold uppercase with 0.06 em tracking for section headings | Section headings, FPS and zoom, attribution, the Esc menu's save line (SemiBold when a save failed) |
 
-Numbers that change (distances, FPS, counts, coordinates) use the same advance for every digit where the font allows; at least their right edge stays put (except the centred score pill and the Esc menu's centred save line, see Components).
+Numbers that change (distances, FPS, counts, coordinates) use the same advance for every digit where the font allows; at least their right edge stays put (except the score pill's centred text and the Esc menu's centred save line, see Components).
 
 ## Shape and spacing
 
-- Spacing: 4, 8, 12, 16, 24 only. Card padding 12. Gap between groups 12, inside a group 6 or 8.
+- Spacing: 4, 8, 12, 16, 24 only. Card padding 12. Gap between groups 12, inside a group 6 or 8. Neighbouring surfaces of one group (money and goal) sit 8 apart.
 - Radius: card 12, corner pill 8, button and field 6, segmented track 8 and its thumb 6, switch fully round.
-- Screen margin: 12 from every window edge for cards and pills. The attribution sits flush in the bottom-right corner.
+- Screen margin: 12 from every window edge for cards and pills. The attribution strip sits flush in the bottom-right corner.
 - Hit targets: 24 high at least; buttons and fields 28.
 
 ## Display scale
@@ -61,18 +61,18 @@ The app draws at the screen's real resolution; Windows never stretches it. At 10
 
 macroquad has no blur, so shadows are faked with stacked rounded rects drawn under the card, each `SHADOW` at low alpha, offset down and grown outwards:
 
-- Card (game panel, debug window, hover card): 4 layers, offset y +1..+4, grown 1..4, alpha 0.05 each.
-- Corner pill: 2 layers, offset y +1..+2, grown 1..2, alpha 0.06 each.
+- Card (controls card, debug window, hover card): 4 layers, offset y +1..+4, grown 1..4, alpha 0.05 each.
+- Corner pill (score pill, goal card, Debug button): 2 layers, offset y +1..+2, grown 1..2, alpha 0.06 each.
 
 One helper draws a rounded rect and one draws a shadowed card; every surface uses them.
 
 ## Components
 
-**Card.** `SURFACE`, radius 12, padding 12, card shadow. Game panel 248 wide, debug window 300 wide, hover card fits its text.
+**Card.** `SURFACE`, radius 12, padding 12, card shadow. Controls card 248 wide, debug window 300 wide, hover card fits its text.
 
-**Corner pill.** `SURFACE`, radius 8, pill shadow, height 24 (FPS) or 32 (Debug button), padding 10 to 12 sideways. FPS reads "60 fps · z15.00" (the zoom always with two decimals), right-aligned, Body, `TEXT_MUTED`. Debug button: a sliders icon (three lines with knobs, `TEXT_MUTED`) and "Debug", Body, `TEXT`.
+**Corner pill.** `SURFACE`, radius 8, pill shadow, height 32, padding 10 to 12 sideways. Debug button: a sliders icon (three lines with knobs, `TEXT_MUTED`) and "Debug", Body, `TEXT`.
 
-**Score pill.** A corner pill (`SURFACE`, radius 8, pill shadow), 32 high, top at the 12 margin like FPS and Debug, padding 12 sideways. It reads "{amount} €" in whole euros with no separator ("0 €", "12500 €"): the amount in Title Bold `TEXT`, a space, then "€" in Title Bold `TEXT_SUBTLE`, the group centred, baseline at y 34. Width `ceil(max(width("000 €"), width(text)) + 24)`: 68 from 0 € to 999 €, wider by a digit's advance per extra digit. It is centred on the window (366, 12 at 800x600) and moves sideways only to keep 8 px from the FPS pill and the top-right chrome (Debug pill or open debug window); with no room between them it drops under the FPS pill (12, 44). Inside its minimum width the text moves by half a digit when the digit count changes, an exception to "right edge stays put", because a centred score reads better. No hover, press or tooltip. On arrival it is tinted: the fill blends toward `ACCENT_TINT` and both inks toward `ACCENT_STRONG`, fully for 1 s, then back linearly by 1.5 s.
+**Score pill.** A corner pill (`SURFACE`, radius 8, pill shadow), 32 high, at (12, 12), padding 12 sideways. It reads "{amount} €" in whole euros with no separator ("0 €", "12500 €"): the amount in Title Bold `TEXT`, a space, then "€" in Title Bold `TEXT_SUBTLE`, the group centred, baseline at y 34. Width `ceil(max(width("000 €"), width(text)) + 24)`: 68 from 0 € to 999 €, wider by a digit's advance per extra digit. It never moves; when it widens, the goal card beside it shifts right. Inside its minimum width the text moves by half a digit when the digit count changes, an exception to "right edge stays put", because a centred score reads better. No hover, press or tooltip. On arrival it is tinted: the fill blends toward `ACCENT_TINT` and both inks toward `ACCENT_STRONG`, fully for 1 s, then back linearly by 1.5 s.
 
 **Earn chip.** "+10 €" in Body SemiBold `ACCENT_STRONG`, 24 high, padding 10 sideways (54 wide), radius 8: pill shadow, a 1 px `ACCENT` edge and an `ACCENT_TINT` fill. Centred over the goal reached (the player at arrival), its bottom 26 above that point (halo 18 + 8) and rising 16 more, ease-out cubic, over 1.5 s. Opacity: in over 0.15 s, full until 1.0 s, out by 1.5 s; every colour, the shadow included, takes it. A second arrival restarts it.
 
@@ -89,7 +89,7 @@ A button that would do nothing is hidden, not disabled, except Save in the Esc m
 
 **Icon button.** 28x28, no fill until hover (`TRACK`), radius 6. Close (X) and chevrons. Shows its name in a tooltip.
 
-**Segmented control.** `TRACK` fill, radius 8, padding 3, equal cells 26 high. Selected cell: `SURFACE` with a 1-layer pill shadow, SemiBold `TEXT`; others `TEXT_MUTED`, or `TEXT` while hovered. Used for the debug pages and the game panel camera.
+**Segmented control.** `TRACK` fill, radius 8, padding 3, equal cells 26 high. Selected cell: `SURFACE` with a 1-layer pill shadow, SemiBold `TEXT`; others `TEXT_MUTED`, or `TEXT` while hovered. Used for the debug pages and the controls card camera.
 
 **Number field.** 52x28, 1 px `CONTROL_BORDER`, radius 6, right-aligned Body `TEXT`, unit after it in `TEXT_SUBTLE`. Focused: `ACCENT` border.
 
@@ -105,18 +105,17 @@ A button that would do nothing is hidden, not disabled, except Save in the Esc m
 
 **Hover card.** A Card with Body text: title SemiBold `TEXT`, rows `TEXT_MUTED`, placed by the cursor as now.
 
-**Attribution.** `SURFACE`, top-left radius 6, padding 2x8, Caption `TEXT_MUTED`: "© OpenFreeMap © OpenMapTiles · Data © OpenStreetMap", flush bottom right.
+**Attribution strip.** `SURFACE`, top-left radius 6, padding 2x8, 18 high, Caption `TEXT_MUTED`, flush bottom right, one line: "60 fps · z15.00" (the zoom always with two decimals), 12, then "© OpenFreeMap © OpenMapTiles · Data © OpenStreetMap". The credits never move; the FPS text is right-aligned beside them, and the strip grows left for a third FPS digit. Credits only when the window is narrower than the strip, and in plain smoke and bench mode.
 
 **Esc menu.** The only modal. A Card centred in the window over a `SCRIM` that dims everything, chrome included. One row of two equal buttons, 8 apart: Save (Primary) and Quit (Secondary). 8 under them the save line: Caption `TEXT_SUBTLE`, centred, "Saved 23 seconds ago"; "Could not save" in SemiBold `TEXT`. About 148x72. No title and no close button: Esc or a press outside closes it, Enter saves. Save keeps it open; Quit saves and always exits. While it is open the player stands still and nothing else takes input.
 
 ## Surfaces
 
-**Game panel** (bottom left, 12 in): a Card, 248x108 in every state, three rows.
-1. 16 high: a section heading left, "GOAL" (a street, a lat/lon or no goal), "GOAL NEAR" (the nearest street) or "GOAL IN" (the nearest place). Right-aligned on the same baseline: the route distance (Body SemiBold, `TEXT`) and the time left at 10 m/s (Body, `TEXT_SUBTLE`), "1.90 km · 3 min"; "<1 min" under a minute, else rounded to the nearest minute. While searching, "Finding route…" (Body, `TEXT_MUTED`) takes that place.
-2. 4 lower, 24 high: the goal name (Title SemiBold, cut with "…"), or "No goal" (Body, `TEXT_MUTED`).
-3. 8 lower, 32 high: a Follow | Free segmented control (tooltip "Camera", 4 above the card so it never covers the name) left, the "Path" switch right.
+**Goal card** (top left, 8 right of the score pill): a corner pill, 32 high, one row on one baseline: the goal ring (`TEXT` r 6, `SURFACE` centre r 2.5), 8, "near" (the nearest street) or "in" (the nearest place) in Body `TEXT_SUBTLE` when the goal has no street of its own, 8, the goal name (Title SemiBold), 12, then right-aligned the route distance (Body SemiBold, `TEXT`) and the time left at 10 m/s (Body, `TEXT_SUBTLE`), "1.90 km · 3 min"; "<1 min" under a minute, else rounded to the nearest minute. While searching, "Finding route…" (Body, `TEXT_MUTED`) takes that place. The distance and time keep a slot as wide as "00.00 km · 00 min", so the card changes width only with the goal. With no goal it holds only "No goal" (Body, `TEXT_MUTED`). It ends 8 before the Debug button or window, else 12 from the window edge. When room is short, in order: the name is cut with "…"; under 272 beside the money, the card drops to (12, 52); with under 64 left for the name, the distance and time go; under 100, the card hides. No hover, press or tooltip.
 
-**Score pill** (top centre, 12 in): the player's money, shown with the game panel once he has spawned.
+**Controls card** (bottom left, 12 in, or 8 above the attribution strip when they share columns): a Card, 248x56, one 32 high row: a Follow | Free segmented control (tooltip "Camera", 4 above the card) left, the "Path" switch right.
+
+**Score pill** (top left, 12 in): the player's money, shown with the goal and controls cards once he has spawned.
 
 **Debug window** (top right, 12 in, 300 wide, height fits its content): a Card. Header row: "Debug" Body SemiBold and a close icon button. Then the page segmented control (Graph, Pathfind, Tiles). Then the page, sections 12 apart. Every checkbox of the old window is a switch row. Filter sections (Levels, Classes, Paths with All/None buttons) sit in a collapsible "Filters" row on the Graph and Pathfind pages. The Debug corner pill is hidden while the window is open.
 

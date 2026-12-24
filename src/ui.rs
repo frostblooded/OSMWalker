@@ -92,13 +92,13 @@ pub fn shadow(r: Rect, radius: f32, layers: u32, alpha: f32) {
     }
 }
 
-/// A card: the game panel, the debug window, the hover card.
+/// A card: the controls card, the debug window, the hover card.
 pub fn card(r: Rect) {
     shadow(r, CARD_RADIUS, 4, 0.05);
     rounded_rect(r, CARD_RADIUS, hex(style::SURFACE));
 }
 
-/// A corner pill: FPS and the Debug button.
+/// A corner pill: the goal card and the Debug button.
 pub fn pill(r: Rect) {
     shadow(r, PILL_RADIUS, 2, 0.06);
     rounded_rect(r, PILL_RADIUS, hex(style::SURFACE));
@@ -128,7 +128,8 @@ pub fn text(font: &LabelFont, s: &str, x: f32, centre_y: f32, look: Look) {
     text_on(font, s, x, baseline(centre_y, look.0), look);
 }
 
-fn text_on(font: &LabelFont, s: &str, x: f32, baseline: f32, look: Look) {
+/// `s` from `x` on `baseline`, so texts of different sizes line up.
+pub fn text_on(font: &LabelFont, s: &str, x: f32, baseline: f32, look: Look) {
     let Look(size, weight, color) = look;
     let params = TextParams {
         font: Some(font.font(s, weight)),
@@ -383,47 +384,45 @@ pub fn tooltip(font: &LabelFont, at: Vec2, label: &str) {
     text(font, label, x + 8.0, y + h / 2.0, body(style::SURFACE));
 }
 
-pub const FPS_SAMPLE: &str = "00 fps · z00.00";
+/// The FPS text keeps this width: two digits, and always two zoom decimals.
+const FPS_SAMPLE: &str = "00 fps · z00.00";
 pub const DEBUG_LABEL: &str = "Debug";
 pub const ATTRIBUTION: &str = "© OpenFreeMap © OpenMapTiles · Data © OpenStreetMap";
-const FPS_H: f32 = 24.0;
-const DEBUG_H: f32 = 32.0;
+/// The score pill, the goal card and the Debug button.
+pub const PILL_H: f32 = 32.0;
 const PILL_PAD: f32 = 10.0;
 const ICON_W: f32 = 14.0;
 /// Caption text plus 2 px above and below.
 pub const ATTRIBUTION_H: f32 = 18.0;
+/// Between the FPS text and the credits.
+const FPS_GAP: f32 = 12.0;
 
-/// The fixed corner chrome: FPS pill top left, Debug pill top right, attribution bottom right.
+/// The fixed corner chrome: Debug pill top right, attribution strip bottom right.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Corners {
-    pub fps: Rect,
     pub debug: Rect,
     pub attribution: Rect,
 }
 
-pub fn corners(screen: Vec2, measure: Measure) -> Corners {
+/// The strip grows left for the `fps` text, unless the window is too narrow for both.
+pub fn corners(screen: Vec2, measure: Measure, fps: Option<&str>) -> Corners {
     let width = |s, size| measure(s, size, Weight::Regular);
-    let fps_w = (width(FPS_SAMPLE, BODY) + 2.0 * PILL_PAD).ceil();
     let debug_w = (PILL_PAD + ICON_W + 6.0 + width(DEBUG_LABEL, BODY) + 12.0).ceil();
-    let (w, h) = ((width(ATTRIBUTION, CAPTION) + 16.0).ceil(), ATTRIBUTION_H);
+    let (credits_w, h) = (credits_width(measure), ATTRIBUTION_H);
+    let w = fps
+        .map(|fps| width(FPS_SAMPLE, CAPTION).max(width(fps, CAPTION)).ceil())
+        .map(|fps_w| credits_w + FPS_GAP + fps_w)
+        .filter(|&w| w <= screen.x)
+        .unwrap_or(credits_w);
     Corners {
-        fps: Rect::new(MARGIN, MARGIN, fps_w, FPS_H),
-        debug: Rect::new(screen.x - MARGIN - debug_w, MARGIN, debug_w, DEBUG_H),
+        debug: Rect::new(screen.x - MARGIN - debug_w, MARGIN, debug_w, PILL_H),
         attribution: Rect::new(screen.x - w, screen.y - h, w, h),
     }
 }
 
-/// The FPS pill: "60 fps · z15.00", right-aligned. Two decimals always, so wheel steps don't shift it.
-pub fn draw_fps(font: &LabelFont, r: Rect, fps: u32, zoom: f64) {
-    pill(r);
-    let (label, right) = (format!("{fps} fps · z{zoom:.2}"), r.right() - PILL_PAD);
-    text_right(
-        font,
-        &label,
-        right,
-        r.y + r.h / 2.0,
-        body(style::TEXT_MUTED),
-    );
+/// The strip's width with only the credits, padding included.
+fn credits_width(measure: Measure) -> f32 {
+    (measure(ATTRIBUTION, CAPTION, Weight::Regular) + 16.0).ceil()
 }
 
 /// The Debug pill: a sliders icon and "Debug".
@@ -439,39 +438,29 @@ pub fn draw_debug_pill(font: &LabelFont, r: Rect, hovered: bool) {
     text(font, DEBUG_LABEL, x, cy, body(style::TEXT));
 }
 
-/// The attribution, flush bottom right with a rounded top-left corner.
-pub fn draw_attribution(font: &LabelFont, r: Rect) {
+/// The attribution strip, flush bottom right with a rounded top-left corner: the credits, and the
+/// `fps` text left of them when `corners` made room for it.
+pub fn draw_attribution(font: &LabelFont, r: Rect, fps: Option<&str>) {
     // Rounded top left only: the other rounded corners fall past the window edges.
     let past = Rect::new(r.x, r.y, r.w + CONTROL_RADIUS, r.h + CONTROL_RADIUS);
     rounded_rect(past, CONTROL_RADIUS, hex(style::SURFACE));
     let look = caption(style::TEXT_MUTED);
-    text(font, ATTRIBUTION, r.x + 8.0, r.y + r.h / 2.0, look);
+    let credits_w = credits_width(&font.measurer());
+    let (x, cy) = (r.right() - credits_w + 8.0, r.y + r.h / 2.0);
+    text(font, ATTRIBUTION, x, cy, look);
+    if let Some(fps) = fps.filter(|_| r.w > credits_w) {
+        text_right(font, fps, x - FPS_GAP, cy, look);
+    }
 }
 
 /// The score pill keeps this text's width from 0 € to 999 € (Noto Sans digits are tabular).
 pub const SCORE_SAMPLE: &str = "000 €";
-const SCORE_H: f32 = 32.0;
 
-/// The score pill: top centre, level with the corner pills. It moves sideways only to keep 8 px
-/// from the FPS pill and from `right_limit` (the x of the top-right chrome); with no room between
-/// them it drops under the FPS pill.
-pub fn score_pill(
-    screen: Vec2,
-    measure: Measure,
-    fps: Rect,
-    right_limit: f32,
-    amount: u64,
-) -> Rect {
+/// The score pill, top left.
+pub fn score_pill(measure: Measure, amount: u64) -> Rect {
     let width = |s: &str| measure(s, TITLE, Weight::Bold);
     let text_w = width(SCORE_SAMPLE).max(width(&format!("{amount} €")));
-    let w = (text_w + 2.0 * PAD).ceil();
-    let (lo, hi) = (fps.right() + 8.0, right_limit - 8.0 - w);
-    if lo <= hi {
-        let x = ((screen.x - w) / 2.0).round().clamp(lo, hi);
-        Rect::new(x, MARGIN, w, SCORE_H)
-    } else {
-        Rect::new(MARGIN, fps.bottom() + 8.0, w, SCORE_H)
-    }
+    Rect::new(MARGIN, MARGIN, (text_w + 2.0 * PAD).ceil(), PILL_H)
 }
 
 fn lerp(a: Color, b: Color, t: f32) -> Color {
@@ -970,10 +959,10 @@ pub mod tests {
 
     #[test]
     fn headings_are_uppercase_and_tracked() {
-        let (glyphs, w) = heading_glyphs("Goal near", &fake_measure);
+        let (glyphs, w) = heading_glyphs("1 · Points", &fake_measure);
         let text: String = glyphs.iter().map(|g| g.0.as_str()).collect();
-        assert_eq!(text, "GOAL NEAR");
-        assert!(w > fake_measure("GOAL NEAR", CAPTION, Weight::SemiBold));
+        assert_eq!(text, "1 · POINTS");
+        assert!(w > fake_measure("1 · POINTS", CAPTION, Weight::SemiBold));
     }
 
     #[test]
@@ -994,9 +983,8 @@ pub mod tests {
             FPS_SAMPLE,
             DEBUG_LABEL,
             "Finding route…",
-            "GOAL",
-            "GOAL NEAR",
-            "GOAL IN",
+            "near",
+            "in",
             "No goal",
             "0123456789 <· min km",
             "Levels · Classes · Paths",
@@ -1021,76 +1009,11 @@ pub mod tests {
         ems * size as f32
     }
 
-    /// The open debug window's left edge.
-    #[cfg(debug_assertions)]
-    fn window_x(screen: Vec2) -> Option<f32> {
-        let c = corners(screen, &noto_measure);
-        let chrome = crate::debug_ui::Chrome {
-            pill: c.debug,
-            panel: None,
-            attribution: c.attribution,
-        };
-        Some(crate::debug_ui::window_rect(screen, 600.0, &chrome).x)
-    }
-
-    /// Release builds have no debug window.
-    #[cfg(not(debug_assertions))]
-    fn window_x(_: Vec2) -> Option<f32> {
-        None
-    }
-
-    /// The release build has no top-right chrome: its limit keeps the pill `MARGIN` from the edge.
-    fn release_limit(screen: Vec2) -> f32 {
-        screen.x - MARGIN + 8.0
-    }
-
     #[test]
-    fn score_pill_at_800x600_is_pinned() {
-        let screen = vec2(800.0, 600.0);
-        let c = corners(screen, &noto_measure);
-        let pill = |limit, amount| score_pill(screen, &noto_measure, c.fps, limit, amount);
-        for limit in [Some(c.debug.x), window_x(screen)].into_iter().flatten() {
-            for amount in [0, 10, 999] {
-                assert_eq!(pill(limit, amount), Rect::new(366.0, 12.0, 68.0, 32.0));
-            }
-            assert_eq!(pill(limit, 1000), Rect::new(361.0, 12.0, 78.0, 32.0));
-            assert_eq!(pill(limit, 12345), Rect::new(357.0, 12.0, 87.0, 32.0));
-            for amount in [0, 1000, 12345] {
-                let r = pill(limit, amount);
-                assert!(
-                    r.x >= c.fps.right() + 8.0 && r.right() + 8.0 <= limit,
-                    "{r:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn score_pill_clamps_and_falls_back() {
-        let at = |screen: Vec2, limit| {
-            let fps = corners(screen, &noto_measure).fps;
-            score_pill(screen, &noto_measure, fps, limit, 0)
-        };
-        let (w800, w480) = (vec2(800.0, 600.0), vec2(480.0, 360.0));
-        assert_eq!(
-            at(w800, release_limit(w800)),
-            Rect::new(366.0, 12.0, 68.0, 32.0)
-        );
-        let closed = corners(w480, &noto_measure).debug.x;
-        assert_eq!(at(w480, closed), Rect::new(206.0, 12.0, 68.0, 32.0));
-        let (w640, w380) = (vec2(640.0, 600.0), vec2(380.0, 600.0));
-        if let (Some(x640), Some(x380)) = (window_x(w640), window_x(w380)) {
-            assert_eq!(at(w640, x640), Rect::new(252.0, 12.0, 68.0, 32.0));
-            // No room between the FPS pill and the window: under the FPS pill.
-            assert_eq!(at(w380, x380), Rect::new(12.0, 44.0, 68.0, 32.0));
-        }
-        let limits = [Some(closed), Some(release_limit(w480)), window_x(w480)];
-        for limit in limits.into_iter().flatten() {
-            let r = at(w480, limit);
-            assert!(
-                r.x >= 0.0 && r.y >= 0.0 && r.right() <= w480.x && r.bottom() <= w480.y,
-                "{r:?}"
-            );
+    fn score_pill_widens_only_past_three_digits() {
+        for (amount, w) in [(0, 68.0), (999, 68.0), (1000, 78.0), (12345, 87.0)] {
+            let r = score_pill(&noto_measure, amount);
+            assert_eq!(r, Rect::new(12.0, 12.0, w, 32.0), "{amount}");
         }
     }
 
@@ -1161,26 +1084,45 @@ pub mod tests {
 
     #[test]
     fn corners_stay_on_screen_and_apart() {
-        for screen in [vec2(800.0, 600.0), vec2(480.0, 360.0)] {
-            let c = corners(screen, &fake_measure);
-            let all = [c.fps, c.debug, c.attribution];
-            let bounds = Rect::new(0.0, 0.0, screen.x, screen.y);
-            for r in all {
-                assert!(
-                    r.x >= 0.0 && r.y >= 0.0 && r.right() <= bounds.w && r.bottom() <= bounds.h,
-                    "{r:?}"
-                );
+        for screen in [vec2(800.0, 600.0), vec2(480.0, 360.0), vec2(330.0, 360.0)] {
+            for fps in [None, Some("60 fps · z15.00"), Some("144 fps · z15.00")] {
+                let c = corners(screen, &fake_measure, fps);
+                for r in [c.debug, c.attribution] {
+                    assert!(
+                        r.x >= 0.0 && r.y >= 0.0 && r.right() <= screen.x && r.bottom() <= screen.y,
+                        "{r:?}"
+                    );
+                }
+                assert!(!c.debug.overlaps(&c.attribution));
+                assert_eq!(c.attribution.right(), screen.x);
+                assert_eq!(c.attribution.bottom(), screen.y);
             }
-            assert!(!c.fps.overlaps(&c.debug) && !c.debug.overlaps(&c.attribution));
-            assert_eq!(c.attribution.right(), screen.x);
-            assert_eq!(c.attribution.bottom(), screen.y);
         }
         // The old Debug button click still lands on the pill.
         assert!(
-            corners(vec2(800.0, 600.0), &fake_measure)
+            corners(vec2(800.0, 600.0), &fake_measure, None)
                 .debug
                 .contains(vec2(766.0, 16.0))
         );
+    }
+
+    /// The credits hang off the strip's right edge, so the strip may only ever grow left.
+    #[test]
+    fn the_attribution_strip_grows_left_for_the_fps() {
+        let strip = |w: f32, fps| corners(vec2(w, 600.0), &fake_measure, fps).attribution;
+        let credits = strip(800.0, None);
+        let two = strip(800.0, Some("9 fps · z2.00"));
+        assert_eq!(two, strip(800.0, Some("60 fps · z15.00")));
+        let three = strip(800.0, Some("144 fps · z15.00"));
+        for (r, fps) in [(two, "60 fps · z15.00"), (three, "144 fps · z15.00")] {
+            assert_eq!((r.right(), r.y, r.h), (800.0, credits.y, credits.h));
+            // 8 px of padding, the text, then 12 to the credits' own 8 px padding.
+            let fps_w = fake_measure(fps, CAPTION, Weight::Regular).ceil();
+            assert_eq!(r.w, credits.w + 12.0 + fps_w);
+        }
+        // Too narrow for both: only the credits.
+        assert_eq!(strip(two.w, Some("60 fps · z15.00")).w, two.w);
+        assert_eq!(strip(two.w - 1.0, Some("60 fps · z15.00")).w, credits.w);
     }
 
     #[test]

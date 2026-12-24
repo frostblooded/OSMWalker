@@ -515,7 +515,7 @@ fn share_close(
     near as f32 / band.len() as f32
 }
 
-/// Smoke UI shots show the score pill top centre with the money in `save.json`, and never write
+/// Smoke UI shots show the score pill top left with the money in `save.json`, and never write
 /// it; `OSM_WALKER_SMOKE_EARN=1` adds the arrival tint and the "+10 €" chip over the player, and the
 /// `menu` page the Esc menu over the dimmed window. Plain smoke mode neither reads nor writes the save.
 #[test]
@@ -564,24 +564,30 @@ fn smoke_ui_shows_the_score_pill_and_never_writes_the_save() {
         (a.join().unwrap(), b.join().unwrap(), menu.join().unwrap())
     });
 
-    // (A) No save: "0 €" in the 68 wide pill at x 366..434, y 12..44; its top padding is white.
-    let white = share_close(&a, 374..426, 14..17, SURFACE, 16);
+    // (A) No save: "0 €" in the 68 wide pill at x 12..80, y 12..44; its top padding is white.
+    let white = share_close(&a, 20..72, 14..17, SURFACE, 16);
     assert!(white >= 0.8, "only {white} of the pill's top is white");
-    // The game panel's card is 108 high: its top padding is white, the map above it is not.
-    let card = share_close(&a, 24..248, 482..490, SURFACE, 4);
-    assert!(card >= 0.95, "only {card} of the panel's top is white");
-    let above = share_close(&a, 24..248, 440..470, SURFACE, 4);
-    assert!(above < 0.9, "{above} of the map above the panel is white");
+    // The goal card, 8 right of it: at least 72 wide, its top padding is white too.
+    let goal = share_close(&a, 96..152, 14..17, SURFACE, 16);
+    assert!(goal >= 0.8, "only {goal} of the goal card's top is white");
+    // The controls card is 56 high: its top padding is white, the map above it is not.
+    let card = share_close(&a, 24..248, 534..542, SURFACE, 4);
+    assert!(card >= 0.95, "only {card} of the controls' top is white");
+    let above = share_close(&a, 24..248, 492..522, SURFACE, 4);
+    assert!(
+        above < 0.9,
+        "{above} of the map above the controls is white"
+    );
 
-    // (B) 12345 € widens the pill to 87 (x 357..444); the arrival frozen at 0.6 s tints it, and
+    // (B) 12345 € widens the pill to 87 (x 12..99); the arrival frozen at 0.6 s tints it, and
     // the chip over the player (centre 400, 300) is at y 237..261.
-    for xs in [359..362, 439..442] {
+    for xs in [14..17, 94..97] {
         let tint = share_close(&b, xs.clone(), 20..36, ACCENT_TINT, 12);
         assert!(tint >= 0.8, "only {tint} of x {xs:?} is the arrival tint");
     }
-    let outside = share_close(&b, 350..354, 20..36, ACCENT_TINT, 12);
-    assert!(outside < 0.2, "{outside} of x 350..354 is tinted");
-    let strong = share_close(&b, 357..444, 12..44, ACCENT_STRONG, 40) * (87.0 * 32.0);
+    let outside = share_close(&b, 101..105, 20..36, ACCENT_TINT, 12);
+    assert!(outside < 0.2, "{outside} of x 101..105 is tinted");
+    let strong = share_close(&b, 12..99, 12..44, ACCENT_STRONG, 40) * (87.0 * 32.0);
     assert!(
         strong >= 30.0,
         "only {strong} ACCENT_STRONG pixels in the pill"
@@ -590,13 +596,16 @@ fn smoke_ui_shows_the_score_pill_and_never_writes_the_save() {
     assert!(chip >= 0.8, "only {chip} of the chip's top is its fill");
 
     // The Esc menu: the card's white top padding, Save's fill left of its label, and white dimmed
-    // to 65% in the game panel's top padding.
+    // to 65% in the controls card's top padding.
     let card = share_close(&menu, 340..460, 266..274, SURFACE, 4);
     assert!(card >= 0.95, "only {card} of the menu's top is white");
     let save = share_close(&menu, 341..350, 280..300, ACCENT, 4);
     assert!(save >= 0.95, "only {save} of Save's left end is its fill");
-    let dimmed = share_close(&menu, 24..248, 482..490, 0xa6a6a6, 4);
-    assert!(dimmed >= 0.95, "only {dimmed} of the panel's top is dimmed");
+    let dimmed = share_close(&menu, 24..248, 534..542, 0xa6a6a6, 4);
+    assert!(
+        dimmed >= 0.95,
+        "only {dimmed} of the controls' top is dimmed"
+    );
 }
 
 /// Normal mode reads the money in `save.json` and, when the player first reaches a goal, writes the
@@ -959,11 +968,11 @@ fn serve_proxy(listener: std::net::TcpListener) {
     });
 }
 
-/// With the mouse on the camera control, its "Camera" tooltip is drawn just above the panel's
-/// card, not over the goal name. The same shot has Path off: no route, goal ring or edge marker.
+/// With the mouse on the camera control, its "Camera" tooltip is drawn just above the controls
+/// card. The same shot has Path off: no route, goal ring or edge marker.
 #[cfg(windows)]
 #[test]
-fn camera_tooltip_sits_above_the_panel_and_path_off_hides_the_guide() {
+fn camera_tooltip_sits_above_the_controls_and_path_off_hides_the_guide() {
     if !window_tests_enabled() {
         return;
     }
@@ -998,16 +1007,16 @@ fn camera_tooltip_sits_above_the_panel_and_path_off_hides_the_guide() {
 
     let bytes = std::fs::read(&screenshot).unwrap();
     let image = Image::from_file_with_format(&bytes, None).unwrap();
-    // 62 wide around x 88, y 452..476; the card starts at 480. Its rows above and below the word.
-    for ys in [453..456, 472..475] {
+    // 62 wide around x 88, y 504..528; the card starts at 532. Its rows above and below the word.
+    for ys in [505..508, 524..527] {
         let dark = share_close(&image, 63..113, ys.clone(), TEXT, 8);
         assert!(dark >= 0.95, "only {dark} of y {ys:?} is the tooltip");
     }
-    let gap = share_close(&image, 63..113, 477..479, TEXT, 8);
+    let gap = share_close(&image, 63..113, 529..531, TEXT, 8);
     assert!(gap < 0.1, "{gap} of the gap over the card is tooltip");
 
-    // The map clear of the chrome (panel and tooltip, pills, attribution).
-    let on_map = |x: i32, y: i32| (45..450).contains(&y) || (270..480).contains(&x) && y >= 45;
+    // The map clear of the chrome (top row, controls and tooltip, attribution).
+    let on_map = |x: i32, y: i32| (45..500).contains(&y) || x >= 270 && (45..580).contains(&y);
     let data = image.get_image_data();
     let scale = scale(&image);
     let logical = |real: usize| (real as f32 / scale) as i32;
@@ -1100,9 +1109,9 @@ fn debug_window_tabs_and_number_field_keys() {
     app.assert_running();
 }
 
-/// Clicks on the panel's last row (bottom left) save both settings: Free and Follow pick the
-/// camera, Path toggles the route; clicks on the panel's text rows, on the map or while the Esc menu
-/// is open save nothing.
+/// Clicks on the controls card (bottom left) save both settings: Free and Follow pick the camera,
+/// Path toggles the route; clicks on the goal card, on the map or while the Esc menu is open save
+/// nothing.
 #[cfg(windows)]
 #[test]
 fn clicking_panel_controls_toggles_and_saves_them() {
@@ -1116,15 +1125,15 @@ fn clicking_panel_controls_toggles_and_saves_them() {
     let pid = app.child.id();
     let read = || std::fs::read_to_string(&settings).ok();
 
-    // The panel is bottom-anchored, so its last row is y 544..576 of 600 logical pixels.
+    // The card is bottom-anchored, so its row is y 544..576 of 600 logical pixels.
     let (free, path, follow) = ((118, 560), (220, 560), (57, 560));
     let saved = |camera: &str, show_path: bool| {
         format!("{{\n  \"camera\": \"{camera}\",\n  \"show_path\": {show_path}\n}}\n")
     };
     click_window(pid, (400, 300));
     assert_eq!(read(), None, "a map click wrote settings");
-    click_window(pid, (40, 524));
-    assert_eq!(read(), None, "a click on the goal text wrote settings");
+    click_window(pid, (130, 28));
+    assert_eq!(read(), None, "a click on the goal card wrote settings");
     click_window(pid, free);
     assert_eq!(read(), Some(saved("free", true)));
     click_window(pid, path);

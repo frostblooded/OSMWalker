@@ -310,7 +310,7 @@ fn field_text(field: Field, settings: &PathSettings) -> String {
     }
 }
 
-/// What the window keeps clear of: the Debug pill's place, the game panel and the attribution.
+/// What the window keeps clear of: the Debug pill's place, the controls card and the attribution.
 #[derive(Clone, Copy, Debug)]
 pub struct Chrome {
     pub pill: Rect,
@@ -319,7 +319,7 @@ pub struct Chrome {
 }
 
 /// The open window: top right 12 in, 300 wide, as tall as its content up to the space there is;
-/// its bottom stays 8 above the game panel or the attribution when they share columns with it.
+/// its bottom stays 8 above the controls card or the attribution when they share columns with it.
 pub fn window_rect(screen: Vec2, content_h: f32, chrome: &Chrome) -> Rect {
     let x = screen.x - MARGIN - WIDTH;
     let mut bottom = screen.y - MARGIN;
@@ -848,16 +848,15 @@ mod tests {
 
     use crate::ui::tests::fake_measure;
 
-    /// The chrome around the window at `screen`, with the game panel.
-    fn chrome_at(screen: Vec2) -> (Chrome, Rect) {
-        let corners = crate::ui::corners(screen, &fake_measure);
+    /// The chrome around the window at `screen`, with the controls card.
+    fn chrome_at(screen: Vec2) -> Chrome {
+        let corners = crate::ui::corners(screen, &fake_measure, Some("60 fps · z15.00"));
         let panel = crate::game_panel::layout(screen, corners.attribution).card;
-        let chrome = Chrome {
+        Chrome {
             pill: corners.debug,
             panel: Some(panel),
             attribution: corners.attribution,
-        };
-        (chrome, corners.fps)
+        }
     }
 
     /// The Pathfind state with the first `points` points set and, when `started`, after a press
@@ -884,7 +883,7 @@ mod tests {
         ui.settings.filters_open = filters_open;
         ui.pathfind = pathfind;
         ui.open = true;
-        let (chrome, _) = chrome_at(screen);
+        let chrome = chrome_at(screen);
         let graph = StreetGraph::default();
         let tiles = TileCounts {
             not_requested,
@@ -1072,9 +1071,9 @@ mod tests {
     }
 
     #[test]
-    fn window_stays_clear_of_the_panel_and_fps() {
+    fn window_stays_clear_of_the_controls_and_attribution() {
         for screen in [vec2(800.0, 600.0), vec2(480.0, 360.0), vec2(1200.0, 900.0)] {
-            let (chrome, fps) = chrome_at(screen);
+            let chrome = chrome_at(screen);
             for content_h in [100.0, 400.0, f32::MAX] {
                 let r = window_rect(screen, content_h, &chrome);
                 assert_eq!((r.y, r.right()), (MARGIN, screen.x - MARGIN), "{screen}");
@@ -1082,14 +1081,14 @@ mod tests {
                     r.h <= content_h && r.bottom() <= screen.y - MARGIN,
                     "{screen}"
                 );
-                for other in [chrome.panel.unwrap(), chrome.attribution, fps] {
+                for other in [chrome.panel.unwrap(), chrome.attribution] {
                     assert!(apart(r, other), "{screen}: {r:?} {other:?}");
                 }
             }
         }
-        // At 480x360 the panel shares columns with the window, which ends 8 above it.
+        // At 480x360 the controls card shares columns with the window, which ends 8 above it.
         let screen = vec2(480.0, 360.0);
-        let (chrome, _) = chrome_at(screen);
+        let chrome = chrome_at(screen);
         let r = window_rect(screen, f32::MAX, &chrome);
         assert_eq!(r.bottom(), chrome.panel.unwrap().y - 8.0);
     }
@@ -1450,7 +1449,7 @@ mod tests {
         } else {
             vec2(800.0, 600.0)
         };
-        let (chrome, _) = chrome_at(screen);
+        let chrome = chrome_at(screen);
         let tiles = TileCounts {
             not_requested: Some(12),
             ..TileCounts::default()

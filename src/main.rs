@@ -46,8 +46,8 @@ const CACHE_DIR: &str = "cache/tiles";
 /// tile in or near the window (`labels::TILE_MARGIN`) has loaded, then exits (code 1 on a failed tile or timeout).
 const SMOKE_ENV: &str = "OSM_WALKER_SMOKE_SCREENSHOT";
 const SMOKE_TIMEOUT: Duration = Duration::from_secs(60);
-/// With smoke mode, also draw the UI (FPS, game panel, Debug pill) and wait for a route, for
-/// design screenshots. A debug page name (`graph`, `pathfind`, `tiles`) also opens the debug window on it,
+/// With smoke mode, also draw the UI (money, goal, controls, FPS, Debug pill) and wait for a route,
+/// for design screenshots. A debug page name (`graph`, `pathfind`, `tiles`) also opens the debug window on it,
 /// and `menu` the Esc menu.
 const SMOKE_UI_ENV: &str = "OSM_WALKER_SMOKE_UI";
 /// With a smoke UI shot, `1` freezes the arrival feedback (pill tint and "+10 €" chip over the
@@ -242,24 +242,31 @@ async fn main() {
         let centre = (screen.0 / 2.0, screen.1 / 2.0);
         let screen_size = vec2(screen.0 as f32, screen.1 as f32);
         let measure = font.measurer();
-        let corners = ui::corners(screen_size, &measure);
         let now = get_time();
-        // The x of the top-right chrome: the Debug pill or the open window (last frame's).
+        let fps_text = show_fps.then(|| format!("{} fps · z{:.2}", fps.tick(now), view.zoom));
+        let corners = ui::corners(screen_size, &measure, fps_text.as_deref());
+        // The Debug pill or the open window (last frame's).
         #[cfg(debug_assertions)]
-        let right_limit = debug_ui
-            .as_ref()
-            .map_or(screen_size.x - ui::MARGIN + 8.0, |ui| ui.rect.x);
+        let top_right = debug_ui.as_ref().map(|ui| ui.rect);
         #[cfg(not(debug_assertions))]
-        let right_limit = screen_size.x - ui::MARGIN + 8.0;
-        // The score pill and the money it shows, once the player has spawned (shown with the panel).
-        let score = |save: &Option<save::SaveFile>, spawned: bool| {
-            let money = save.as_ref().filter(|_| spawned)?.save.money;
-            let r = ui::score_pill(screen_size, &measure, corners.fps, right_limit, money);
-            Some((r, money))
+        let top_right = None;
+        // Lays out the score pill and the panel, once the player has spawned; returns the pill, the
+        // money it shows and the panel's text.
+        let lay_out_player = |panel: &mut Option<game_panel::GamePanel>,
+                              save: &Option<save::SaveFile>,
+                              walker: &Option<Walker>| {
+            let player = save.as_ref().zip(walker.as_ref()).map(|(save, walker)| {
+                let money = save.save.money;
+                let pill = ui::score_pill(&measure, money);
+                (pill, money, game_panel::text(walker))
+            });
+            if let Some(panel) = panel {
+                let shown = player.as_ref().map(|(pill, _, text)| (*pill, text));
+                panel.layout(screen_size, shown, top_right, corners.attribution, &measure);
+            }
+            player
         };
-        if let Some(panel) = &mut panel {
-            panel.layout(screen_size, walker.is_some(), corners.attribution);
-        }
+        let score_pill = lay_out_player(&mut panel, &save, &walker).map(|(pill, ..)| pill);
 
         // The Esc menu's save line and rects.
         let menu_view = |menu: Menu, spawned: bool, saved_at: Option<f64>| {
@@ -303,10 +310,7 @@ async fn main() {
 
         // Every chrome rect (the debug window's from last frame): the map ignores the mouse over them.
         let mut chrome = vec![corners.attribution];
-        if show_fps {
-            chrome.push(corners.fps);
-        }
-        chrome.extend(score(&save, walker.is_some()).map(|(r, _)| r));
+        chrome.extend(score_pill);
         #[cfg(debug_assertions)]
         chrome.extend(debug_ui.as_ref().map(|ui| ui.rect));
         let over_panel = panel
@@ -552,13 +556,12 @@ async fn main() {
         let offset = transform(placement.reference()).origin;
         // 4 px past the window: letter tails and halos reach about 2 px out of a label's boxes.
         let label_area = Rect::new(-4.0, -4.0, screen_size.x + 8.0, screen_size.y + 8.0);
-        // He may have spawned or earned since the input layout: lay the panel and pill out again.
+        // He may have spawned, earned or got a new goal since the input layout: lay his chrome out
+        // again.
+        let player = lay_out_player(&mut panel, &save, &walker);
         let mut blocked = chrome.clone();
-        if let Some(panel) = &mut panel {
-            blocked.extend(panel.layout(screen_size, walker.is_some(), corners.attribution));
-        }
-        let score_pill = score(&save, walker.is_some());
-        blocked.extend(score_pill.map(|(r, _)| r));
+        blocked.extend(player.as_ref().map(|(pill, ..)| *pill));
+        blocked.extend(panel.iter().flat_map(|panel| panel.cards()));
         let (line_labels, point_labels): (Vec<_>, Vec<_>) = placement
             .visible(offset, label_area)
             .into_iter()
@@ -651,16 +654,11 @@ async fn main() {
             let anchor = draw_view.pixel(anchor, screen);
             ui::draw_earn_chip(&font, anchor, (now - at) as f32);
         }
-        if show_fps {
-            ui::draw_fps(&font, corners.fps, fps.tick(now), draw_view.zoom);
-        }
-        if let Some((r, money)) = score_pill {
+        ui::draw_attribution(&font, corners.attribution, fps_text.as_deref());
+        if let (Some(panel), Some((pill, money, text))) = (&mut panel, &player) {
             let tint = earned.map_or(0.0, |(at, _)| ui::earn_tint((now - at) as f32));
-            ui::draw_score_pill(&font, r, money, tint);
-        }
-        ui::draw_attribution(&font, corners.attribution);
-        if let (Some(panel), Some(walker)) = (&mut panel, &walker) {
-            panel.draw(&game_panel::text(walker), &font, pointer);
+            ui::draw_score_pill(&font, *pill, *money, tint);
+            panel.draw(text, &font, pointer);
         }
 
         #[cfg(debug_assertions)]
@@ -929,19 +927,19 @@ mod tests {
     /// The real app's chrome at `screen` (`WIDE` or `SMALL`), with the Debug pill or, at the
     /// window's usual place, the open debug window.
     fn chrome(screen: Vec2, debug_open: bool) -> Vec<Rect> {
-        // At 480x360 the score pill moves out of the open window's way.
-        let (score_x, debug) = match (screen == WIDE, debug_open) {
-            (true, false) => (366.0, Rect::new(705.0, 12.0, 83.0, 32.0)),
-            (true, true) => (366.0, Rect::new(488.0, 12.0, 300.0, 348.0)),
-            (false, false) => (206.0, Rect::new(385.0, 12.0, 83.0, 32.0)),
-            (false, true) => (92.0, Rect::new(168.0, 12.0, 300.0, 206.0)),
+        // At 480x360 the open window pushes the goal card to a second row.
+        let (goal, debug) = match (screen == WIDE, debug_open) {
+            (true, false) => ((88.0, 12.0, 329.0), Rect::new(705.0, 12.0, 83.0, 32.0)),
+            (true, true) => ((88.0, 12.0, 329.0), Rect::new(488.0, 12.0, 300.0, 348.0)),
+            (false, false) => ((88.0, 12.0, 289.0), Rect::new(385.0, 12.0, 83.0, 32.0)),
+            (false, true) => ((12.0, 52.0, 148.0), Rect::new(168.0, 12.0, 300.0, 258.0)),
         };
-        let panel_y = if screen == WIDE { 480.0 } else { 226.0 };
+        let controls_y = if screen == WIDE { 532.0 } else { 278.0 };
         vec![
-            Rect::new(12.0, 12.0, 58.0, 24.0),
-            Rect::new(score_x, 12.0, 68.0, 32.0),
-            Rect::new(screen.x - 314.0, screen.y - 18.0, 314.0, 18.0),
-            Rect::new(12.0, panel_y, 248.0, 108.0),
+            Rect::new(12.0, 12.0, 68.0, 32.0),
+            Rect::new(goal.0, goal.1, goal.2, 32.0),
+            Rect::new(screen.x - 408.0, screen.y - 18.0, 408.0, 18.0),
+            Rect::new(12.0, controls_y, 248.0, 56.0),
             debug,
         ]
     }
@@ -950,16 +948,19 @@ mod tests {
     fn goal_marker_places_are_pinned() {
         for (screen, debug_open, goal, want) in [
             (WIDE, false, (2000.0, 300.0), Some((772.0, 300.0))),
-            (WIDE, false, (400.0, 2000.0), Some((400.0, 572.0))),
+            (WIDE, false, (400.0, 2000.0), Some((400.0, 554.0))),
             (WIDE, false, (400.0, -1000.0), Some((400.0, 72.0))),
-            (WIDE, false, (-600.0, 1300.0), Some((249.0, 451.0))),
+            (WIDE, false, (-600.0, 1300.0), Some((196.0, 504.0))),
             (WIDE, false, (1400.0, 1300.0), Some((654.0, 554.0))),
             (WIDE, true, (2000.0, 300.0), Some((460.0, 300.0))),
             // Under the debug window: the marker stays on the near side.
             (WIDE, true, (500.0, 340.0), Some((459.0, 324.0))),
+            // Under the goal card.
+            (WIDE, false, (200.0, 28.0), Some((232.0, 72.0))),
             (WIDE, false, (500.0, 200.0), None),
             (SMALL, false, (2000.0, 180.0), Some((452.0, 180.0))),
-            (SMALL, false, (240.0, 1000.0), None),
+            (SMALL, false, (240.0, 1000.0), Some((240.0, 250.0))),
+            (SMALL, true, (240.0, 1000.0), None),
         ] {
             let got = goal_marker(screen, goal.into(), &chrome(screen, debug_open));
             let case = format!("{goal:?} at {screen}: {got:?}, want {want:?}");
@@ -969,8 +970,8 @@ mod tests {
                 assert!(off.max_element() <= 1.01, "{case}");
             }
         }
-        // The goal's centre shows, but the panel or the window edge would cut its ring.
-        for goal in [(69.0, 479.0), (2.0, 286.0)] {
+        // The goal's centre shows, but the controls card or the window edge would cut its ring.
+        for goal in [(69.0, 531.0), (2.0, 286.0)] {
             let got = goal_marker(WIDE, goal.into(), &chrome(WIDE, false));
             assert!(got.is_some(), "a cut ring at {goal:?}");
         }

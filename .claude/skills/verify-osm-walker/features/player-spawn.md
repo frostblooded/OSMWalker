@@ -28,6 +28,6 @@ Preconditions:
 
 ## Gotchas
 
-- The smoke screenshot has no FPS counter, game panel or debug button: smoke mode hides them.
+- The smoke screenshot has no FPS counter, money, goal or controls card, or debug button: smoke mode hides them.
 - A cold tile cache can take most of the 60 s smoke timeout. A timeout exits 1 with `smoke: tiles did not load within 60s` in the log. Rerun with the cache warm before you call it a bug.
 - The player may start walking before the screenshot is taken. He is still at the centre, because the camera follows him.

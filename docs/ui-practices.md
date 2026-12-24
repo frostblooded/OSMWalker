@@ -22,7 +22,7 @@ The `ui-designer` agent reads this before every review. `docs/design-guidelines.
 
 - Gaps come from the 4 px scale (4, 8, 12, 16, 24). Any other value is a finding.
 - Inner gaps smaller than outer gaps; two gaps meant to differ differ by at least one step.
-- Shared edges: chrome in the same corner shares one left (or right) edge and the same margin to the window edge. A 1-8 px offset is a finding.
+- Shared edges: chrome in the same corner shares one left (or right) edge and the same margin to the window edge. A 1-8 px offset is a finding. The attribution strip is flush with the corner by design.
 - Text baselines in a row line up; icons are centred in their buttons; padding is equal on all sides of a surface unless a rule says otherwise.
 - Controls never touch; at least 4 px, normally 8 px.
 
@@ -30,7 +30,7 @@ The `ui-designer` agent reads this before every review. `docs/design-guidelines.
 
 - At most three type sizes across the chrome; at most one prominent control.
 - Rank with colour and weight first. Quiet things (FPS, attribution) look quiet.
-- Long text (a long Cyrillic street name, a 5-decimal coordinate) truncates or wraps without pushing neighbours or growing the panel past half the window.
+- Long text (a long Cyrillic street name, a 5-decimal coordinate) is cut with "…" before it reaches a neighbour. A one-row card may grow up to 8 px from the top-right chrome; a taller card never passes half the window.
 
 ## Over the map
 
@@ -41,7 +41,7 @@ The `ui-designer` agent reads this before every review. `docs/design-guidelines.
 
 ## States
 
-- Before spawn (no panel), searching ("finding route"), walking, no goal, a very long goal name, a coordinate goal, show path off.
+- Before spawn (no money, goal or controls), searching ("finding route"), walking, no goal, a very long goal name, a coordinate goal, show path off.
 - Hover and pressed states on every control: hover changes colour only, never size or layout.
 - A small window (resize to ~480x360): nothing overlaps, nothing goes off screen.
 
