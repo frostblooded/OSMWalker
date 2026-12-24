@@ -561,7 +561,7 @@ async fn main() {
             ui::draw_earn_chip(&font, vec2(x as f32, y as f32), (now - at) as f32);
         }
         if show_fps {
-            ui::draw_fps(&font, corners.fps, fps.tick(now));
+            ui::draw_fps(&font, corners.fps, fps.tick(now), draw_view.zoom);
         }
         if let Some((r, money)) = score_pill {
             let tint = earned.map_or(0.0, |(at, _)| ui::earn_tint((now - at) as f32));

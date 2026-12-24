@@ -438,7 +438,7 @@ pub fn tooltip(font: &LabelFont, at: Vec2, label: &str) {
     );
 }
 
-pub const FPS_SAMPLE: &str = "00 fps";
+pub const FPS_SAMPLE: &str = "00 fps · z00.00";
 pub const DEBUG_LABEL: &str = "Debug";
 pub const ATTRIBUTION: &str = "© OpenFreeMap © OpenMapTiles · Data © OpenStreetMap";
 const FPS_H: f32 = 24.0;
@@ -473,11 +473,11 @@ pub fn corners(screen: Vec2, measure: Measure) -> Corners {
     }
 }
 
-/// The FPS pill: "60 fps", right-aligned.
-pub fn draw_fps(font: &LabelFont, r: Rect, fps: u32) {
+/// The FPS pill: "60 fps · z15.00", right-aligned. Two decimals always, so wheel steps don't shift it.
+pub fn draw_fps(font: &LabelFont, r: Rect, fps: u32, zoom: f64) {
     pill(r);
     let line = baseline(r.y + r.h / 2.0, BODY);
-    let label = format!("{fps} fps");
+    let label = format!("{fps} fps · z{zoom:.2}");
     text_right(
         font,
         &label,
