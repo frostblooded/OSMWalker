@@ -135,8 +135,13 @@ pub fn is_common(c: char) -> bool {
     matches!(c, ' '..='~' | '\u{400}'..='\u{45f}') || COMMON_EXTRA.contains(c)
 }
 
-/// Draws placed labels, already in screen pixels.
-pub fn draw_labels(labels: &[(&LabelCandidate, Placed)], font: &LabelFont, icons: &Icons) {
+/// Draws placed labels, their positions in pixels from a map corner that is at `offset` on screen.
+pub fn draw_labels(
+    labels: &[(&LabelCandidate, Placed)],
+    offset: Vec2,
+    font: &LabelFont,
+    icons: &Icons,
+) {
     for &(candidate, placed) in labels {
         match placed {
             Placed::Point {
@@ -150,7 +155,7 @@ pub fn draw_labels(labels: &[(&LabelCandidate, Placed)], font: &LabelFont, icons
                 match icon {
                     Some(name) => {
                         let (texture, tint) = &icons.textures[name];
-                        let at = pixel::round_point(marker_box.point());
+                        let at = pixel::round_on_map(marker_box.point(), offset);
                         let size = pixel::round(ICON_SIZE);
                         draw_texture_ex(
                             texture,
@@ -163,15 +168,20 @@ pub fn draw_labels(labels: &[(&LabelCandidate, Placed)], font: &LabelFont, icons
                             },
                         );
                     }
-                    None if dot => draw_circle(at.x, at.y, labels::DOT_SIZE / 2.0, candidate.color),
+                    None if dot => {
+                        let at = at + offset;
+                        draw_circle(at.x, at.y, labels::DOT_SIZE / 2.0, candidate.color)
+                    }
                     None => {}
                 }
 
                 if let Some(centre) = text_centre {
-                    draw_halo_text(candidate, font, centre, 0.0);
+                    draw_halo_text(candidate, font, centre, offset, 0.0);
                 }
             }
-            Placed::Line { centre, angle, .. } => draw_halo_text(candidate, font, centre, angle),
+            Placed::Line { centre, angle, .. } => {
+                draw_halo_text(candidate, font, centre, offset, angle)
+            }
         }
     }
 }
@@ -180,19 +190,25 @@ pub fn text_width(text: &str, font: &LabelFont, size: u16) -> f32 {
     measure_text(text, Some(font.for_text(text)), size, 1.0).width
 }
 
-/// Draws text centred on `centre` at `angle`, with a white halo.
-fn draw_halo_text(candidate: &LabelCandidate, font: &LabelFont, centre: Vec2, angle: f32) {
+/// Draws text centred on `centre` (from the map corner at `offset`) at `angle`, with a white halo.
+fn draw_halo_text(
+    candidate: &LabelCandidate,
+    font: &LabelFont,
+    centre: Vec2,
+    offset: Vec2,
+    angle: f32,
+) {
     let font = font.for_text(&candidate.text);
     let direction = vec2(angle.cos(), angle.sin());
     let normal = vec2(-direction.y, direction.x);
     // macroquad rotates around the start of the baseline.
-    let mut origin =
+    let from_corner =
         centre - direction * (candidate.width / 2.0) + normal * (candidate.size as f32 / 3.0);
-    let mut halo = 1.0;
-    if angle == 0.0 {
-        origin = pixel::round_point(origin);
-        halo = pixel::round(halo);
-    }
+    let (origin, halo) = if angle == 0.0 {
+        (pixel::round_on_map(from_corner, offset), pixel::round(1.0))
+    } else {
+        (from_corner + offset, 1.0)
+    };
     let params = |color| TextParams {
         font: Some(font),
         font_size: candidate.size,

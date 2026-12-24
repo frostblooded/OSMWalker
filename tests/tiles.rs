@@ -119,7 +119,7 @@ fn fixture_placement() -> (
     (candidates, placement)
 }
 
-/// Every box a visible label covers on screen.
+/// Every box a label covers, in pixels from the placement's reference corner.
 fn label_boxes(
     candidates: &[osm_walker::labels::LabelCandidate],
     label: &osm_walker::labels::Placed,
@@ -176,7 +176,8 @@ fn headless_label_placement_keeps_a_screenful_of_labels_on_screen() {
 
     let (candidates, placement) = fixture_placement();
     let screen = Rect::new(0.0, 0.0, 800.0, 600.0);
-    let visible = placement.visible(vec2(-624.0, -724.0), screen);
+    let offset = vec2(-624.0, -724.0);
+    let visible = placement.visible(offset, screen);
 
     assert!(candidates.len() > visible.len(), "nothing was dropped");
     assert!(visible.len() > 20, "only {} labels visible", visible.len());
@@ -184,7 +185,9 @@ fn headless_label_placement_keeps_a_screenful_of_labels_on_screen() {
     for label in &visible {
         let boxes = label_boxes(&candidates, label);
         assert!(
-            boxes.iter().any(|rect| rect.overlaps(&screen)),
+            boxes
+                .iter()
+                .any(|rect| rect.offset(offset).overlaps(&screen)),
             "{boxes:?} is off screen"
         );
     }
@@ -234,7 +237,7 @@ fn fixture_tile_meshes_cover_the_tile_at_the_requested_scale() {
 /// What the app shows each frame of a pan, mirroring `main.rs`: a `Placement` made at the
 /// first frame's zoom with the first visible tile as reference, tiles added `delay` frames
 /// after they first come within `TILE_MARGIN` of the window (all tiles carry the fixture's
-/// labels), and labels shown with the reference corner of the snapped view as offset.
+/// labels), and labels culled with the reference corner of the snapped view as offset.
 struct PanSim {
     candidates: Vec<osm_walker::labels::LabelCandidate>,
     placement: osm_walker::labels::Placement,
@@ -324,13 +327,11 @@ fn panning_with_tiles_arriving_never_moves_or_drops_a_label_on_screen() {
         let now: Shown = shown
             .iter()
             .map(|label| {
-                let at = placed_position(label);
+                let map_at = placed_position(label);
+                let at = map_at + offset;
                 (
                     label.source(),
-                    (
-                        at - offset,
-                        vec2(at.x.rem_euclid(1.0), at.y.rem_euclid(1.0)),
-                    ),
+                    (map_at, vec2(at.x.rem_euclid(1.0), at.y.rem_euclid(1.0))),
                 )
             })
             .collect();
@@ -370,7 +371,9 @@ fn panning_with_tiles_arriving_never_moves_or_drops_a_label_on_screen() {
                     .get(source)
                     .unwrap_or_else(|| panic!("frame {frame}: {source:?} was removed"));
                 let boxes = label_boxes(&sim.candidates, label);
-                let on = boxes.iter().any(|rect| rect.overlaps(&screen));
+                let on = boxes
+                    .iter()
+                    .any(|rect| rect.offset(offset).overlaps(&screen));
                 assert!(
                     !on || now.contains_key(source),
                     "frame {frame}: {source:?} disappeared"
@@ -382,7 +385,7 @@ fn panning_with_tiles_arriving_never_moves_or_drops_a_label_on_screen() {
             for source in now.keys().filter(|source| !before.contains_key(source)) {
                 let was_on = label_boxes(&sim.candidates, &everything[source])
                     .iter()
-                    .any(|rect| rect.offset(-moved).overlaps(&screen));
+                    .any(|rect| rect.offset(*before_offset).overlaps(&screen));
                 assert!(
                     frame <= DELAY || !was_on,
                     "frame {frame}: {source:?} popped in"
@@ -418,7 +421,7 @@ fn labels_stay_on_their_features_after_a_long_pan_at_z19() {
         let mut view = start;
         view.center.0 += pan / view.world_pixels();
         view.center.1 += 0.6 * pan / view.world_pixels();
-        let (shown, _) = sim.frame(1, &view, 0);
+        let (shown, offset) = sim.frame(1, &view, 0);
         let draw_view = view.snapped(SCREEN, 1.0);
         assert!(shown.len() > 5, "only {} shown after {pan} px", shown.len());
 
@@ -432,7 +435,7 @@ fn labels_stay_on_their_features_after_a_long_pan_at_z19() {
             };
             // Where the tile's own geometry puts that point.
             let exact = PanSim::corner(&draw_view, tile) + from_corner;
-            worst = worst.max(placed_position(label).distance(exact));
+            worst = worst.max((placed_position(label) + offset).distance(exact));
         }
 
         // A quarter pixel is invisible; a label off its street by pixels is not.

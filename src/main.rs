@@ -475,12 +475,12 @@ async fn main() {
 
         clear_background(style::hex(style::BACKGROUND));
         painter.draw_tiles(&ready, draw_view.zoom);
-        label_draw::draw_labels(&line_labels, &font, &icons);
+        label_draw::draw_labels(&line_labels, offset, &font, &icons);
         if let Some(walker) = guide {
             draw_route(&draw_view, screen, &walker.remaining());
         }
         // Over the route, so it never cuts through a place name.
-        label_draw::draw_labels(&point_labels, &font, &icons);
+        label_draw::draw_labels(&point_labels, offset, &font, &icons);
 
         // Under the graph overlay, which flushes macroquad's batch before drawing its own meshes.
         #[cfg(debug_assertions)]

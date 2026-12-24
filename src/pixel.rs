@@ -9,9 +9,10 @@ pub fn round(v: f32) -> f32 {
     round_at(v, screen_dpi_scale())
 }
 
-/// `p` moved to the nearest real pixel; left alone at 100%.
-pub fn round_point(p: Vec2) -> Vec2 {
-    round_rect(Rect::new(p.x, p.y, 0.0, 0.0)).point()
+/// Where to draw a point `at` pixels from a map corner that is at `offset` on screen, on real
+/// pixels; left alone at 100%.
+pub fn round_on_map(at: Vec2, offset: Vec2) -> Vec2 {
+    round_on_map_at(at, offset, screen_dpi_scale())
 }
 
 /// `r` with its four edges on real pixels; left alone at 100%.
@@ -31,6 +32,13 @@ pub fn glyph_size(size: u16) -> u16 {
 
 fn round_at(v: f32, dpi: f32) -> f32 {
     (v * dpi).round() / dpi
+}
+
+/// Rounds the two apart: many labels sit exactly between two real pixels, where the `f32` noise of
+/// `at + offset` would flip the rounding from frame to frame of a pan.
+fn round_on_map_at(at: Vec2, offset: Vec2, dpi: f32) -> Vec2 {
+    let round = |p: Vec2| round_rect_at(Rect::new(p.x, p.y, 0.0, 0.0), dpi).point();
+    round(at) + round(offset)
 }
 
 fn round_rect_at(r: Rect, dpi: f32) -> Rect {
@@ -56,6 +64,49 @@ mod tests {
         assert_eq!(round_rect_at(r, 1.0), r);
         assert_eq!(round_at(10.3, 1.0), 10.0);
         assert_eq!(hairline_at(1.0), 1.0);
+    }
+
+    #[test]
+    fn panning_never_shifts_a_rounded_label_against_the_map() {
+        use osm_walker::{View, world_fraction};
+
+        let screen = (800.0, 600.0);
+        for (dpi, zoom) in [(1.25, 18.0), (1.5, 18.0), (1.75, 18.0), (1.25, 17.3)] {
+            let mut view = View {
+                center: world_fraction(42.6977, 23.3219),
+                zoom,
+            };
+            // The map corner, as `TileTransform` puts it on screen.
+            let corner = osm_walker::tile_point_to_world(view.visible_tiles(screen)[0], (0.0, 0.0));
+            let mut first = None;
+
+            for _ in 0..200 {
+                let at = view.snapped(screen, dpi).world_to_screen(corner, screen);
+                let offset = vec2(at.0 as f32, at.1 as f32);
+                // Quarter pixels hit every tie between two real pixels.
+                let drawn: Vec<Vec2> = (0..4000)
+                    .map(|i| {
+                        let at = Vec2::splat(i as f32 * 0.25);
+                        round_on_map_at(at, offset, dpi as f32)
+                    })
+                    .collect();
+                let on_map: Vec<IVec2> = drawn
+                    .iter()
+                    .map(|p| ((*p - drawn[0]) * dpi as f32).round().as_ivec2())
+                    .collect();
+
+                for p in &drawn {
+                    let real = *p * dpi as f32;
+                    assert!(real.distance(real.round()) < 0.01, "{p} at {dpi}");
+                }
+                assert!(
+                    *first.get_or_insert_with(|| on_map.clone()) == on_map,
+                    "a label moved on the map at {dpi}, z{zoom}"
+                );
+                view.center.0 += 13.3 / view.world_pixels();
+                view.center.1 -= 7.7 / view.world_pixels();
+            }
+        }
     }
 
     #[test]

@@ -80,39 +80,6 @@ impl Placed {
             Placed::Point { tile, index, .. } | Placed::Line { tile, index, .. } => (tile, index),
         }
     }
-
-    fn moved(self, by: Vec2) -> Placed {
-        match self {
-            Placed::Point {
-                tile,
-                index,
-                at,
-                icon,
-                dot,
-                marker_box,
-                text_centre,
-            } => Placed::Point {
-                tile,
-                index,
-                at: at + by,
-                icon,
-                dot,
-                marker_box: marker_box.offset(by),
-                text_centre: text_centre.map(|centre| centre + by),
-            },
-            Placed::Line {
-                tile,
-                index,
-                centre,
-                angle,
-            } => Placed::Line {
-                tile,
-                index,
-                centre: centre + by,
-                angle,
-            },
-        }
-    }
 }
 
 /// Which labels fit without overlapping, for one zoom. Positions are pixels from the
@@ -196,8 +163,9 @@ impl Placement {
         }
     }
 
-    /// Labels with any box on `screen`, moved by `offset`: the screen position of the reference
-    /// tile's corner. Chrome never hides one: that would make it flicker while panning.
+    /// Labels with any box on `screen` when the reference tile's corner is at `offset` on it.
+    /// Their positions stay in pixels from that corner. Chrome never hides one: that would make
+    /// it flicker while panning.
     // shortcut: linear in the labels placed at this zoom; bucket them by tile if long sessions make it slow.
     pub fn visible(&self, offset: Vec2, screen: Rect) -> Vec<Placed> {
         self.placed
@@ -207,7 +175,7 @@ impl Placement {
                     .iter()
                     .any(|rect| rect.offset(offset).overlaps(&screen))
             })
-            .map(|(placed, _)| placed.moved(offset))
+            .map(|&(placed, _)| placed)
             .collect()
     }
 }
@@ -803,11 +771,7 @@ mod tests {
                         .find(|label| label.source() == source)
                         .expect("fully on screen label is visible")
                 };
-                let (a, b) = (find(&before), find(&after));
-                assert!(
-                    position(&b).distance(position(&a) + d) < 1e-3,
-                    "{a:?} {b:?}"
-                );
+                assert_eq!(find(&before), find(&after));
             }
         }
     }
