@@ -20,15 +20,14 @@ use osm_walker::pathfind::{
 };
 use osm_walker::route::Stop;
 use osm_walker::style::{self, hex};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 
-use crate::label_draw::{LabelFont, Weight};
+use crate::label_draw::LabelFont;
 use crate::pixel;
 use crate::tile_overlay::{MAX_ON_SCREEN, TileCounts};
-use crate::ui::{
-    self, BODY, ButtonKind, CONTROL_H, Column, Icon, Input, MARGIN, Measure, PAD, button_width,
-};
+use crate::ui::{self, ButtonKind, CONTROL_H, Column, Icon, Input, MARGIN, Measure, PAD};
+use crate::ui::{body, button_width};
 
 /// The debug window's width.
 const WIDTH: f32 = 300.0;
@@ -93,22 +92,13 @@ impl Settings {
 }
 
 /// A filter as `{"levels": {..}, "classes": {..}}`.
-fn filter_json(filter: &GraphFilter) -> Map<String, Value> {
-    let levels: Map<String, Value> = LEVELS
-        .iter()
-        .map(|&(label, i)| (label.to_string(), filter.levels[i].into()))
-        .collect();
-    let classes: Map<String, Value> = RoadClass::ALL
-        .iter()
-        .map(|&class| {
-            let on = filter.classes[class as usize];
-            (class.label().to_string(), on.into())
-        })
-        .collect();
-    Map::from_iter([
-        ("levels".to_string(), levels.into()),
-        ("classes".to_string(), classes.into()),
-    ])
+fn filter_json(filter: &GraphFilter) -> Value {
+    let levels = LEVELS.map(|(label, i)| (label.to_string(), filter.levels[i].into()));
+    let classes = RoadClass::ALL.map(|class| {
+        let on = filter.classes[class as usize];
+        (class.label().to_string(), on.into())
+    });
+    json!({ "levels": Map::from_iter(levels), "classes": Map::from_iter(classes) })
 }
 
 /// `value` as a bool, or `default` when it is missing or mistyped.
@@ -129,21 +119,15 @@ fn read_filter(json: &Value, filter: &mut GraphFilter) {
 }
 
 pub fn config_json(settings: &Settings) -> String {
-    let mut pathfind = filter_json(&settings.pathfind.filter);
-    pathfind.insert("snap_m".to_string(), settings.pathfind.snap_m.into());
-    pathfind.insert(
-        "tile_limit".to_string(),
-        settings.pathfind.tile_limit.into(),
-    );
-    let mut json = Map::from_iter([
-        ("page".to_string(), settings.page.label().into()),
-        ("show_graph".to_string(), settings.show_graph.into()),
-        ("show_tiles".to_string(), settings.show_tiles.into()),
-        ("filters_open".to_string(), settings.filters_open.into()),
-    ]);
-    json.extend(filter_json(&settings.filter));
-    json.insert("pathfind".to_string(), pathfind.into());
-    serde_json::to_string_pretty(&json).expect("plain JSON") + "\n"
+    let mut json = filter_json(&settings.filter);
+    json["page"] = settings.page.label().into();
+    json["show_graph"] = settings.show_graph.into();
+    json["show_tiles"] = settings.show_tiles.into();
+    json["filters_open"] = settings.filters_open.into();
+    json["pathfind"] = filter_json(&settings.pathfind.filter);
+    json["pathfind"]["snap_m"] = settings.pathfind.snap_m.into();
+    json["pathfind"]["tile_limit"] = settings.pathfind.tile_limit.into();
+    format!("{json:#}\n")
 }
 
 /// A snap distance from text: a finite number of metres, at least 0.
@@ -161,12 +145,8 @@ pub fn parse_config(text: &str) -> Settings {
     let json: Value = serde_json::from_str(text).unwrap_or(Value::Null);
     let mut settings = Settings::default();
 
-    if let Some(page) = Page::ALL
-        .into_iter()
-        .find(|page| json["page"].as_str() == Some(page.label()))
-    {
-        settings.page = page;
-    }
+    let page = |page: &Page| json["page"] == page.label();
+    settings.page = Page::ALL.into_iter().find(page).unwrap_or_default();
     settings.show_graph = flag(&json["show_graph"], settings.show_graph);
     settings.show_tiles = flag(&json["show_tiles"], settings.show_tiles);
     settings.filters_open = flag(&json["filters_open"], settings.filters_open);
@@ -217,8 +197,7 @@ impl Pathfind {
     /// Start pathfind: with both points set, a run that loads tiles as it goes, searching first
     /// on the next `step`; else the "set start and end" message.
     fn start(&mut self, graph: &StreetGraph, settings: &PathSettings) {
-        self.loader = None;
-        self.progress = None;
+        self.clear_path();
         let [Some(start), Some(end)] = self.points else {
             self.run = Some(run_pathfind(graph, settings, self.points));
             return;
@@ -273,10 +252,6 @@ impl Pathfind {
         self.clear_path();
         self.points = [None, None];
         self.picking = None;
-    }
-
-    pub fn loading(&self) -> bool {
-        self.loader.is_some()
     }
 
     /// The Set start / Set end button: picks `end`, or stops picking if it already was.
@@ -358,10 +333,11 @@ pub fn window_rect(screen: Vec2, content_h: f32, chrome: &Chrome) -> Rect {
 
 pub struct DebugUi {
     open: bool,
-    settings: Settings,
+    pub settings: Settings,
     /// The settings last read from or written to the config file.
     saved: Settings,
-    pathfind: Pathfind,
+    /// Start and end as clicked, and the last pathfind result, for drawing on the map.
+    pub pathfind: Pathfind,
     /// "Load visible z14" was pressed and not yet taken.
     load_visible: bool,
     /// How far the body is scrolled, in pixels.
@@ -370,8 +346,9 @@ pub struct DebugUi {
     content_h: f32,
     /// The number field being typed in, and its text.
     focus: Option<(Field, String)>,
-    /// Last frame's Debug pill or open window.
-    rect: Rect,
+    /// The Debug pill or, when open, the window, as last drawn: the map ignores the mouse over it
+    /// and the hover card keeps clear of it.
+    pub rect: Rect,
 }
 
 impl DebugUi {
@@ -401,10 +378,6 @@ impl DebugUi {
         self.saved.page = page;
     }
 
-    pub fn show_tiles(&self) -> bool {
-        self.settings.show_tiles
-    }
-
     /// Whether the Tiles page, which shows `TileCounts`, is on screen.
     pub fn wants_tile_counts(&self) -> bool {
         self.open && self.settings.page == Page::Tiles
@@ -413,25 +386,6 @@ impl DebugUi {
     /// Whether "Load visible z14" was pressed since the last call.
     pub fn take_load_visible(&mut self) -> bool {
         std::mem::take(&mut self.load_visible)
-    }
-
-    pub fn show_graph(&self) -> bool {
-        self.settings.show_graph
-    }
-
-    pub fn filter(&self) -> GraphFilter {
-        self.settings.filter
-    }
-
-    /// The Debug pill or, when open, the window, as last drawn: the map ignores the mouse over it
-    /// and the hover card keeps clear of it.
-    pub fn rect(&self) -> Rect {
-        self.rect
-    }
-
-    /// Start and end as clicked, and the last pathfind result, for drawing on the map.
-    pub fn pathfind(&self) -> &Pathfind {
-        &self.pathfind
     }
 
     /// Advances a loading pathfind run; returns the z14 tiles to request now. `state` gives
@@ -504,8 +458,7 @@ impl DebugUi {
                 self.open = true;
             }
         } else {
-            let measure = |s: &str, size, weight| font.measure(s, size, weight);
-            let wheel = mouse_wheel().1;
+            let (measure, wheel) = (font.measurer(), mouse_wheel().1);
             let font = Some(font);
             self.window(
                 graph, zoom, tiles, font, &measure, chrome, screen, input, wheel,
@@ -544,18 +497,15 @@ impl DebugUi {
 
         let mut head = Column::new(inner, rect, input, font, measure);
         let title = head.take(CONTROL_H);
-        let line = ui::baseline(title.y + title.h / 2.0, BODY);
-        head.text("Debug", title.x, line, BODY, Weight::SemiBold, style::TEXT);
+        let title_y = title.y + title.h / 2.0;
+        head.text("Debug", title.x, title_y, ui::strong(style::TEXT));
         let close = Rect::new(title.right() - CONTROL_H, title.y, CONTROL_H, CONTROL_H);
         if head.icon_button(close, Icon::Close, "Close") {
             self.open = false;
             self.focus = None;
         }
         head.gap(8.0);
-        let mut page = Page::ALL
-            .iter()
-            .position(|&p| p == self.settings.page)
-            .unwrap_or(0);
+        let mut page = self.settings.page as usize;
         if head.segmented(&Page::ALL.map(Page::label), &mut page) {
             self.settings.page = Page::ALL[page];
             self.scroll = 0.0;
@@ -564,12 +514,8 @@ impl DebugUi {
 
         // The body scrolls inside the card under the header.
         let body_top = head.y;
-        let clip = Rect::new(
-            rect.x,
-            body_top,
-            rect.w,
-            (rect.bottom() - PAD - body_top).max(0.0),
-        );
+        let clip_h = (rect.bottom() - PAD - body_top).max(0.0);
+        let clip = Rect::new(rect.x, body_top, rect.w, clip_h);
         let body_h = self.content_h - (body_top - rect.y) - PAD;
         if wheel != 0.0 && rect.contains(input.mouse) {
             self.scroll -= wheel.signum() * SCROLL_STEP;
@@ -579,12 +525,8 @@ impl DebugUi {
         if font.is_some() {
             let dpi = miniquad::window::dpi_scale();
             let gl = unsafe { get_internal_gl() };
-            gl.quad_gl.scissor(Some((
-                (clip.x * dpi) as i32,
-                (clip.y * dpi) as i32,
-                (clip.w * dpi) as i32,
-                (clip.h * dpi) as i32,
-            )));
+            let [x, y, w, h] = [clip.x, clip.y, clip.w, clip.h].map(|v| (v * dpi) as i32);
+            gl.quad_gl.scissor(Some((x, y, w, h)));
         }
         let start = Rect::new(inner.x, body_top - self.scroll, inner.w, 0.0);
         let mut col = Column::new(start, clip, input, font, measure);
@@ -594,15 +536,15 @@ impl DebugUi {
         {
             commit(field, &text, &mut self.settings.pathfind);
         }
-        self.load_visible |= page_body(
-            &mut col,
-            &mut self.settings,
-            &mut self.pathfind,
-            &mut self.focus,
-            graph,
-            zoom,
-            tiles,
-        );
+        let (settings, pathfind) = (&mut self.settings, &mut self.pathfind);
+        match settings.page {
+            Page::Graph => graph_page(&mut col, settings, graph, zoom),
+            Page::Pathfind => pathfind_page(&mut col, settings, pathfind, &mut self.focus, graph),
+            Page::Tiles => {
+                let by_pathfind = pathfind.requested.len();
+                self.load_visible |= tiles_page(&mut col, settings, tiles, by_pathfind);
+            }
+        }
         self.content_h = col.y - start.y + (body_top - rect.y) + PAD;
 
         if let Some(font) = font {
@@ -611,59 +553,25 @@ impl DebugUi {
                 ui::tooltip(font, at, name);
             }
         }
-        head.controls
-            .iter()
-            .chain(&col.controls)
-            .map(|(r, _)| *r)
-            .collect()
-    }
-}
-
-/// Draws (or, with no font, only lays out) `settings.page`'s body; returns whether
-/// "Load visible z14" was pressed.
-fn page_body(
-    col: &mut Column,
-    settings: &mut Settings,
-    pathfind: &mut Pathfind,
-    focus: &mut Option<(Field, String)>,
-    graph: &StreetGraph,
-    zoom: f64,
-    tiles: &TileCounts,
-) -> bool {
-    match settings.page {
-        Page::Graph => {
-            graph_page(col, settings, graph, zoom);
-            false
-        }
-        Page::Pathfind => {
-            pathfind_page(col, settings, pathfind, focus, graph);
-            false
-        }
-        Page::Tiles => tiles_page(col, settings, tiles, pathfind.requested.len()),
+        let controls = head.controls.iter().chain(&col.controls);
+        controls.map(|(r, _)| *r).collect()
     }
 }
 
 /// A row with a status dot (or a hollow ring when `hollow`) before `label` and `count` right.
 fn dot_line(col: &mut Column, rgb: u32, hollow: bool, label: &str, count: &str) {
     let r = col.take(20.0);
-    let line = ui::baseline(r.y + r.h / 2.0, BODY);
+    let cy = r.y + r.h / 2.0;
     if col.font.is_some() {
-        let c = vec2(r.x + 4.0, r.y + r.h / 2.0);
+        let c = vec2(r.x + 4.0, cy);
         if hollow {
             draw_circle_lines(c.x, c.y, 3.5, 1.0, hex(rgb));
         } else {
             ui::status_dot(c, rgb);
         }
     }
-    col.text(label, r.x + 16.0, line, BODY, Weight::Regular, style::TEXT);
-    col.text_right(
-        count,
-        r.right(),
-        line,
-        BODY,
-        Weight::Regular,
-        style::TEXT_MUTED,
-    );
+    col.text(label, r.x + 16.0, cy, body(style::TEXT));
+    col.text_right(count, r.right(), cy, body(style::TEXT_MUTED));
 }
 
 /// A filter section: `title` with All and None buttons, then a two-column grid of switches for
@@ -671,22 +579,12 @@ fn dot_line(col: &mut Column, rgb: u32, hollow: bool, label: &str, count: &str) 
 fn filter_section(col: &mut Column, title: &str, values: &mut [bool], items: &[(&str, usize)]) {
     let row = col.take(CONTROL_H);
     if let Some(font) = col.font {
-        ui::heading(
-            font,
-            title,
-            row.x,
-            ui::baseline(row.y + row.h / 2.0, ui::CAPTION),
-        );
+        let line = ui::baseline(row.y + row.h / 2.0, ui::CAPTION);
+        ui::heading(font, title, row.x, line);
     }
-    let labels = [
-        ("All", ButtonKind::Secondary),
-        ("None", ButtonKind::Secondary),
-    ];
-    let width: f32 = labels
-        .iter()
-        .map(|&(l, k)| button_width(l, k, col.measure) + 8.0)
-        .sum::<f32>()
-        - 8.0;
+    let labels = ["All", "None"].map(|label| (label, ButtonKind::Secondary));
+    let widths = labels.map(|(l, k)| button_width(l, k, col.measure) + 8.0);
+    let width = widths.iter().sum::<f32>() - 8.0;
     if let Some(i) = col.buttons_at(row.right() - width, row.y, &labels) {
         for &(_, n) in items {
             values[n] = i == 0;
@@ -709,26 +607,14 @@ fn filters(col: &mut Column, open: &mut bool, filter: &mut GraphFilter) -> bool 
     if !*open {
         return false;
     }
-    let class_items: Vec<(&str, usize)> = RoadClass::ALL
-        .iter()
-        .map(|&class| (class.label(), class as usize))
-        .collect();
+    let items = RoadClass::ALL.map(|class| (class.label(), class as usize));
+    let (classes, paths) = items.split_at(FIRST_PATH);
     col.gap(8.0);
     filter_section(col, "Levels", &mut filter.levels, &LEVELS);
     col.gap(12.0);
-    filter_section(
-        col,
-        "Classes",
-        &mut filter.classes,
-        &class_items[..FIRST_PATH],
-    );
+    filter_section(col, "Classes", &mut filter.classes, classes);
     col.gap(12.0);
-    filter_section(
-        col,
-        "Paths",
-        &mut filter.classes,
-        &class_items[FIRST_PATH..],
-    );
+    filter_section(col, "Paths", &mut filter.classes, paths);
     true
 }
 
@@ -737,11 +623,8 @@ fn graph_page(col: &mut Column, settings: &mut Settings, graph: &StreetGraph, zo
     col.switch_row("Show roads and nodes", &mut settings.show_graph);
     col.gap(4.0);
     let (nodes, edges) = (graph.node_count(), graph.edge_count());
-    col.line(
-        &format!("{nodes} nodes · {edges} edges"),
-        style::TEXT_MUTED,
-        None,
-    );
+    let counts = format!("{nodes} nodes · {edges} edges");
+    col.line(&counts, style::TEXT_MUTED, None);
     if zoom < 14.0 {
         col.line("Zoom in to see the graph", style::TEXT_MUTED, None);
     }
@@ -761,21 +644,14 @@ fn graph_page(col: &mut Column, settings: &mut Settings, graph: &StreetGraph, zo
     let half = col.w / 2.0;
     for ((edge, edge_rgb), (node, node_rgb, radius)) in edges.into_iter().zip(nodes) {
         let r = col.take(20.0);
-        let (cy, line) = (r.y + r.h / 2.0, ui::baseline(r.y + r.h / 2.0, BODY));
+        let cy = r.y + r.h / 2.0;
         if col.font.is_some() {
             let edge = pixel::round_rect(Rect::new(r.x, cy - 1.5, 16.0, 3.0));
             draw_rectangle(edge.x, edge.y, edge.w, edge.h, hex(edge_rgb));
             draw_circle(r.x + half + 8.0, cy, radius, hex(node_rgb));
         }
-        col.text(edge, r.x + 24.0, line, BODY, Weight::Regular, style::TEXT);
-        col.text(
-            node,
-            r.x + half + 24.0,
-            line,
-            BODY,
-            Weight::Regular,
-            style::TEXT,
-        );
+        col.text(edge, r.x + 24.0, cy, body(style::TEXT));
+        col.text(node, r.x + half + 24.0, cy, body(style::TEXT));
     }
 
     col.gap(12.0);
@@ -797,16 +673,12 @@ fn pathfind_page(
         .map(|l| button_width(l, ButtonKind::Secondary, col.measure))
         .into_iter()
         .fold(0.0, f32::max);
-    for (i, (end, label)) in [(End::Start, "Set start"), (End::End, "Set end")]
-        .into_iter()
-        .enumerate()
-    {
-        if i > 0 {
+    for (end, label) in [(End::Start, "Set start"), (End::End, "Set end")] {
+        if end == End::End {
             col.gap(8.0);
         }
         let row = col.take(CONTROL_H);
-        let picking = state.picking == Some(end);
-        let (label, kind) = if picking {
+        let (label, kind) = if state.picking == Some(end) {
             ("Cancel", ButtonKind::Armed)
         } else {
             (label, ButtonKind::Secondary)
@@ -820,45 +692,35 @@ fn pathfind_page(
             let rgb = [style::PATH_START, style::PATH_END][end as usize];
             ui::status_dot(vec2(x + 4.0, cy), rgb);
         }
-        let status = state.status(end);
-        col.text(
-            status,
-            x + 16.0,
-            ui::baseline(cy, BODY),
-            BODY,
-            Weight::Regular,
-            style::TEXT_MUTED,
-        );
+        col.text(state.status(end), x + 16.0, cy, body(style::TEXT_MUTED));
     }
 
     col.gap(12.0);
     col.heading("2 · Settings");
     col.gap(4.0);
     let row = col.take(CONTROL_H);
-    let line = ui::baseline(row.y + row.h / 2.0, BODY);
+    let cy = row.y + row.h / 2.0;
     let mut x = row.x;
     for (field, label, unit) in [(Field::Snap, "Snap", "m"), (Field::Limit, "Tile limit", "")] {
-        col.text(label, x, line, BODY, Weight::Regular, style::TEXT);
-        x += col.width(label, BODY, Weight::Regular) + 8.0;
+        col.text(label, x, cy, body(style::TEXT));
+        x += col.width(label) + 8.0;
         let r = Rect::new(x, row.y, FIELD_W, CONTROL_H);
-        let shown = match focus {
-            Some((f, text)) if *f == field => text.clone(),
-            _ => field_text(field, &settings.pathfind),
-        };
-        let focused = matches!(focus, Some((f, _)) if *f == field);
-        if col.field(r, &shown, focused) {
-            *focus = Some((field, field_text(field, &settings.pathfind)));
+        let saved = field_text(field, &settings.pathfind);
+        let typed = focus.as_ref().filter(|(f, _)| *f == field);
+        let shown = typed.map_or(&saved, |(_, text)| text);
+        if col.field(r, shown, typed.is_some()) {
+            *focus = Some((field, saved));
         }
         x += FIELD_W + 4.0;
-        col.text(unit, x, line, BODY, Weight::Regular, style::TEXT_SUBTLE);
-        x += col.width(unit, BODY, Weight::Regular) + 16.0;
+        col.text(unit, x, cy, body(style::TEXT_SUBTLE));
+        x += col.width(unit) + 16.0;
     }
 
     col.gap(12.0);
     col.heading("3 · Run");
     col.gap(4.0);
     let mut labels = vec![("Start pathfind", ButtonKind::Primary)];
-    if state.loading() {
+    if state.loader.is_some() {
         labels.push(("Cancel", ButtonKind::Secondary));
     }
     match col.buttons(&labels) {
@@ -869,19 +731,14 @@ fn pathfind_page(
     let tiles = state.progress.map(|(n, limit)| {
         col.gap(8.0);
         let done = n.min(limit) as f32;
-        col.progress(&[
-            (done, style::ACCENT),
-            (limit as f32 - done, style::HAIRLINE),
-        ]);
+        let left = limit as f32 - done;
+        col.progress(&[(done, style::ACCENT), (left, style::HAIRLINE)]);
         col.gap(4.0);
         format!("{n} / {limit} tiles")
     });
     if let Some(run) = &state.run {
-        let right_w = tiles
-            .as_ref()
-            .map_or(0.0, |t| col.width(t, BODY, Weight::Regular) + 8.0);
-        let measure = |s: &str| col.width(s, BODY, Weight::Regular);
-        let lines = ui::wrap(&run.message, col.w - right_w, &measure);
+        let right_w = tiles.as_ref().map_or(0.0, |t| col.width(t) + 8.0);
+        let lines = ui::wrap(&run.message, col.w - right_w, &|s| col.width(s));
         for (i, line) in lines.iter().enumerate() {
             let right = tiles.as_deref().filter(|_| i == 0);
             col.line(line, style::TEXT_MUTED, right);
@@ -893,11 +750,8 @@ fn pathfind_page(
                 " (partial)"
             };
             let (length, nodes) = (path.length_m, path.nodes);
-            col.line(
-                &format!("{length:.0} m · {nodes} nodes{partial}"),
-                style::TEXT,
-                None,
-            );
+            let summary = format!("{length:.0} m · {nodes} nodes{partial}");
+            col.line(&summary, style::TEXT, None);
         }
     }
 
@@ -920,16 +774,11 @@ fn pathfind_page(
     }
 
     col.gap(12.0);
-    if filters(
-        col,
-        &mut settings.filters_open,
-        &mut settings.pathfind.filter,
-    ) {
+    let filter = &mut settings.pathfind.filter;
+    if filters(col, &mut settings.filters_open, filter) {
         col.gap(12.0);
-        if col
-            .buttons(&[("Copy from Graph", ButtonKind::Secondary)])
-            .is_some()
-        {
+        let copy = [("Copy from Graph", ButtonKind::Secondary)];
+        if col.buttons(&copy).is_some() {
             settings.copy_graph_filter();
         }
     }
@@ -966,29 +815,22 @@ fn tiles_page(
         dot_line(col, state.rgb(), false, label, &count);
     }
     // Hollow: it overlaps the rows above rather than adding to them.
-    dot_line(
-        col,
-        style::TEXT_SUBTLE,
-        true,
-        "Requested by pathfind",
-        &by_pathfind.to_string(),
-    );
+    let (label, count) = ("Requested by pathfind", by_pathfind.to_string());
+    dot_line(col, style::TEXT_SUBTLE, true, label, &count);
 
     match tiles.not_requested {
         Some(0) => false,
         Some(n) => {
             col.gap(12.0);
-            let label = format!("Load visible z14 ({n})");
-            col.buttons(&[(label.as_str(), ButtonKind::Secondary)])
-                .is_some()
+            let load = &*format!("Load visible z14 ({n})");
+            col.buttons(&[(load, ButtonKind::Secondary)]).is_some()
         }
         None => {
             col.gap(12.0);
             let on_screen = tiles.on_screen;
-            col.wrapped(
-                &format!("Zoom in to load: {on_screen} tiles on screen, at most {MAX_ON_SCREEN}"),
-                style::TEXT_MUTED,
-            );
+            let zoom_in =
+                format!("Zoom in to load: {on_screen} tiles on screen, at most {MAX_ON_SCREEN}");
+            col.wrapped(&zoom_in, style::TEXT_MUTED);
             false
         }
     }
@@ -1506,7 +1348,7 @@ mod tests {
         // Moving the end onto the loaded road mid-run must not change what the run loads.
         state.points[1] = Some(at(3200, 1000).1);
         assert_eq!(state.step(&graph, states(&graph, &fetch)), vec![east(2)]);
-        assert!(state.loading());
+        assert!(state.loader.is_some());
     }
 
     #[test]
@@ -1518,7 +1360,7 @@ mod tests {
         let mut state = Pathfind::default();
 
         state.start(&graph, &settings);
-        assert!(!state.loading());
+        assert!(state.loader.is_none());
         assert_eq!(
             state.run.as_ref().unwrap().message,
             "Set start and end first"
@@ -1526,7 +1368,7 @@ mod tests {
 
         state.points = [Some(road.start), Some(road.end)];
         state.start(&graph, &settings);
-        assert!(state.loading());
+        assert!(state.loader.is_some());
         assert_eq!(state.progress, Some((0, DEFAULT_TILE_LIMIT)));
         assert_eq!(state.run.as_ref().unwrap().message, LOADING);
         // Settings changed mid-run do not reach it.
@@ -1538,7 +1380,7 @@ mod tests {
         assert_eq!(state.progress, Some((1, DEFAULT_TILE_LIMIT)));
         assert!(state.requested.contains(&east(2)));
         state.cancel();
-        assert!(!state.loading());
+        assert!(state.loader.is_none());
         assert_eq!(state.run.as_ref().unwrap().message, "Cancelled");
         assert!(state.step(&graph, states(&graph, &fetch)).is_empty());
 
@@ -1558,13 +1400,13 @@ mod tests {
         state.picking = Some(End::End);
         state.start(&graph, &settings);
         state.clear_path();
-        assert!(!state.loading() && state.run.is_none() && state.progress.is_none());
+        assert!(state.loader.is_none() && state.run.is_none() && state.progress.is_none());
         assert!(state.points.iter().all(Option::is_some));
         assert_eq!(state.picking, Some(End::End));
 
         state.start(&graph, &settings);
         state.clear_all();
-        assert!(!state.loading() && state.run.is_none());
+        assert!(state.loader.is_none() && state.run.is_none());
         assert_eq!((state.points, state.picking), ([None, None], None));
         // Tiles requested this session stay counted for the Tiles page.
         assert_eq!(state.requested.len(), 2);

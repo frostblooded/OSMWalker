@@ -153,14 +153,110 @@ impl Placement {
         candidates.sort_by(|(_, _, a, _), (_, _, b, _)| {
             a.key.cmp(&b.key).then_with(|| a.text.cmp(&b.text))
         });
-        let mut placer = Placer {
-            placement: self,
-            scratch: Vec::new(),
-        };
 
         for (tile, index, candidate, origin) in candidates {
-            placer.place(tile, index, candidate, origin);
+            self.place(tile, index, candidate, origin);
         }
+    }
+
+    fn place(&mut self, tile: TileId, index: usize, candidate: &LabelCandidate, origin: Vec2) {
+        // Its boxes go straight onto the end of `boxes`, and off again when it does not fit.
+        let start = self.boxes.len();
+        let placed = match &candidate.anchor {
+            &Anchor::Point {
+                at,
+                icon,
+                dot,
+                mut text,
+            } => {
+                let at = origin + at;
+                let marker = if icon.is_some() {
+                    ICON_SIZE
+                } else if dot {
+                    DOT_SIZE
+                } else {
+                    0.0
+                };
+                let marker_box =
+                    Rect::new(at.x - marker / 2.0, at.y - marker / 2.0, marker, marker);
+                let size = candidate.size as f32;
+                let width = candidate.width;
+                // Text under a marker, or centred on the point without one.
+                let text_top = if marker > 0.0 {
+                    at.y + marker / 2.0 + 1.0
+                } else {
+                    at.y - size / 2.0
+                };
+
+                if marker > 0.0 {
+                    self.boxes.push(marker_box);
+                }
+
+                if text {
+                    let text_box = Rect::new(at.x - width / 2.0, text_top, width, size);
+                    self.boxes.push(text_box);
+                }
+
+                if text && marker > 0.0 && !fits(&self.boxes[start..], &self.grid) {
+                    self.boxes.truncate(start + 1);
+                    text = false;
+                }
+
+                if self.boxes.len() == start {
+                    return;
+                }
+
+                Placed::Point {
+                    tile,
+                    index,
+                    at,
+                    icon,
+                    dot,
+                    marker_box,
+                    text_centre: text.then(|| vec2(at.x, text_top + size / 2.0)),
+                }
+            }
+            Anchor::Line {
+                centre,
+                angle,
+                boxes,
+            } => {
+                let centre = origin + *centre;
+                let nearby = self.lines.iter().any(|(name, at)| {
+                    at.distance(centre) < SAME_NAME_DISTANCE && *name == candidate.text
+                });
+
+                if nearby {
+                    return;
+                }
+
+                self.boxes
+                    .extend(boxes.iter().map(|rect| rect.offset(origin)));
+
+                Placed::Line {
+                    tile,
+                    index,
+                    centre,
+                    angle: *angle,
+                }
+            }
+        };
+
+        if !fits(&self.boxes[start..], &self.grid) {
+            self.boxes.truncate(start);
+            return;
+        }
+
+        if let Placed::Line { centre, .. } = placed {
+            self.lines.push((candidate.text.clone(), centre));
+        }
+
+        for rect in &self.boxes[start..] {
+            for cell in cells(rect) {
+                self.grid.entry(cell).or_default().push(*rect);
+            }
+        }
+        self.placed.push((placed, start..self.boxes.len()));
     }
 
     /// Labels with any box on `screen` when the reference tile's corner is at `offset` on it.
@@ -206,40 +302,37 @@ pub fn collect(
     text_width: &dyn Fn(&str, u16) -> f32,
 ) -> Vec<LabelCandidate> {
     let mut out = Vec::new();
-    let points = |feature: &Feature| -> Vec<Vec2> {
-        match &feature.shape {
-            // Tiles repeat points that sit in the buffer past their edges; label only their own.
-            Shape::Points(points) => points
-                .iter()
-                .filter(|&&(x, y)| (0.0..1.0).contains(&x) && (0.0..1.0).contains(&y))
-                .map(|&(x, y)| vec2(x, y) * scale)
-                .collect(),
-            _ => Vec::new(),
-        }
-    };
-    let push_points = |out: &mut Vec<LabelCandidate>,
-                       feature: &Feature,
-                       key: (u8, i64),
-                       size: u16,
-                       color: Color| {
-        let width = text_width(&feature.name, size);
+    // The feature's points as (icon, dot, text) markers.
+    let points = |feature: &Feature, key, size, color, (icon, dot, text)| -> Vec<LabelCandidate> {
+        let Shape::Points(points) = &feature.shape else {
+            return Vec::new();
+        };
+        let width = if text {
+            text_width(&feature.name, size)
+        } else {
+            0.0
+        };
 
-        for at in points(feature) {
-            out.push(LabelCandidate {
+        // Tiles repeat points that sit in the buffer past their edges; label only their own.
+        points
+            .iter()
+            .filter(|&&(x, y)| (0.0..1.0).contains(&x) && (0.0..1.0).contains(&y))
+            .map(|&(x, y)| LabelCandidate {
                 key,
                 text: feature.name.clone(),
                 size,
                 color,
                 width,
                 anchor: Anchor::Point {
-                    at,
-                    icon: None,
-                    dot: false,
-                    text: true,
+                    at: vec2(x, y) * scale,
+                    icon,
+                    dot,
+                    text,
                 },
-            });
-        }
+            })
+            .collect()
     };
+    let text_only = (None, false, true);
 
     for feature in layer(data, "place") {
         let (order, min_zoom, size, color) = match feature.class.as_str() {
@@ -257,42 +350,36 @@ pub fn collect(
             continue;
         }
 
-        push_points(
-            &mut out,
-            feature,
-            (0, order * 1000 + feature.rank),
-            size,
-            color,
-        );
+        let key = (0, order * 1000 + feature.rank);
+        out.extend(points(feature, key, size, color, text_only));
     }
 
-    let push_lines = |out: &mut Vec<LabelCandidate>,
-                      feature: &Feature,
-                      lines: &[Vec<(f32, f32)>],
-                      key: (u8, i64),
-                      color: Color| {
+    let lines = |feature: &Feature, key, color| -> Vec<LabelCandidate> {
+        let Shape::Lines(lines) = &feature.shape else {
+            return Vec::new();
+        };
         let size = 11;
         let width = text_width(&feature.name, size);
 
-        for line in lines {
-            let points: Vec<Vec2> = line.iter().map(|&(x, y)| vec2(x, y) * scale).collect();
+        lines
+            .iter()
+            .filter_map(|line| {
+                let points: Vec<Vec2> = line.iter().map(|&(x, y)| vec2(x, y) * scale).collect();
 
-            if let Some(anchor) = line_anchor(&points, width, size as f32) {
-                out.push(LabelCandidate {
+                Some(LabelCandidate {
                     key,
                     text: feature.name.clone(),
                     size,
                     color,
                     width,
-                    anchor,
-                });
-            }
-        }
+                    anchor: line_anchor(&points, width, size as f32)?,
+                })
+            })
+            .collect()
     };
 
     for feature in layer(data, "transportation_name") {
-        let (Some(class), Shape::Lines(lines)) = (style::road_class(feature), &feature.shape)
-        else {
+        let Some(class) = style::road_class(feature) else {
             continue;
         };
 
@@ -307,46 +394,34 @@ pub fn collect(
             continue;
         }
 
-        push_lines(
-            &mut out,
-            feature,
-            lines,
-            (1, -(class as i64)),
-            hex(0x222222),
-        );
+        out.extend(lines(feature, (1, -(class as i64)), hex(0x222222)));
     }
 
     let water = hex(0x4d80b3);
     let green = hex(0x297e29);
 
     for feature in layer(data, "water_name") {
-        push_points(&mut out, feature, (2, feature.rank), 11, water);
+        out.extend(points(feature, (2, feature.rank), 11, water, text_only));
     }
 
     if zoom >= 13.0 {
         for feature in layer(data, "waterway") {
-            let Shape::Lines(lines) = &feature.shape else {
-                continue;
-            };
-
-            if feature.name.is_empty() {
-                continue;
+            if !feature.name.is_empty() {
+                out.extend(lines(feature, (2, feature.rank), water));
             }
-
-            push_lines(&mut out, feature, lines, (2, feature.rank), water);
         }
     }
 
     if zoom >= 15.0 {
         for feature in layer(data, "park") {
-            push_points(&mut out, feature, (2, feature.rank), 11, green);
+            out.extend(points(feature, (2, feature.rank), 11, green, text_only));
         }
     }
 
     for feature in layer(data, "poi") {
         if feature.class == "park" {
             if zoom >= 15.0 {
-                push_points(&mut out, feature, (2, feature.rank), 11, green);
+                out.extend(points(feature, (2, feature.rank), 11, green, text_only));
             }
 
             continue;
@@ -369,28 +444,9 @@ pub fn collect(
         }
 
         let text = zoom >= text_zoom && !feature.name.is_empty();
-        let size = 11;
-        let width = if text {
-            text_width(&feature.name, size)
-        } else {
-            0.0
-        };
-
-        for at in points(feature) {
-            out.push(LabelCandidate {
-                key: (3, feature.rank),
-                text: feature.name.clone(),
-                size,
-                color: icon.map_or(hex(0x734a08), style::icon_tint),
-                width,
-                anchor: Anchor::Point {
-                    at,
-                    icon,
-                    dot: icon.is_none(),
-                    text,
-                },
-            });
-        }
+        let color = icon.map_or(hex(0x734a08), style::icon_tint);
+        let marker = (icon, icon.is_none(), text);
+        out.extend(points(feature, (3, feature.rank), 11, color, marker));
     }
 
     out
@@ -422,144 +478,6 @@ fn line_anchor(points: &[Vec2], width: f32, size: f32) -> Option<Anchor> {
         angle: direction.y.atan2(direction.x),
         boxes,
     })
-}
-
-struct Placer<'p> {
-    placement: &'p mut Placement,
-    /// Reused for the boxes of the label being placed.
-    scratch: Vec<Rect>,
-}
-
-impl Placer<'_> {
-    fn place(&mut self, tile: TileId, index: usize, candidate: &LabelCandidate, origin: Vec2) {
-        let placed = match &candidate.anchor {
-            Anchor::Point {
-                at,
-                icon,
-                dot,
-                text,
-            } => self.place_point((tile, index), candidate, origin + *at, *icon, *dot, *text),
-            Anchor::Line {
-                centre,
-                angle,
-                boxes,
-            } => self.place_line((tile, index), candidate, origin, *centre, *angle, boxes),
-        };
-
-        if let Some(placed) = placed {
-            let boxes = &mut self.placement.boxes;
-            let range = boxes.len()..boxes.len() + self.scratch.len();
-            boxes.extend_from_slice(&self.scratch);
-
-            for rect in &self.scratch {
-                for cell in cells(rect) {
-                    self.placement.grid.entry(cell).or_default().push(*rect);
-                }
-            }
-            self.placement.placed.push((placed, range));
-        }
-    }
-
-    /// A placed point label with its boxes left in `scratch`.
-    fn place_point(
-        &mut self,
-        (tile, index): (TileId, usize),
-        candidate: &LabelCandidate,
-        at: Vec2,
-        icon: Option<&'static str>,
-        dot: bool,
-        text: bool,
-    ) -> Option<Placed> {
-        let marker = if icon.is_some() {
-            ICON_SIZE
-        } else if dot {
-            DOT_SIZE
-        } else {
-            0.0
-        };
-        let marker_box = Rect::new(at.x - marker / 2.0, at.y - marker / 2.0, marker, marker);
-        let size = candidate.size as f32;
-        let width = candidate.width;
-        // Text under a marker, or centred on the point without one.
-        let text_top = if marker > 0.0 {
-            at.y + marker / 2.0 + 1.0
-        } else {
-            at.y - size / 2.0
-        };
-        let text_box = Rect::new(at.x - width / 2.0, text_top, width, size);
-
-        let boxes = &mut self.scratch;
-        boxes.clear();
-
-        if marker > 0.0 {
-            boxes.push(marker_box);
-        }
-
-        if text {
-            boxes.push(text_box);
-        }
-
-        let show_text = if fits(boxes, &self.placement.grid) {
-            text
-        } else if text && marker > 0.0 && fits(&boxes[..1], &self.placement.grid) {
-            boxes.truncate(1);
-            false
-        } else {
-            return None;
-        };
-
-        if boxes.is_empty() {
-            return None;
-        }
-
-        Some(Placed::Point {
-            tile,
-            index,
-            at,
-            icon,
-            dot,
-            marker_box,
-            text_centre: show_text.then(|| vec2(at.x, text_top + size / 2.0)),
-        })
-    }
-
-    /// A placed line label with its boxes left in `scratch`.
-    fn place_line(
-        &mut self,
-        (tile, index): (TileId, usize),
-        candidate: &LabelCandidate,
-        origin: Vec2,
-        centre: Vec2,
-        angle: f32,
-        boxes: &[Rect],
-    ) -> Option<Placed> {
-        let centre = origin + centre;
-        let nearby =
-            self.placement.lines.iter().any(|(name, at)| {
-                at.distance(centre) < SAME_NAME_DISTANCE && *name == candidate.text
-            });
-
-        if nearby {
-            return None;
-        }
-
-        self.scratch.clear();
-        self.scratch
-            .extend(boxes.iter().map(|rect| rect.offset(origin)));
-
-        if !fits(&self.scratch, &self.placement.grid) {
-            return None;
-        }
-
-        self.placement.lines.push((candidate.text.clone(), centre));
-
-        Some(Placed::Line {
-            tile,
-            index,
-            centre,
-            angle,
-        })
-    }
 }
 
 /// Whether every box keeps clear of the boxes in `grid`.

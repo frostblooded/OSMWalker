@@ -64,10 +64,6 @@ impl LabelFont {
     /// Up front because macroquad drops text whose glyphs it first caches mid-frame, which would
     /// blank new labels for a frame (and in smoke screenshots).
     pub fn load() -> Self {
-        let regular = || {
-            load_ttf_font_from_bytes(include_bytes!("../assets/fonts/NotoSans-Regular.ttf"))
-                .expect("bundled font")
-        };
         let characters: Vec<char> = (' '..='\u{45f}')
             .chain(COMMON_EXTRA.chars())
             .filter(|&c| is_common(c))
@@ -78,36 +74,24 @@ impl LabelFont {
                 font.populate_font_cache(&characters, pixels);
             }
             // Off screen: only makes macroquad upload the atlas now, not in the first frame.
-            draw_text_ex(
-                " ",
-                -100.0,
-                -100.0,
-                TextParams {
-                    font: Some(&font),
-                    ..Default::default()
-                },
-            );
+            let params = TextParams {
+                font: Some(&font),
+                ..Default::default()
+            };
+            draw_text_ex(" ", -100.0, -100.0, params);
             font
         };
-        let bytes = |b: &[u8]| load_ttf_font_from_bytes(b).expect("bundled font");
+        let load = |bytes: &[u8]| load_ttf_font_from_bytes(bytes).expect("bundled font");
+        let regular = include_bytes!("../assets/fonts/NotoSans-Regular.ttf");
+        let semibold = include_bytes!("../assets/fonts/NotoSans-SemiBold.ttf");
+        let bold = include_bytes!("../assets/fonts/NotoSans-Bold.ttf");
 
         LabelFont {
-            common: prepared(regular(), &SIZES),
-            rare: regular(),
-            semibold: prepared(
-                bytes(include_bytes!("../assets/fonts/NotoSans-SemiBold.ttf")),
-                &SEMIBOLD_SIZES,
-            ),
-            bold: prepared(
-                bytes(include_bytes!("../assets/fonts/NotoSans-Bold.ttf")),
-                &BOLD_SIZES,
-            ),
+            common: prepared(load(regular), &SIZES),
+            rare: load(regular),
+            semibold: prepared(load(semibold), &SEMIBOLD_SIZES),
+            bold: prepared(load(bold), &BOLD_SIZES),
         }
-    }
-
-    /// The font that measures and draws `text`.
-    pub fn for_text(&self, text: &str) -> &Font {
-        self.font(text, Weight::Regular)
     }
 
     /// The font that measures and draws `text` in `weight`.
@@ -126,6 +110,11 @@ impl LabelFont {
     /// `text`'s width in pixels at `size` in `weight`.
     pub fn measure(&self, text: &str, size: u16, weight: Weight) -> f32 {
         measure_text(text, Some(self.font(text, weight)), size, 1.0).width
+    }
+
+    /// `measure` as a function, for the `ui` layouts.
+    pub fn measurer(&self) -> impl Fn(&str, u16, Weight) -> f32 {
+        |text, size, weight| self.measure(text, size, weight)
     }
 }
 
@@ -156,17 +145,11 @@ pub fn draw_labels(
                     Some(name) => {
                         let (texture, tint) = &icons.textures[name];
                         let at = pixel::round_on_map(marker_box.point(), offset);
-                        let size = pixel::round(ICON_SIZE);
-                        draw_texture_ex(
-                            texture,
-                            at.x,
-                            at.y,
-                            *tint,
-                            DrawTextureParams {
-                                dest_size: Some(vec2(size, size)),
-                                ..Default::default()
-                            },
-                        );
+                        let params = DrawTextureParams {
+                            dest_size: Some(Vec2::splat(pixel::round(ICON_SIZE))),
+                            ..Default::default()
+                        };
+                        draw_texture_ex(texture, at.x, at.y, *tint, params);
                     }
                     None if dot => {
                         let at = at + offset;
@@ -186,10 +169,6 @@ pub fn draw_labels(
     }
 }
 
-pub fn text_width(text: &str, font: &LabelFont, size: u16) -> f32 {
-    measure_text(text, Some(font.for_text(text)), size, 1.0).width
-}
-
 /// Draws text centred on `centre` (from the map corner at `offset`) at `angle`, with a white halo.
 fn draw_halo_text(
     candidate: &LabelCandidate,
@@ -198,7 +177,7 @@ fn draw_halo_text(
     offset: Vec2,
     angle: f32,
 ) {
-    let font = font.for_text(&candidate.text);
+    let font = font.font(&candidate.text, Weight::Regular);
     let direction = vec2(angle.cos(), angle.sin());
     let normal = vec2(-direction.y, direction.x);
     // macroquad rotates around the start of the baseline.
@@ -217,13 +196,8 @@ fn draw_halo_text(
         ..Default::default()
     };
 
-    for offset in [
-        vec2(-1.0, -1.0),
-        vec2(1.0, -1.0),
-        vec2(-1.0, 1.0),
-        vec2(1.0, 1.0),
-    ] {
-        let at = origin + offset * halo;
+    for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+        let at = origin + vec2(dx, dy) * halo;
         draw_text_ex(&candidate.text, at.x, at.y, params(WHITE));
     }
 

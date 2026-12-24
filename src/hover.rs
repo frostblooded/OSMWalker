@@ -2,8 +2,8 @@
 
 use crate::cell::{NodeId, RoadClass, node_units};
 use crate::graph::{CELL_ZOOM, StreetGraph, closest_point, distance_m, node_world};
-use crate::mesh::{GraphFilter, JUNCTION_RADIUS, NODE_RADIUS, OVERLAY_HALF_WIDTH};
-use crate::{TileId, View, style, world_lat_lon};
+use crate::mesh::{GraphFilter, JUNCTION_RADIUS, OVERLAY_HALF_WIDTH, node_radius};
+use crate::{View, style, tile_ranges, tiles_in, world_lat_lon};
 
 /// A graph node or one edge (its ends as (min, max)).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,8 +30,7 @@ pub fn hit_test(
     let reach = HOVER_RADIUS + JUNCTION_RADIUS as f64;
     let top_left = view.screen_to_world((cursor.0 - reach, cursor.1 - reach), screen);
     let bottom_right = view.screen_to_world((cursor.0 + reach, cursor.1 + reach), screen);
-    let cells = 2f64.powi(CELL_ZOOM as i32);
-    let index = |w: f64| (w * cells).floor().clamp(0.0, cells - 1.0) as u32;
+    let cells = tile_ranges(CELL_ZOOM, top_left, bottom_right);
     let pixel = |id| view.world_to_screen(node_world(id), screen);
     // (score, node before edge on ties, what)
     let mut best: Option<(f64, u8, Hover)> = None;
@@ -41,43 +40,29 @@ pub fn hit_test(
         }
     };
 
-    for y in index(top_left.1)..=index(bottom_right.1) {
-        for x in index(top_left.0)..=index(bottom_right.0) {
-            let tile = TileId { z: CELL_ZOOM, x, y };
-            for &n in graph.cell_nodes(tile) {
-                let a = pixel(n);
-                let mut shown = false;
-                let mut degree = 0;
-                for (m, level, class) in graph.links(n) {
-                    degree += 1;
-                    if !filter.shows(level, class) {
-                        continue;
-                    }
+    let distance = |p: (f64, f64)| (cursor.0 - p.0).hypot(cursor.1 - p.1);
+
+    for tile in tiles_in(CELL_ZOOM, cells) {
+        for &n in graph.cell_nodes(tile) {
+            let a = pixel(n);
+            let mut shown = false;
+            for (m, level, class) in graph.links(n) {
+                if filter.shows(level, class) {
                     shown = true;
-                    let d = segment_distance(cursor, a, pixel(m));
+                    let d = distance(closest_point(cursor, a, pixel(m)));
                     let score = (d - OVERLAY_HALF_WIDTH as f64).max(0.0);
                     offer(score, 1, Hover::Edge(n.min(m), n.max(m)));
                 }
-                if shown {
-                    // The drawn dot's radius: its size counts all links, like the overlay's.
-                    let radius = if degree >= 3 {
-                        JUNCTION_RADIUS
-                    } else {
-                        NODE_RADIUS
-                    };
-                    let d = (cursor.0 - a.0).hypot(cursor.1 - a.1);
-                    offer((d - radius as f64).max(0.0), 0, Hover::Node(n));
-                }
+            }
+            if shown {
+                // The drawn dot's radius: its size counts all links, like the overlay's.
+                let radius = node_radius(graph.links(n).count());
+                offer((distance(a) - radius as f64).max(0.0), 0, Hover::Node(n));
             }
         }
     }
 
     best.map(|(_, _, hover)| hover)
-}
-
-fn segment_distance(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
-    let c = closest_point(p, a, b);
-    (p.0 - c.0).hypot(p.1 - c.1)
 }
 
 /// The hover card's text: a title after a status dot in `header_rgb`, key/value rows (with an optional value
@@ -98,14 +83,6 @@ pub fn level_text(level: i64) -> String {
     }
 }
 
-fn level_rgb(level: i64) -> u32 {
-    [
-        style::GRAPH_TUNNEL,
-        style::GRAPH_GROUND,
-        style::GRAPH_BRIDGE,
-    ][(level.signum() + 1) as usize]
-}
-
 fn units_text(id: NodeId) -> String {
     let (x, y) = node_units(id);
     format!("{x}, {y}")
@@ -123,48 +100,29 @@ pub fn card(graph: &StreetGraph, filter: &GraphFilter, hover: &Hover) -> Card {
             let mut links: Vec<_> = graph.links(n).collect();
             links.sort_unstable_by_key(|l| l.0);
             let complete = graph.is_complete(n);
-            let level = links
-                .iter()
-                .filter(|&&(_, level, class)| filter.shows(level, class))
-                .map(|&(_, level, _)| level)
-                .min_by_key(|l| l.abs())
-                .unwrap_or(0);
+            let level = filter.lowest_shown(&links).unwrap_or(0);
             let (lat, lon) = world_lat_lon(node_world(n));
-            let lines = links
-                .iter()
-                .map(|&(m, level, class)| {
-                    let name = graph.edge(n, m).map_or("", |e| e.0);
-                    format!(
-                        "{} · {} · {}",
-                        name_text(name),
-                        class.label(),
-                        level_text(level)
-                    )
-                })
-                .collect();
+            let line = |&(m, level, class): &(NodeId, i64, RoadClass)| {
+                let name = name_text(graph.edge(n, m).map_or("", |e| e.0));
+                format!("{name} · {} · {}", class.label(), level_text(level))
+            };
+            let junction = if links.len() >= 3 { " · junction" } else { "" };
+            let (header_rgb, answer, rgb) = if complete {
+                (style::level_rgb(level), "yes", YES)
+            } else {
+                (style::GRAPH_INCOMPLETE, "no", NO)
+            };
 
             Card {
-                title: if links.len() >= 3 {
-                    "Node · junction".to_string()
-                } else {
-                    "Node".to_string()
-                },
-                header_rgb: if complete {
-                    level_rgb(level)
-                } else {
-                    style::GRAPH_INCOMPLETE
-                },
+                title: format!("Node{junction}"),
+                header_rgb,
                 rows: vec![
                     ("id", units_text(n), None),
                     ("lat/lon", format!("{lat:.5}, {lon:.5}"), None),
                     ("links", links.len().to_string(), None),
-                    if complete {
-                        ("complete", "yes".to_string(), Some(YES))
-                    } else {
-                        ("complete", "no".to_string(), Some(NO))
-                    },
+                    ("complete", answer.to_string(), Some(rgb)),
                 ],
-                lines,
+                lines: links.iter().map(line).collect(),
             }
         }
         Hover::Edge(a, b) => {
@@ -173,7 +131,7 @@ pub fn card(graph: &StreetGraph, filter: &GraphFilter, hover: &Hover) -> Card {
 
             Card {
                 title: format!("Road · {}", name_text(name)),
-                header_rgb: level_rgb(level),
+                header_rgb: style::level_rgb(level),
                 rows: vec![
                     ("class", class.label().to_string(), None),
                     ("level", level_text(level), None),
@@ -209,16 +167,11 @@ pub fn card_position(
     };
     let after_x = cursor.0 + CARD_GAP + size.0 <= screen.0;
     let after_y = cursor.1 + CARD_GAP + size.1 <= screen.1;
-    let candidates = [
-        (after_x, after_y),
-        (!after_x, after_y),
-        (after_x, !after_y),
-        (!after_x, !after_y),
-    ]
-    .map(|(ax, ay)| {
+    let sides = [(true, true), (false, true), (true, false), (false, false)];
+    let candidates = sides.map(|(x, y)| {
         (
-            axis(cursor.0, size.0, screen.0, ax),
-            axis(cursor.1, size.1, screen.1, ay),
+            axis(cursor.0, size.0, screen.0, after_x == x),
+            axis(cursor.1, size.1, screen.1, after_y == y),
         )
     });
     let overlaps = |(x, y): (f32, f32)| {
@@ -236,6 +189,7 @@ pub fn card_position(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::TileId;
     use crate::cell::{Cell, UNITS, Way, node_id};
 
     const SCREEN: (f64, f64) = (800.0, 600.0);

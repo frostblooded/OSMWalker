@@ -20,6 +20,14 @@ pub const TILE_IN_GRAPH: u32 = 0x00c040;
 pub const TILE_LOADING: u32 = 0xffb000;
 pub const TILE_FAILED: u32 = 0xff0000;
 pub const TILE_NOT_REQUESTED: u32 = 0x6080a0;
+/// The graph overlay's colour for an edge or node at `level`.
+pub fn level_rgb(level: i64) -> u32 {
+    match level {
+        ..=-1 => GRAPH_TUNNEL,
+        0 => GRAPH_GROUND,
+        1.. => GRAPH_BRIDGE,
+    }
+}
 /// Hex colour with `alpha` (0..1).
 pub const fn rgba(rgb: u32, alpha: f32) -> Color {
     Color::new(

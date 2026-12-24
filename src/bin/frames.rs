@@ -160,6 +160,11 @@ fn parse(text: &str) -> Option<Stats> {
         words.get(at + 1)?.parse().ok()
     };
 
+    stats_of(value)
+}
+
+/// The metrics `value` gives by name; None when one is missing.
+fn stats_of(value: impl Fn(&str) -> Option<f64>) -> Option<Stats> {
     Some(Stats {
         avg: value("avg")?,
         p95: value("p95")?,
@@ -210,12 +215,7 @@ fn stats_to_json(stats: &Stats) -> Value {
 }
 
 fn stats_from_json(value: &Value) -> Option<Stats> {
-    Some(Stats {
-        avg: value["avg"].as_f64()?,
-        p95: value["p95"].as_f64()?,
-        max: value["max"].as_f64()?,
-        max_tiles: value["max_tiles"].as_f64()?,
-    })
+    stats_of(|key| value[key].as_f64())
 }
 
 #[cfg(test)]

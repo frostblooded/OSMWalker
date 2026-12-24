@@ -13,6 +13,7 @@ pub mod walker;
 #[cfg(kani)]
 mod kani_proofs;
 
+use macroquad::prelude::{Vec2, vec2};
 use std::f64::consts::PI;
 use std::ops::RangeInclusive;
 
@@ -73,6 +74,12 @@ impl View {
         (x, y)
     }
 
+    /// `world_to_screen` as a `Vec2`, for drawing.
+    pub fn pixel(&self, world: (f64, f64), screen: (f64, f64)) -> Vec2 {
+        let (x, y) = self.world_to_screen(world, screen);
+        vec2(x as f32, y as f32)
+    }
+
     pub fn screen_to_world(&self, pixel: (f64, f64), screen: (f64, f64)) -> (f64, f64) {
         let scale = self.world_pixels();
         let x = self.center.0 + (pixel.0 - screen.0 / 2.0) / scale;
@@ -115,30 +122,34 @@ impl View {
         z: u8,
         screen: (f64, f64),
     ) -> (RangeInclusive<u32>, RangeInclusive<u32>) {
-        let tiles_per_side = 2u32.pow(z as u32);
         let top_left = self.screen_to_world((0.0, 0.0), screen);
         let bottom_right = self.screen_to_world(screen, screen);
-        let xs =
-            tile_index(top_left.0, tiles_per_side)..=tile_index(bottom_right.0, tiles_per_side);
-        let ys =
-            tile_index(top_left.1, tiles_per_side)..=tile_index(bottom_right.1, tiles_per_side);
-
-        (xs, ys)
+        tile_ranges(z, top_left, bottom_right)
     }
 
     /// Tiles that cover the window, at `tile_zoom`.
     pub fn visible_tiles(&self, screen: (f64, f64)) -> Vec<TileId> {
         let z = self.tile_zoom();
-        let (xs, ys) = self.tile_range(z, screen);
-        ys.flat_map(|y| xs.clone().map(move |x| TileId { z, x, y }))
-            .collect()
+        tiles_in(z, self.tile_range(z, screen))
     }
 }
 
-fn tile_index(world: f64, tiles_per_side: u32) -> u32 {
-    let index = (world * tiles_per_side as f64).floor();
+/// Columns and rows of the zoom `z` tiles between two world corners, clamped to the world.
+fn tile_ranges(
+    z: u8,
+    top_left: (f64, f64),
+    bottom_right: (f64, f64),
+) -> (RangeInclusive<u32>, RangeInclusive<u32>) {
+    let side = 2f64.powi(z as i32);
+    let index = |world: f64| (world * side).floor().clamp(0.0, side - 1.0) as u32;
+    let xs = index(top_left.0)..=index(bottom_right.0);
+    (xs, index(top_left.1)..=index(bottom_right.1))
+}
 
-    index.clamp(0.0, (tiles_per_side - 1) as f64) as u32
+/// The zoom `z` tiles of a `tile_range`, row by row.
+pub fn tiles_in(z: u8, (xs, ys): (RangeInclusive<u32>, RangeInclusive<u32>)) -> Vec<TileId> {
+    ys.flat_map(|y| xs.clone().map(move |x| TileId { z, x, y }))
+        .collect()
 }
 
 /// World fraction of a point given in fractions of `tile`.

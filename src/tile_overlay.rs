@@ -6,9 +6,9 @@ use std::collections::HashMap;
 use macroquad::prelude::*;
 use osm_walker::graph::StreetGraph;
 use osm_walker::pathfind::CellState;
-use osm_walker::{MAX_TILE_ZOOM, TileId, View, style, tile_point_to_world};
+use osm_walker::{MAX_TILE_ZOOM, TileId, View, style, tile_point_to_world, tiles_in};
 
-use crate::{TileState, state_of};
+use crate::{TileState, classify};
 
 /// Above this many z14 tiles on screen, not-requested tiles are neither tinted nor loadable.
 pub const MAX_ON_SCREEN: usize = 4096;
@@ -47,7 +47,7 @@ pub fn counts(
         ..TileCounts::default()
     };
     for (&tile, state) in tiles.iter().filter(|(t, _)| t.z == MAX_TILE_ZOOM) {
-        match state_of(graph, tile, state) {
+        match classify(graph.has_cell(tile), Some(state)) {
             CellState::InGraph => counts.in_graph += 1,
             CellState::Loading => counts.loading += 1,
             CellState::Failed => counts.failed += 1,
@@ -66,13 +66,9 @@ pub fn not_requested(
     if on_screen(view, screen) > MAX_ON_SCREEN {
         return None;
     }
-    let (xs, ys) = view.tile_range(MAX_TILE_ZOOM, screen);
-    let z = MAX_TILE_ZOOM;
-    Some(
-        ys.flat_map(|y| xs.clone().map(move |x| TileId { z, x, y }))
-            .filter(|tile| !tiles.contains_key(tile))
-            .collect(),
-    )
+    let mut missing = tiles_in(MAX_TILE_ZOOM, view.tile_range(MAX_TILE_ZOOM, screen));
+    missing.retain(|tile| !tiles.contains_key(tile));
+    Some(missing)
 }
 
 /// Draws a translucent fill and an outline in its state's colour over each z14 tile on screen.
@@ -86,25 +82,17 @@ pub fn draw(
     let size = (view.world_pixels() / 2f64.powi(MAX_TILE_ZOOM as i32)) as f32;
     let size = size.max(1.0);
     let draw_tile = |tile: TileId, state: CellState| {
-        let (x, y) = view.world_to_screen(tile_point_to_world(tile, (0.0, 0.0)), screen);
-        let (x, y) = (x as f32, y as f32);
-        let color = style::hex(state.rgb());
-        draw_rectangle(
-            x,
-            y,
-            size,
-            size,
-            Color::new(color.r, color.g, color.b, FILL_ALPHA),
-        );
+        let Vec2 { x, y } = view.pixel(tile_point_to_world(tile, (0.0, 0.0)), screen);
+        let color = |alpha| style::rgba(state.rgb(), alpha);
+        draw_rectangle(x, y, size, size, color(FILL_ALPHA));
         if size >= MIN_OUTLINE {
-            let outline = Color::new(color.r, color.g, color.b, OUTLINE_ALPHA);
-            draw_rectangle_lines(x, y, size, size, 1.0, outline);
+            draw_rectangle_lines(x, y, size, size, 1.0, color(OUTLINE_ALPHA));
         }
     };
 
     for (&tile, state) in tiles {
         if tile.z == MAX_TILE_ZOOM && xs.contains(&tile.x) && ys.contains(&tile.y) {
-            draw_tile(tile, state_of(graph, tile, state));
+            draw_tile(tile, classify(graph.has_cell(tile), Some(state)));
         }
     }
     for tile in not_requested(tiles, view, screen).unwrap_or_default() {

@@ -4,10 +4,10 @@
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 
-use crate::TileId;
 use crate::cell::NodeId;
 use crate::graph::{CELL_ZOOM, StreetGraph, closest_point, distance_m, node_world};
 use crate::mesh::GraphFilter;
+use crate::{TileId, tile_ranges, tiles_in};
 
 /// Searches stop after settling this many nodes, to keep frames short.
 pub const MAX_SEARCH_NODES: usize = 40_000;
@@ -97,17 +97,9 @@ pub struct Path {
 /// The z14 cells within `max_m` metres of `world`, which `snap` searches.
 pub fn snap_cells(world: (f64, f64), max_m: f64) -> Vec<TileId> {
     let reach = max_m / distance_m(world, (world.0 + 1.0, world.1));
-    let cells = 2f64.powi(CELL_ZOOM as i32);
-    let index = |w: f64| (w * cells).floor().clamp(0.0, cells - 1.0) as u32;
-    (index(world.1 - reach)..=index(world.1 + reach))
-        .flat_map(|y| {
-            (index(world.0 - reach)..=index(world.0 + reach)).map(move |x| TileId {
-                z: CELL_ZOOM,
-                x,
-                y,
-            })
-        })
-        .collect()
+    let top_left = (world.0 - reach, world.1 - reach);
+    let bottom_right = (world.0 + reach, world.1 + reach);
+    tiles_in(CELL_ZOOM, tile_ranges(CELL_ZOOM, top_left, bottom_right))
 }
 
 /// The nearest point on an edge `filter` allows within `max_m` metres of `world`.
@@ -117,25 +109,18 @@ pub fn snap(
     filter: &GraphFilter,
     max_m: f64,
 ) -> Option<Snap> {
-    let mut best: Option<(f64, Snap)> = None;
-
-    for tile in snap_cells(world, max_m) {
-        for &n in graph.cell_nodes(tile) {
-            let a = node_world(n);
-            for (m, level, class) in graph.links(n) {
-                if !filter.shows(level, class) {
-                    continue;
-                }
-                let at = closest_point(world, a, node_world(m));
-                let d = distance_m(world, at);
-                if d <= max_m && best.is_none_or(|(b, _)| d < b) {
-                    best = Some((d, Snap { at, edge: (n, m) }));
-                }
-            }
-        }
-    }
-
-    best.map(|(_, snap)| snap)
+    snap_cells(world, max_m)
+        .into_iter()
+        .flat_map(|tile| graph.cell_nodes(tile))
+        .flat_map(|&n| graph.links(n).map(move |link| (n, link)))
+        .filter(|(_, (_, level, class))| filter.shows(*level, *class))
+        .map(|(n, (m, ..))| {
+            let at = closest_point(world, node_world(n), node_world(m));
+            (distance_m(world, at), Snap { at, edge: (n, m) })
+        })
+        .filter(|(d, _)| *d <= max_m)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, snap)| snap)
 }
 
 /// Shortest path from `from` to `to` over edges `filter` allows, entering and leaving the graph
@@ -158,10 +143,7 @@ pub fn find_path(
         };
     }
 
-    let seeds = [
-        (a, distance_m(from.at, node_world(a))),
-        (b, distance_m(from.at, node_world(b))),
-    ];
+    let seeds = [a, b].map(|n| (n, distance_m(from.at, node_world(n))));
     let goals = [to.edge.0, to.edge.1];
     let (nodes, stop) = search(graph, &seeds, to.at, &goals, filter, max_nodes, true);
     let mut points = Vec::new();

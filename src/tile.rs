@@ -51,10 +51,8 @@ const LAYERS: [&str; 11] = [
 ];
 
 pub fn decode_tile(bytes: Vec<u8>) -> Result<DecodedTile, String> {
-    let reader = Reader::new(bytes).map_err(|error| format!("{error:?}"))?;
-    let metadata = reader
-        .get_layer_metadata()
-        .map_err(|error| format!("{error:?}"))?;
+    let reader = Reader::new(bytes).map_err(debug_text)?;
+    let metadata = reader.get_layer_metadata().map_err(debug_text)?;
     let mut layers = HashMap::new();
 
     for layer in metadata {
@@ -64,7 +62,7 @@ pub fn decode_tile(bytes: Vec<u8>) -> Result<DecodedTile, String> {
 
         let extent = layer.extent as f32;
         let features = reader.get_features(layer.layer_index);
-        let features = features.map_err(|error| format!("{error:?}"))?;
+        let features = features.map_err(debug_text)?;
         let mut decoded = Vec::new();
 
         for feature in features {
@@ -101,6 +99,10 @@ pub fn decode_tile(bytes: Vec<u8>) -> Result<DecodedTile, String> {
     }
 
     Ok(DecodedTile { layers })
+}
+
+fn debug_text(error: impl std::fmt::Debug) -> String {
+    format!("{error:?}")
 }
 
 fn to_shape(geometry: Geometry<f32>, extent: f32) -> Option<Shape> {
@@ -146,8 +148,7 @@ fn triangulate(polygons: &[Polygon<f32>], extent: f32) -> Shape {
             let coords = ring.0.len().saturating_sub(1);
 
             for coord in &ring.0[..coords] {
-                flat.push(coord.x as f64);
-                flat.push(coord.y as f64);
+                flat.extend([coord.x as f64, coord.y as f64]);
             }
         }
 

@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use macroquad::prelude::get_screen_data;
-use osm_walker::{TILE_SIZE, View};
+use osm_walker::View;
+
+use crate::fail;
 
 pub const BENCH_ENV: &str = "OSM_WALKER_BENCH";
 /// Debug builds: set too (to anything) to draw the street graph overlay during the bench.
@@ -37,16 +39,17 @@ pub fn bench_path(centre: (f64, f64)) -> Vec<View> {
 
     for level in 0..=levels {
         let zoom = FIRST_ZOOM + level as f64 * ZOOM_STEP;
-        let angle = level as f64 * 0.7;
-        let world_pixels = TILE_SIZE * 2f64.powf(zoom);
+        let (sin, cos) = (level as f64 * 0.7).sin_cos();
+        let mut view = View {
+            center: centre,
+            zoom,
+        };
+        let world_pixels = view.world_pixels();
 
         for frame in 0..FRAMES_PER_ZOOM {
             let offset = (frame as f64 - FRAMES_PER_ZOOM as f64 / 2.0) * PAN_PIXELS / world_pixels;
-            let center = (
-                centre.0 + offset * angle.cos(),
-                centre.1 + offset * angle.sin(),
-            );
-            path.push(View { center, zoom });
+            view.center = (centre.0 + offset * cos, centre.1 + offset * sin);
+            path.push(view);
         }
     }
 
@@ -144,18 +147,17 @@ impl Bench {
         any_failed: bool,
         tiles: usize,
         started: Instant,
-        timeout: Duration,
     ) {
         match self.phase {
             Phase::Warm => {
                 if any_failed {
-                    eprintln!("bench: a visible tile failed to load");
-                    std::process::exit(1);
+                    fail("bench: a visible tile failed to load");
                 }
 
-                if started.elapsed() > timeout {
-                    eprintln!("bench: tiles did not load within {timeout:?}");
-                    std::process::exit(1);
+                if started.elapsed() > WARM_TIMEOUT {
+                    fail(&format!(
+                        "bench: tiles did not load within {WARM_TIMEOUT:?}"
+                    ));
                 }
 
                 if !all_ready {
@@ -211,8 +213,10 @@ impl Bench {
         print!("{text}");
 
         if let Err(error) = std::fs::write(&self.out, &text) {
-            eprintln!("bench: cannot write {}: {error}", self.out.display());
-            std::process::exit(1);
+            fail(&format!(
+                "bench: cannot write {}: {error}",
+                self.out.display()
+            ));
         }
 
         std::process::exit(0);

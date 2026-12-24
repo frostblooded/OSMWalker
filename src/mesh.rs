@@ -141,12 +141,8 @@ pub fn build_lines(data: &DecodedTile, zoom: f64, scale: f32) -> Vec<LineMesh> {
 }
 
 fn mix_white(color: Color) -> Color {
-    Color::new(
-        (color.r + 1.0) / 2.0,
-        (color.g + 1.0) / 2.0,
-        (color.b + 1.0) / 2.0,
-        color.a,
-    )
+    let mix = |channel: f32| (channel + 1.0) / 2.0;
+    Color::new(mix(color.r), mix(color.g), mix(color.b), color.a)
 }
 
 fn push_rail(
@@ -156,9 +152,9 @@ fn push_rail(
     zoom: f64,
     scale: f32,
 ) {
-    let width = width_or_hidden(zoom);
+    let width = style::width_at(&RAIL_WIDTHS, zoom);
 
-    if width == 0.0 || feature.brunnel == "tunnel" && feature.subclass != "subway" {
+    if zoom < 12.0 || width == 0.0 || feature.brunnel == "tunnel" && feature.subclass != "subway" {
         return;
     }
 
@@ -178,14 +174,6 @@ fn push_rail(
             }
             _ => {}
         }
-    }
-}
-
-fn width_or_hidden(zoom: f64) -> f32 {
-    if zoom < 12.0 {
-        0.0
-    } else {
-        style::width_at(&RAIL_WIDTHS, zoom)
     }
 }
 
@@ -322,6 +310,15 @@ pub const JUNCTION_RADIUS: f32 = 3.0;
 pub const NODE_RADIUS: f32 = 1.5;
 const DOT_SIDES: usize = 6;
 
+/// A node dot's radius: bigger at junctions.
+pub fn node_radius(links: usize) -> f32 {
+    if links >= 3 {
+        JUNCTION_RADIUS
+    } else {
+        NODE_RADIUS
+    }
+}
+
 /// Which edges the debug overlay draws: an edge shows when both its level and its class are on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GraphFilter {
@@ -344,6 +341,12 @@ impl GraphFilter {
     pub fn shows(&self, level: i64, class: RoadClass) -> bool {
         self.levels[(level.signum() + 1) as usize] && self.classes[class as usize]
     }
+
+    /// The level nearest the ground among the links that show: a node's own level.
+    pub fn lowest_shown(&self, links: &[(NodeId, i64, RoadClass)]) -> Option<i64> {
+        let shown = links.iter().filter(|l| self.shows(l.1, l.2));
+        shown.map(|l| l.1).min_by_key(|l| l.abs())
+    }
 }
 
 /// The graph edges and nodes of one cell for the debug overlay, in `tile` fractions with pixel
@@ -355,25 +358,16 @@ pub fn build_graph_overlay(
     tile: TileId,
     filter: &GraphFilter,
 ) -> (Vec<OverlayVertex>, Vec<u32>) {
-    let rgba = |rgb: u32| [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 255];
-    let colors = [
-        rgba(style::GRAPH_TUNNEL),
-        rgba(style::GRAPH_GROUND),
-        rgba(style::GRAPH_BRIDGE),
-    ];
-    let incomplete = rgba(style::GRAPH_INCOMPLETE);
+    let level_color = |level: i64| hex(style::level_rgb(level)).into();
     let circle: [Vec2; DOT_SIDES] = std::array::from_fn(|i| {
         let angle = i as f32 / DOT_SIDES as f32 * std::f32::consts::TAU;
         vec2(angle.cos(), angle.sin())
     });
     let fraction = |id| {
         let (gx, gy) = node_units(id);
-        vec2(
-            ((gx as f64 - tile.x as f64 * UNITS) / UNITS) as f32,
-            ((gy as f64 - tile.y as f64 * UNITS) / UNITS) as f32,
-        )
+        let along = |g: i64, tile: u32| ((g as f64 - tile as f64 * UNITS) / UNITS) as f32;
+        vec2(along(gx, tile.x), along(gy, tile.y))
     };
-    let level_color = |level: i64| colors[(level.signum() + 1) as usize];
     let nodes = graph.cell_nodes(tile);
     // Each node's links, looked up once, in one list.
     let mut flat: Vec<(NodeId, i64, RoadClass)> = Vec::new();
@@ -413,44 +407,31 @@ pub fn build_graph_overlay(
 
     for (&n, links) in nodes.iter().zip(&links) {
         // Ground wins when a node has links at several levels.
-        let Some(level) = links
-            .iter()
-            .filter(|&&(_, level, class)| filter.shows(level, class))
-            .map(|&(_, level, _)| level)
-            .min_by_key(|l| l.abs())
-        else {
+        let Some(level) = filter.lowest_shown(links) else {
             continue;
         };
-        let degree = links.len();
-        let radius = if degree >= 3 {
-            JUNCTION_RADIUS
-        } else {
-            NODE_RADIUS
-        };
+        let radius = node_radius(links.len());
         let (gx, gy) = node_units(n);
         let on_edge = gx % UNITS as i64 == 0 || gy % UNITS as i64 == 0;
         // Cell nodes lie in the cell, so only those on its edge can miss a neighbour.
         let color = if !on_edge || graph.is_complete(n) {
             level_color(level)
         } else {
-            incomplete
+            hex(style::GRAPH_INCOMPLETE).into()
         };
         let position = fraction(n);
         let base = vertices.len() as u32;
-        vertices.push(OverlayVertex {
+        let corner = |offset| OverlayVertex {
             position,
-            offset: Vec2::ZERO,
+            offset,
             color,
-        });
+        };
+        vertices.push(corner(Vec2::ZERO));
+        vertices.extend(circle.map(|unit| corner(unit * radius)));
 
-        for (i, &unit) in circle.iter().enumerate() {
-            vertices.push(OverlayVertex {
-                position,
-                offset: unit * radius,
-                color,
-            });
-            let next = (i as u32 + 1) % DOT_SIDES as u32;
-            indices.extend([base, base + 1 + i as u32, base + 1 + next]);
+        for i in 0..DOT_SIDES as u32 {
+            let next = (i + 1) % DOT_SIDES as u32;
+            indices.extend([base, base + 1 + i, base + 1 + next]);
         }
     }
 

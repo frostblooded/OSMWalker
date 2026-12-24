@@ -30,6 +30,13 @@ pub fn walkable(graph: &StreetGraph, n: NodeId) -> bool {
     graph.links(n).any(|(_, _, class)| class != RoadClass::Rail)
 }
 
+/// The links of `n` he may walk, with their street names.
+fn walkable_links(graph: &StreetGraph, n: NodeId) -> impl Iterator<Item = (NodeId, &str)> {
+    graph
+        .neighbors(n)
+        .filter(move |&(m, _)| graph.edge(n, m).is_some_and(|e| e.2 != RoadClass::Rail))
+}
+
 /// The `r`-th (wrapping) walkable node other than `from`, or None when there is none.
 pub fn pick_goal(graph: &StreetGraph, from: NodeId, r: usize) -> Option<NodeId> {
     pick_goal_in(graph, from, graph.nodes().collect(), r)
@@ -164,11 +171,7 @@ impl Walker {
                 tile_limit,
             };
             let loader = Box::new(Loader::new(settings, [self.stands, node_world(goal)]));
-            let run = Run {
-                snaps: [None, None],
-                path: None,
-                message: String::new(),
-            };
+            let run = Run::default();
             self.state = State::Searching { loader, run };
         }
     }
@@ -330,10 +333,7 @@ fn name_along_paths(graph: &StreetGraph, goal: NodeId) -> Option<&str> {
         let mut best: Option<&str> = None;
         let mut next = Vec::new();
         for &n in &ring {
-            for (m, name) in graph.neighbors(n) {
-                if graph.edge(n, m).is_none_or(|e| e.2 == RoadClass::Rail) {
-                    continue;
-                }
+            for (m, name) in walkable_links(graph, n) {
                 if !name.is_empty() {
                     best = Some(best.map_or(name, |b| b.min(name)));
                     continue;
@@ -358,8 +358,8 @@ fn name_nearby(graph: &StreetGraph, world: (f64, f64)) -> Option<&str> {
     let mut best: Option<(f64, &str)> = None;
     for tile in snap_cells(world, NAME_RADIUS_M) {
         for &n in graph.cell_nodes(tile) {
-            for (m, name) in graph.neighbors(n) {
-                if name.is_empty() || graph.edge(n, m).is_none_or(|e| e.2 == RoadClass::Rail) {
+            for (m, name) in walkable_links(graph, n) {
+                if name.is_empty() {
                     continue;
                 }
                 let d = distance_m(world, closest_point(world, node_world(n), node_world(m)));

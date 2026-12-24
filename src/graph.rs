@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 
 use crate::TileId;
-use crate::cell::{Cell, NodeId, Place, RoadClass, UNITS, node_units};
+use crate::cell::{Cell, NodeId, Place, RoadClass, UNITS, foot, node_units, origin};
 
 /// Equator length in metres.
 const EARTH_CIRCUMFERENCE_M: f64 = 40_075_016.7;
@@ -45,7 +45,6 @@ type NodeMap<V> = HashMap<NodeId, V, BuildHasherDefault<NodeHasher>>;
 pub struct StreetGraph {
     /// node -> neighbour -> (street name, "" when unnamed; level; class group).
     adjacency: NodeMap<NodeMap<(String, i64, RoadClass)>>,
-    cells: HashSet<TileId>,
     /// Loaded cell -> its way nodes, sorted, once each.
     cell_nodes: HashMap<TileId, Vec<NodeId>>,
     /// Entries in `adjacency`, two per edge.
@@ -63,7 +62,6 @@ impl StreetGraph {
             for pair in way.nodes.windows(2) {
                 if pair[0] != pair[1] {
                     self.link(pair[0], pair[1], &way.name, way.level, way.class);
-                    self.link(pair[1], pair[0], &way.name, way.level, way.class);
                 }
             }
         }
@@ -74,7 +72,7 @@ impl StreetGraph {
         nodes.sort_unstable();
         nodes.dedup();
         self.cell_nodes.insert(tile, nodes);
-        let (ox, oy) = (tile.x as i64 * UNITS as i64, tile.y as i64 * UNITS as i64);
+        let (ox, oy) = origin(tile);
         let on_boundary = |(x, y): (i64, i64)| {
             x == ox || y == oy || x == ox + UNITS as i64 || y == oy + UNITS as i64
         };
@@ -100,7 +98,6 @@ impl StreetGraph {
         }
 
         self.edges.insert(tile, edges);
-        self.cells.insert(tile);
     }
 
     /// Links each node of `ours` with no exact copy in `theirs` to the nearest node of
@@ -132,27 +129,25 @@ impl StreetGraph {
                 });
 
             if let Some((_, (m, _, their_name, _))) = nearest {
-                let name = if name == their_name {
-                    name.as_str()
-                } else {
-                    ""
-                };
+                let name = if name == their_name { name } else { "" };
                 self.link(*n, *m, name, *level, *class);
-                self.link(*m, *n, name, *level, *class);
             }
         }
     }
 
+    /// Adds the edge in both directions.
     fn link(&mut self, a: NodeId, b: NodeId, name: &str, level: i64, class: RoadClass) {
-        let new = (name.to_string(), level, class);
-        match self.adjacency.entry(a).or_default().entry(b) {
-            Entry::Vacant(slot) => {
-                slot.insert(new);
-                self.directed_links += 1;
-            }
-            Entry::Occupied(mut slot) => {
-                if rank(&new) < rank(slot.get()) {
+        for (a, b) in [(a, b), (b, a)] {
+            let new = (name.to_string(), level, class);
+            match self.adjacency.entry(a).or_default().entry(b) {
+                Entry::Vacant(slot) => {
                     slot.insert(new);
+                    self.directed_links += 1;
+                }
+                Entry::Occupied(mut slot) => {
+                    if rank(&new) < rank(slot.get()) {
+                        slot.insert(new);
+                    }
                 }
             }
         }
@@ -188,7 +183,7 @@ impl StreetGraph {
 
     /// Whether `tile`'s cell has been merged in.
     pub fn has_cell(&self, tile: TileId) -> bool {
-        self.cells.contains(&tile)
+        self.cell_nodes.contains_key(&tile)
     }
 
     /// Undirected edges.
@@ -203,7 +198,7 @@ impl StreetGraph {
     /// True when every cell the node touches is loaded, so all its links are known.
     /// A node on a cell edge needs the cells on both sides.
     pub fn is_complete(&self, id: NodeId) -> bool {
-        node_cells(id).iter().all(|tile| self.cells.contains(tile))
+        node_cells(id).into_iter().all(|tile| self.has_cell(tile))
     }
 
     /// The node closest to a world fraction, or None in an empty graph.
@@ -290,15 +285,7 @@ pub fn node_world(id: NodeId) -> (f64, f64) {
 
 /// The point on segment `a`-`b` closest to `p`.
 pub fn closest_point(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
-    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-    let length2 = dx * dx + dy * dy;
-    let t = if length2 == 0.0 {
-        0.0
-    } else {
-        (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / length2).clamp(0.0, 1.0)
-    };
-
-    (a.0 + t * dx, a.1 + t * dy)
+    foot(p, a, b).1
 }
 
 /// Metres between two world fractions, at the scale of their middle latitude (fine for city distances).

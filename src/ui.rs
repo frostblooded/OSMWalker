@@ -40,7 +40,7 @@ pub fn baseline(centre_y: f32, size: u16) -> f32 {
 }
 
 /// `r` shrunk by `by` on every side.
-fn inset(r: Rect, by: f32) -> Rect {
+pub fn inset(r: Rect, by: f32) -> Rect {
     Rect::new(r.x + by, r.y + by, r.w - 2.0 * by, r.h - 2.0 * by)
 }
 
@@ -68,13 +68,16 @@ pub fn rounded_points(r: Rect, radius: f32) -> Vec<Vec2> {
 pub fn rounded_rect(r: Rect, radius: f32, color: Color) {
     let r = pixel::round_rect(r);
     let outline = rounded_points(r, radius);
-    let vertex = |p: Vec2| Vertex::new(p.x, p.y, 0.0, 0.0, 0.0, color);
-    let mut vertices = vec![vertex(r.center())];
-    vertices.extend(outline.iter().map(|&p| vertex(p)));
+    let vertices = [&[r.center()], &outline[..]].concat();
     let n = outline.len() as u16;
     let indices = (0..n).flat_map(|i| [0, i + 1, (i + 1) % n + 1]).collect();
+    fill(vertices, indices, color);
+}
+
+fn fill(points: Vec<Vec2>, indices: Vec<u16>, color: Color) {
+    let vertex = |p: Vec2| Vertex::new(p.x, p.y, 0.0, 0.0, 0.0, color);
     draw_mesh(&Mesh {
-        vertices,
+        vertices: points.into_iter().map(vertex).collect(),
         indices,
         texture: None,
     });
@@ -101,15 +104,32 @@ pub fn pill(r: Rect) {
     rounded_rect(r, PILL_RADIUS, hex(style::SURFACE));
 }
 
-pub fn text(
-    font: &LabelFont,
-    s: &str,
-    x: f32,
-    baseline: f32,
-    size: u16,
-    weight: Weight,
-    color: Color,
-) {
+/// How a text looks: size, weight and colour.
+#[derive(Clone, Copy)]
+pub struct Look(pub u16, pub Weight, pub Color);
+
+/// Body text in `rgb`.
+pub fn body(rgb: u32) -> Look {
+    Look(BODY, Weight::Regular, hex(rgb))
+}
+
+/// SemiBold Body text in `rgb`.
+pub fn strong(rgb: u32) -> Look {
+    Look(BODY, Weight::SemiBold, hex(rgb))
+}
+
+/// Caption text in `rgb`.
+pub fn caption(rgb: u32) -> Look {
+    Look(CAPTION, Weight::Regular, hex(rgb))
+}
+
+/// `s` from `x`, its capitals centred on `centre_y`.
+pub fn text(font: &LabelFont, s: &str, x: f32, centre_y: f32, look: Look) {
+    text_on(font, s, x, baseline(centre_y, look.0), look);
+}
+
+fn text_on(font: &LabelFont, s: &str, x: f32, baseline: f32, look: Look) {
+    let Look(size, weight, color) = look;
     let params = TextParams {
         font: Some(font.font(s, weight)),
         font_size: size,
@@ -120,24 +140,14 @@ pub fn text(
 }
 
 /// Text whose right edge sits at `right`, so changing numbers keep it still.
-pub fn text_right(
-    font: &LabelFont,
-    s: &str,
-    right: f32,
-    baseline: f32,
-    size: u16,
-    weight: Weight,
-    color: Color,
-) {
-    text(
-        font,
-        s,
-        right - font.measure(s, size, weight),
-        baseline,
-        size,
-        weight,
-        color,
-    );
+pub fn text_right(font: &LabelFont, s: &str, right: f32, centre_y: f32, look: Look) {
+    let x = right - font.measure(s, look.0, look.1);
+    text(font, s, x, centre_y, look);
+}
+
+fn text_centred(font: &LabelFont, s: &str, r: Rect, look: Look) {
+    let x = r.x + (r.w - font.measure(s, look.0, look.1)) / 2.0;
+    text(font, s, x, r.y + r.h / 2.0, look);
 }
 
 /// Tracking of section headings, in ems.
@@ -157,10 +167,9 @@ pub fn heading_glyphs(s: &str, measure: Measure) -> (Vec<(String, f32)>, f32) {
 }
 
 pub fn heading(font: &LabelFont, s: &str, x: f32, baseline: f32) {
-    let measure = |s: &str, size, weight| font.measure(s, size, weight);
-    let color = hex(style::TEXT_SUBTLE);
-    for (c, dx) in heading_glyphs(s, &measure).0 {
-        text(font, &c, x + dx, baseline, CAPTION, Weight::SemiBold, color);
+    let look = Look(CAPTION, Weight::SemiBold, hex(style::TEXT_SUBTLE));
+    for (c, dx) in heading_glyphs(s, &font.measurer()).0 {
+        text_on(font, &c, x + dx, baseline, look);
     }
 }
 
@@ -193,12 +202,14 @@ pub fn status_dot(centre: Vec2, rgb: u32) {
 /// Centre of a switch's knob: 2 px in from the left when off, from the right when on.
 pub fn switch_knob(track: Rect, on: bool) -> Vec2 {
     let r = track.h / 2.0 - 2.0;
-    let x = if on {
-        track.right() - 2.0 - r
-    } else {
-        track.x + 2.0 + r
-    };
-    vec2(x, track.y + track.h / 2.0)
+    let (off_x, on_x) = (track.x + 2.0 + r, track.right() - 2.0 - r);
+    vec2(if on { on_x } else { off_x }, track.y + track.h / 2.0)
+}
+
+/// The switch track at the right end of `r`.
+pub fn switch_track(r: Rect) -> Rect {
+    let y = r.y + (r.h - SWITCH_H) / 2.0;
+    Rect::new(r.right() - SWITCH_W, y, SWITCH_W, SWITCH_H)
 }
 
 pub fn switch(track: Rect, on: bool) {
@@ -240,47 +251,25 @@ fn bordered(r: Rect, radius: f32, fill: u32, border: u32) {
 }
 
 pub fn button(font: &LabelFont, r: Rect, label: &str, kind: ButtonKind, hovered: bool) {
-    let (fill, border, ink) = match kind {
-        ButtonKind::Secondary => (
-            if hovered {
-                style::TRACK
-            } else {
-                style::SURFACE
-            },
-            style::CONTROL_BORDER,
-            style::TEXT,
-        ),
-        ButtonKind::Primary => {
-            let fill = if hovered {
-                style::ACCENT_STRONG
-            } else {
-                style::ACCENT
-            };
-            (fill, fill, style::SURFACE)
-        }
-        ButtonKind::Armed => (style::ACCENT_TINT, style::ACCENT, style::ACCENT_STRONG),
+    use style::*;
+    let (fill, border, ink) = match (kind, hovered) {
+        (ButtonKind::Secondary, false) => (SURFACE, CONTROL_BORDER, TEXT),
+        (ButtonKind::Secondary, true) => (TRACK, CONTROL_BORDER, TEXT),
+        (ButtonKind::Primary, false) => (ACCENT, ACCENT, SURFACE),
+        (ButtonKind::Primary, true) => (ACCENT_STRONG, ACCENT_STRONG, SURFACE),
+        (ButtonKind::Armed, _) => (ACCENT_TINT, ACCENT, ACCENT_STRONG),
     };
     bordered(r, CONTROL_RADIUS, fill, border);
-    let w = font.measure(label, BODY, kind.weight());
-    let at = r.x + (r.w - w) / 2.0;
-    let line = baseline(r.y + r.h / 2.0, BODY);
-    text(font, label, at, line, BODY, kind.weight(), hex(ink));
+    text_centred(font, label, r, Look(BODY, kind.weight(), hex(ink)));
 }
 
 /// The cells of a segmented control: equal, inset 3 in the track.
 pub fn segment_rects(track: Rect, n: usize) -> Vec<Rect> {
     let w = (track.w - 2.0 * SEGMENTED_INSET) / n as f32;
     let h = track.h - 2.0 * SEGMENTED_INSET;
-    (0..n)
-        .map(|i| {
-            Rect::new(
-                track.x + SEGMENTED_INSET + i as f32 * w,
-                track.y + SEGMENTED_INSET,
-                w,
-                h,
-            )
-        })
-        .collect()
+    let (x, y) = (track.x + SEGMENTED_INSET, track.y + SEGMENTED_INSET);
+    let cell = |i| Rect::new(x + i as f32 * w, y, w, h);
+    (0..n).map(cell).collect()
 }
 
 /// A segment's label weight and ink: SemiBold `TEXT` when selected, else Regular, in `TEXT` when
@@ -303,27 +292,14 @@ pub fn segmented(
     hovered: Option<usize>,
 ) {
     rounded_rect(track, PILL_RADIUS, hex(style::TRACK));
-    for (i, (cell, label)) in segment_rects(track, labels.len())
-        .into_iter()
-        .zip(labels)
-        .enumerate()
-    {
+    let cells = segment_rects(track, labels.len());
+    for (i, (cell, label)) in cells.into_iter().zip(labels).enumerate() {
         if i == selected {
             shadow(cell, CONTROL_RADIUS, 1, 0.06);
             rounded_rect(cell, CONTROL_RADIUS, hex(style::SURFACE));
         }
         let (weight, ink) = segment_ink(i, selected, hovered);
-        let w = font.measure(label, BODY, weight);
-        let line = baseline(cell.y + cell.h / 2.0, BODY);
-        text(
-            font,
-            label,
-            cell.x + (cell.w - w) / 2.0,
-            line,
-            BODY,
-            weight,
-            hex(ink),
-        );
+        text_centred(font, label, cell, Look(BODY, weight, hex(ink)));
     }
 }
 
@@ -336,25 +312,10 @@ pub fn number_field(font: &LabelFont, r: Rect, value: &str, focused: bool) {
     };
     bordered(r, CONTROL_RADIUS, style::SURFACE, border);
     let right = r.right() - 8.0;
-    let line = baseline(r.y + r.h / 2.0, BODY);
-    text_right(
-        font,
-        value,
-        right,
-        line,
-        BODY,
-        Weight::Regular,
-        hex(style::TEXT),
-    );
+    text_right(font, value, right, r.y + r.h / 2.0, body(style::TEXT));
     if focused {
-        let caret = pixel::round_rect(Rect::new(right + 1.0, r.y + 7.0, 1.0, r.h - 14.0));
-        draw_rectangle(
-            caret.x,
-            caret.y,
-            pixel::hairline(),
-            caret.h,
-            hex(style::TEXT),
-        );
+        let c = pixel::round_rect(Rect::new(right + 1.0, r.y + 7.0, 1.0, r.h - 14.0));
+        draw_rectangle(c.x, c.y, pixel::hairline(), c.h, hex(style::TEXT));
     }
 }
 
@@ -369,11 +330,8 @@ pub fn progress(r: Rect, parts: &[(f32, u32)]) {
     for &(share, rgb) in parts {
         let w = r.w * share / total;
         if w > 0.0 {
-            rounded_rect(
-                Rect::new(x, r.y, w, r.h),
-                (r.h / 2.0).min(w / 2.0),
-                hex(rgb),
-            );
+            let radius = (r.h / 2.0).min(w / 2.0);
+            rounded_rect(Rect::new(x, r.y, w, r.h), radius, hex(rgb));
         }
         x += w;
     }
@@ -389,23 +347,23 @@ pub enum Icon {
 }
 
 pub fn icon(icon: Icon, c: Vec2, color: Color) {
-    let line = |a: Vec2, b: Vec2| draw_line(a.x, a.y, b.x, b.y, 1.5, color);
+    let line = |ax, ay, bx, by| draw_line(c.x + ax, c.y + ay, c.x + bx, c.y + by, 1.5, color);
     match icon {
         Icon::Close => {
-            line(c + vec2(-5.0, -5.0), c + vec2(5.0, 5.0));
-            line(c + vec2(-5.0, 5.0), c + vec2(5.0, -5.0));
+            line(-5.0, -5.0, 5.0, 5.0);
+            line(-5.0, 5.0, 5.0, -5.0);
         }
         Icon::ChevronRight => {
-            line(c + vec2(-2.0, -4.0), c + vec2(2.0, 0.0));
-            line(c + vec2(2.0, 0.0), c + vec2(-2.0, 4.0));
+            line(-2.0, -4.0, 2.0, 0.0);
+            line(2.0, 0.0, -2.0, 4.0);
         }
         Icon::ChevronDown => {
-            line(c + vec2(-4.0, -2.0), c + vec2(0.0, 2.0));
-            line(c + vec2(0.0, 2.0), c + vec2(4.0, -2.0));
+            line(-4.0, -2.0, 0.0, 2.0);
+            line(0.0, 2.0, 4.0, -2.0);
         }
         Icon::Sliders => {
             for (dy, knob) in [(-4.0, 3.0), (0.0, -3.0), (4.0, 1.0)] {
-                line(c + vec2(-7.0, dy), c + vec2(7.0, dy));
+                line(-7.0, dy, 7.0, dy);
                 draw_circle(c.x + knob, c.y + dy, 2.0, color);
             }
         }
@@ -419,23 +377,10 @@ pub fn tooltip(font: &LabelFont, at: Vec2, label: &str) {
     let x = (at.x - w / 2.0).clamp(4.0, (screen_width() - w - 4.0).max(4.0));
     // Below `at`, else above: clamping would cover the control it names.
     let below = at.y + 20.0;
-    let y = if below + h <= screen_height() - 4.0 {
-        below
-    } else {
-        at.y - 20.0 - h
-    };
-    let r = Rect::new(x, y, w, h);
-    rounded_rect(r, CONTROL_RADIUS, hex(style::TEXT));
-    let line = baseline(y + h / 2.0, BODY);
-    text(
-        font,
-        label,
-        x + 8.0,
-        line,
-        BODY,
-        Weight::Regular,
-        hex(style::SURFACE),
-    );
+    let fits = below + h <= screen_height() - 4.0;
+    let y = if fits { below } else { at.y - 20.0 - h };
+    rounded_rect(Rect::new(x, y, w, h), CONTROL_RADIUS, hex(style::TEXT));
+    text(font, label, x + 8.0, y + h / 2.0, body(style::SURFACE));
 }
 
 pub const FPS_SAMPLE: &str = "00 fps · z00.00";
@@ -457,35 +402,27 @@ pub struct Corners {
 }
 
 pub fn corners(screen: Vec2, measure: Measure) -> Corners {
-    let fps_w = (measure(FPS_SAMPLE, BODY, Weight::Regular) + 2.0 * PILL_PAD).ceil();
-    let debug_w =
-        (PILL_PAD + ICON_W + 6.0 + measure(DEBUG_LABEL, BODY, Weight::Regular) + 12.0).ceil();
-    let attribution_w = (measure(ATTRIBUTION, CAPTION, Weight::Regular) + 16.0).ceil();
+    let width = |s, size| measure(s, size, Weight::Regular);
+    let fps_w = (width(FPS_SAMPLE, BODY) + 2.0 * PILL_PAD).ceil();
+    let debug_w = (PILL_PAD + ICON_W + 6.0 + width(DEBUG_LABEL, BODY) + 12.0).ceil();
+    let (w, h) = ((width(ATTRIBUTION, CAPTION) + 16.0).ceil(), ATTRIBUTION_H);
     Corners {
         fps: Rect::new(MARGIN, MARGIN, fps_w, FPS_H),
         debug: Rect::new(screen.x - MARGIN - debug_w, MARGIN, debug_w, DEBUG_H),
-        attribution: Rect::new(
-            screen.x - attribution_w,
-            screen.y - ATTRIBUTION_H,
-            attribution_w,
-            ATTRIBUTION_H,
-        ),
+        attribution: Rect::new(screen.x - w, screen.y - h, w, h),
     }
 }
 
 /// The FPS pill: "60 fps · z15.00", right-aligned. Two decimals always, so wheel steps don't shift it.
 pub fn draw_fps(font: &LabelFont, r: Rect, fps: u32, zoom: f64) {
     pill(r);
-    let line = baseline(r.y + r.h / 2.0, BODY);
-    let label = format!("{fps} fps · z{zoom:.2}");
+    let (label, right) = (format!("{fps} fps · z{zoom:.2}"), r.right() - PILL_PAD);
     text_right(
         font,
         &label,
-        r.right() - PILL_PAD,
-        line,
-        BODY,
-        Weight::Regular,
-        hex(style::TEXT_MUTED),
+        right,
+        r.y + r.h / 2.0,
+        body(style::TEXT_MUTED),
     );
 }
 
@@ -493,25 +430,13 @@ pub fn draw_fps(font: &LabelFont, r: Rect, fps: u32, zoom: f64) {
 pub fn draw_debug_pill(font: &LabelFont, r: Rect, hovered: bool) {
     pill(r);
     if hovered {
-        let inner = Rect::new(r.x + 2.0, r.y + 2.0, r.w - 4.0, r.h - 4.0);
-        rounded_rect(inner, PILL_RADIUS - 2.0, hex(style::TRACK));
+        rounded_rect(inset(r, 2.0), PILL_RADIUS - 2.0, hex(style::TRACK));
     }
     let cy = r.y + r.h / 2.0;
-    icon(
-        Icon::Sliders,
-        vec2(r.x + PILL_PAD + ICON_W / 2.0, cy),
-        hex(style::TEXT_MUTED),
-    );
+    let at = vec2(r.x + PILL_PAD + ICON_W / 2.0, cy);
+    icon(Icon::Sliders, at, hex(style::TEXT_MUTED));
     let x = r.x + PILL_PAD + ICON_W + 6.0;
-    text(
-        font,
-        DEBUG_LABEL,
-        x,
-        baseline(cy, BODY),
-        BODY,
-        Weight::Regular,
-        hex(style::TEXT),
-    );
+    text(font, DEBUG_LABEL, x, cy, body(style::TEXT));
 }
 
 /// The attribution, flush bottom right with a rounded top-left corner.
@@ -519,16 +444,8 @@ pub fn draw_attribution(font: &LabelFont, r: Rect) {
     // Rounded top left only: the other rounded corners fall past the window edges.
     let past = Rect::new(r.x, r.y, r.w + CONTROL_RADIUS, r.h + CONTROL_RADIUS);
     rounded_rect(past, CONTROL_RADIUS, hex(style::SURFACE));
-    let line = baseline(r.y + r.h / 2.0, CAPTION);
-    text(
-        font,
-        ATTRIBUTION,
-        r.x + 8.0,
-        line,
-        CAPTION,
-        Weight::Regular,
-        hex(style::TEXT_MUTED),
-    );
+    let look = caption(style::TEXT_MUTED);
+    text(font, ATTRIBUTION, r.x + 8.0, r.y + r.h / 2.0, look);
 }
 
 /// The score pill keeps this text's width from 0 € to 999 € (Noto Sans digits are tabular).
@@ -545,9 +462,8 @@ pub fn score_pill(
     right_limit: f32,
     amount: u64,
 ) -> Rect {
-    let text = format!("{amount} €");
-    let text_w =
-        measure(SCORE_SAMPLE, TITLE, Weight::Bold).max(measure(&text, TITLE, Weight::Bold));
+    let width = |s: &str| measure(s, TITLE, Weight::Bold);
+    let text_w = width(SCORE_SAMPLE).max(width(&format!("{amount} €")));
     let w = (text_w + 2.0 * PAD).ceil();
     let (lo, hi) = (fps.right() + 8.0, right_limit - 8.0 - w);
     if lo <= hi {
@@ -568,31 +484,18 @@ pub fn draw_score_pill(font: &LabelFont, r: Rect, amount: u64, tint: f32) {
     shadow(r, PILL_RADIUS, 2, 0.06);
     let fill = lerp(hex(style::SURFACE), hex(style::ACCENT_TINT), tint);
     rounded_rect(r, PILL_RADIUS, fill);
-    let ink = |rgb| lerp(hex(rgb), hex(style::ACCENT_STRONG), tint);
+    let look = |rgb| {
+        let ink = lerp(hex(rgb), hex(style::ACCENT_STRONG), tint);
+        Look(TITLE, Weight::Bold, ink)
+    };
     let amount = amount.to_string();
     let w = |s: &str| font.measure(s, TITLE, Weight::Bold);
     let (amount_w, space_w) = (w(&amount), w(" "));
     let x = (r.center().x - (amount_w + space_w + w("€")) / 2.0).round();
-    let line = baseline(r.y + r.h / 2.0, TITLE);
-    text(
-        font,
-        &amount,
-        x,
-        line,
-        TITLE,
-        Weight::Bold,
-        ink(style::TEXT),
-    );
+    let cy = r.y + r.h / 2.0;
+    text(font, &amount, x, cy, look(style::TEXT));
     let euro_x = (x + amount_w + space_w).round();
-    text(
-        font,
-        "€",
-        euro_x,
-        line,
-        TITLE,
-        Weight::Bold,
-        ink(style::TEXT_SUBTLE),
-    );
+    text(font, "€", euro_x, cy, look(style::TEXT_SUBTLE));
 }
 
 /// How long the arrival feedback (pill tint, earn chip) lasts, in seconds.
@@ -620,13 +523,8 @@ pub fn earn_rise(age: f32) -> f32 {
 /// The earn chip, centred over `anchor` (the player's screen point), risen by `earn_rise(age)`.
 pub fn earn_chip_rect(anchor: Vec2, age: f32, measure: Measure) -> Rect {
     let w = (measure(EARN_LABEL, BODY, Weight::SemiBold) + 2.0 * BUTTON_PAD).ceil();
-    let bottom = anchor.y - CHIP_GAP - earn_rise(age);
-    Rect::new(
-        (anchor.x - w / 2.0).round(),
-        (bottom - CHIP_H).round(),
-        w,
-        CHIP_H,
-    )
+    let y = anchor.y - CHIP_GAP - earn_rise(age) - CHIP_H;
+    Rect::new((anchor.x - w / 2.0).round(), y.round(), w, CHIP_H)
 }
 
 /// The "+10 €" chip that pops over the player on arrival; nothing once it has faded.
@@ -635,25 +533,16 @@ pub fn draw_earn_chip(font: &LabelFont, anchor: Vec2, age: f32) {
     if a <= 0.0 {
         return;
     }
-    let measure = |s: &str, size, weight| font.measure(s, size, weight);
-    let r = earn_chip_rect(anchor, age, &measure);
+    let r = earn_chip_rect(anchor, age, &font.measurer());
     shadow(r, PILL_RADIUS, 2, 0.06 * a);
     let (edge, line) = (pixel::round_rect(r), pixel::hairline());
     rounded_ring(edge, PILL_RADIUS, line, rgba(style::ACCENT, a));
     let fill = rgba(style::ACCENT_TINT, a);
     rounded_rect(inset(edge, line), PILL_RADIUS - line, fill);
+    let look = Look(BODY, Weight::SemiBold, rgba(style::ACCENT_STRONG, a));
     let w = font.measure(EARN_LABEL, BODY, Weight::SemiBold);
-    let line = baseline(r.y + r.h / 2.0, BODY);
-    let ink = rgba(style::ACCENT_STRONG, a);
-    text(
-        font,
-        EARN_LABEL,
-        (r.x + (r.w - w) / 2.0).round(),
-        line,
-        BODY,
-        Weight::SemiBold,
-        ink,
-    );
+    let x = (r.x + (r.w - w) / 2.0).round();
+    text(font, EARN_LABEL, x, r.y + r.h / 2.0, look);
 }
 
 /// A rounded rect's edge, `width` wide inside it, so a translucent edge never overlaps a fill
@@ -661,8 +550,7 @@ pub fn draw_earn_chip(font: &LabelFont, anchor: Vec2, age: f32) {
 pub fn rounded_ring(r: Rect, radius: f32, width: f32, color: Color) {
     let outer = rounded_points(r, radius);
     let inner = rounded_points(inset(r, width), radius - width);
-    let vertex = |p: &Vec2| Vertex::new(p.x, p.y, 0.0, 0.0, 0.0, color);
-    let vertices = outer.iter().chain(&inner).map(vertex).collect();
+
     // Both outlines have the same points, one inside the other: a quad between each pair.
     let n = outer.len() as u16;
     let indices = (0..n)
@@ -671,11 +559,7 @@ pub fn rounded_ring(r: Rect, radius: f32, width: f32, color: Color) {
             [i, j, n + i, j, n + j, n + i]
         })
         .collect();
-    draw_mesh(&Mesh {
-        vertices,
-        indices,
-        texture: None,
-    });
+    fill([outer, inner].concat(), indices, color);
 }
 
 /// This frame's mouse, for `Column`.
@@ -752,27 +636,21 @@ impl<'a> Column<'a> {
         self.y += h;
     }
 
-    pub fn width(&self, s: &str, size: u16, weight: Weight) -> f32 {
-        (self.measure)(s, size, weight)
+    /// The width of `s` as Body text.
+    pub fn width(&self, s: &str) -> f32 {
+        (self.measure)(s, BODY, Weight::Regular)
     }
 
-    pub fn text(&self, s: &str, x: f32, baseline: f32, size: u16, weight: Weight, rgb: u32) {
+    pub fn text(&self, s: &str, x: f32, centre_y: f32, look: Look) {
         if let Some(font) = self.font {
-            text(font, s, x, baseline, size, weight, hex(rgb));
+            text(font, s, x, centre_y, look);
         }
     }
 
-    pub fn text_right(
-        &self,
-        s: &str,
-        right: f32,
-        baseline: f32,
-        size: u16,
-        weight: Weight,
-        rgb: u32,
-    ) {
-        let x = right - self.width(s, size, weight);
-        self.text(s, x, baseline, size, weight, rgb);
+    pub fn text_right(&self, s: &str, right: f32, centre_y: f32, look: Look) {
+        if let Some(font) = self.font {
+            text_right(font, s, right, centre_y, look);
+        }
     }
 
     /// A section heading.
@@ -786,24 +664,16 @@ impl<'a> Column<'a> {
     /// A Body text row: `left` in `rgb`, `right` right-aligned in `TEXT_MUTED`.
     pub fn line(&mut self, left: &str, rgb: u32, right: Option<&str>) {
         let r = self.take(20.0);
-        let line = baseline(r.y + r.h / 2.0, BODY);
-        self.text(left, r.x, line, BODY, Weight::Regular, rgb);
+        let cy = r.y + r.h / 2.0;
+        self.text(left, r.x, cy, body(rgb));
         if let Some(right) = right {
-            self.text_right(
-                right,
-                r.right(),
-                line,
-                BODY,
-                Weight::Regular,
-                style::TEXT_MUTED,
-            );
+            self.text_right(right, r.right(), cy, body(style::TEXT_MUTED));
         }
     }
 
     /// `s` in `rgb`, wrapped at spaces to the column width.
     pub fn wrapped(&mut self, s: &str, rgb: u32) {
-        let measure = |line: &str| self.width(line, BODY, Weight::Regular);
-        for line in wrap(s, self.w, &measure) {
+        for line in wrap(s, self.w, &|line| self.width(line)) {
             self.line(&line, rgb, None);
         }
     }
@@ -816,23 +686,8 @@ impl<'a> Column<'a> {
             *on = !*on;
         }
         if let Some(font) = self.font {
-            let line = baseline(r.y + r.h / 2.0, BODY);
-            text(
-                font,
-                label,
-                r.x,
-                line,
-                BODY,
-                Weight::Regular,
-                hex(style::TEXT),
-            );
-            let track = Rect::new(
-                r.right() - SWITCH_W,
-                r.y + (r.h - SWITCH_H) / 2.0,
-                SWITCH_W,
-                SWITCH_H,
-            );
-            switch(track, *on);
+            text(font, label, r.x, r.y + r.h / 2.0, body(style::TEXT));
+            switch(switch_track(r), *on);
         }
         pressed
     }
@@ -919,27 +774,16 @@ impl<'a> Column<'a> {
         if self.pressed(r) {
             *open = !*open;
         }
-        let line = baseline(r.y + r.h / 2.0, BODY);
-        self.text(label, r.x, line, BODY, Weight::Regular, style::TEXT);
-        self.text_right(
-            summary,
-            r.right() - 16.0,
-            line,
-            BODY,
-            Weight::Regular,
-            style::TEXT_SUBTLE,
-        );
+        let (right, cy) = (r.right(), r.y + r.h / 2.0);
+        self.text(label, r.x, cy, body(style::TEXT));
+        self.text_right(summary, right - 16.0, cy, body(style::TEXT_SUBTLE));
         if self.font.is_some() {
             let which = if *open {
                 Icon::ChevronDown
             } else {
                 Icon::ChevronRight
             };
-            icon(
-                which,
-                vec2(r.right() - 5.0, r.y + r.h / 2.0),
-                hex(style::TEXT_SUBTLE),
-            );
+            icon(which, vec2(right - 5.0, cy), hex(style::TEXT_SUBTLE));
         }
     }
 

@@ -10,7 +10,7 @@ use osm_walker::walker::{GoalKind, Walker, distance_text, time_text};
 use serde_json::Value;
 
 use crate::label_draw::{LabelFont, Weight};
-use crate::ui::{self, BODY, MARGIN, PAD, SEGMENTED_H, TITLE};
+use crate::ui::{self, BODY, Look, MARGIN, PAD, SEGMENTED_H, TITLE};
 
 const SETTINGS_PATH: &str = "settings.json";
 const WIDTH: f32 = 248.0;
@@ -64,7 +64,7 @@ pub fn settings_json(settings: Settings) -> String {
         Camera::Free => "free",
     };
     let json = serde_json::json!({ "camera": camera, "show_path": settings.show_path });
-    serde_json::to_string_pretty(&json).expect("plain JSON") + "\n"
+    format!("{json:#}\n")
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -77,18 +77,14 @@ pub struct PanelText {
     pub route: Option<(String, String)>,
 }
 
-fn heading(kind: GoalKind) -> &'static str {
-    match kind {
-        GoalKind::At => "Goal",
-        GoalKind::Near => "Goal near",
-        GoalKind::In => "Goal in",
-    }
-}
-
 pub fn text(walker: &Walker) -> PanelText {
     let goal = walker.goal_name.as_ref();
     PanelText {
-        heading: heading(goal.map_or(GoalKind::At, |g| g.kind)),
+        heading: match goal.map(|g| g.kind) {
+            None | Some(GoalKind::At) => "Goal",
+            Some(GoalKind::Near) => "Goal near",
+            Some(GoalKind::In) => "Goal in",
+        },
         goal: goal.map(|g| g.name.clone()),
         route: walker
             .remaining_m()
@@ -212,7 +208,8 @@ fn draw(l: PanelLayout, t: &PanelText, settings: Settings, font: &LabelFont, mou
     let status_line = ui::baseline(l.status.center().y, BODY);
     ui::heading(font, t.heading, x, status_line);
     let status = |s: &str, right: f32, weight, rgb| {
-        ui::text_right(font, s, right, status_line, BODY, weight, hex(rgb));
+        let look = Look(BODY, weight, hex(rgb));
+        ui::text_right(font, s, right, l.status.center().y, look);
     };
     let right = l.status.right();
     match (&t.goal, &t.route) {
@@ -228,52 +225,19 @@ fn draw(l: PanelLayout, t: &PanelText, settings: Settings, font: &LabelFont, mou
     let goal_y = l.goal.center().y;
     if let Some(goal) = &t.goal {
         let measure = |s: &str| font.measure(s, TITLE, Weight::SemiBold);
-        ui::text(
-            font,
-            &ui::ellipsize(goal, l.goal.w, &measure),
-            x,
-            ui::baseline(goal_y, TITLE),
-            TITLE,
-            Weight::SemiBold,
-            hex(style::TEXT),
-        );
+        let name = ui::ellipsize(goal, l.goal.w, &measure);
+        let look = Look(TITLE, Weight::SemiBold, hex(style::TEXT));
+        ui::text(font, &name, x, goal_y, look);
     } else {
-        ui::text(
-            font,
-            "No goal",
-            x,
-            ui::baseline(goal_y, BODY),
-            BODY,
-            Weight::Regular,
-            hex(style::TEXT_MUTED),
-        );
+        ui::text(font, "No goal", x, goal_y, ui::body(style::TEXT_MUTED));
     }
 
-    ui::segmented(
-        font,
-        l.camera,
-        &["Follow", "Free"],
-        settings.camera as usize,
-        cell_at(l.camera, mouse),
-    );
+    let (selected, hovered) = (settings.camera as usize, cell_at(l.camera, mouse));
+    ui::segmented(font, l.camera, &["Follow", "Free"], selected, hovered);
 
-    let r = l.path;
-    let track = Rect::new(
-        r.right() - ui::SWITCH_W,
-        r.y + (r.h - ui::SWITCH_H) / 2.0,
-        ui::SWITCH_W,
-        ui::SWITCH_H,
-    );
-    let line = ui::baseline(r.y + r.h / 2.0, BODY);
-    ui::text_right(
-        font,
-        "Path",
-        track.x - 8.0,
-        line,
-        BODY,
-        Weight::Regular,
-        hex(style::TEXT),
-    );
+    let track = ui::switch_track(l.path);
+    let path_y = l.path.y + l.path.h / 2.0;
+    ui::text_right(font, "Path", track.x - 8.0, path_y, ui::body(style::TEXT));
     ui::switch(track, settings.show_path);
 
     // Above the card, so it never covers the goal name.

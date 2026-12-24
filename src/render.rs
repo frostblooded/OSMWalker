@@ -4,12 +4,7 @@
 //! shader that places it on screen, so a frame costs a few draw calls per tile instead of
 //! re-sending every vertex through macroquad's batcher.
 
-use macroquad::miniquad::{
-    Bindings, BufferId, BufferLayout, BufferSource, BufferType, BufferUsage, PassAction, Pipeline,
-    PipelineParams, ShaderMeta, ShaderSource, UniformBlockLayout, UniformDesc, UniformType,
-    UniformsSource, VertexAttribute, VertexFormat,
-};
-use macroquad::miniquad::{BlendFactor, BlendState, BlendValue, Equation};
+use macroquad::miniquad::*;
 use macroquad::prelude::*;
 use osm_walker::labels::{self, LabelCandidate, WidthCache};
 use osm_walker::mesh::{
@@ -19,7 +14,7 @@ use osm_walker::mesh::{
 use osm_walker::style::RAIL;
 use osm_walker::{DecodedTile, TILE_SIZE, TileId, View, tile_point_to_world};
 
-use crate::label_draw::{LabelFont, text_width};
+use crate::label_draw::{LabelFont, Weight};
 
 pub struct ReadyTile {
     pub data: DecodedTile,
@@ -77,7 +72,7 @@ pub fn prepare<'a>(
                 let lines = scope.spawn(move || join(&build_lines(data, zoom, scale)));
                 let labels = scope.spawn(move || {
                     labels::collect(data, scale, zoom, &|text, size| {
-                        widths.width(text, size, |text, size| text_width(text, font, size))
+                        widths.width(text, size, |s, size| font.measure(s, size, Weight::Regular))
                     })
                 });
 
@@ -107,21 +102,18 @@ pub struct TileTransform {
 
 impl TileTransform {
     pub fn new(tile: TileId, view: &View, screen: (f64, f64)) -> Self {
-        let corner = view.world_to_screen(tile_point_to_world(tile, (0.0, 0.0)), screen);
-        let scale = TILE_SIZE * 2f64.powf(view.zoom - tile.z as f64);
-
         TileTransform {
-            origin: vec2(corner.0 as f32, corner.1 as f32),
-            scale: scale as f32,
+            origin: view.pixel(tile_point_to_world(tile, (0.0, 0.0)), screen),
+            scale: (TILE_SIZE * 2f64.powf(view.zoom - tile.z as f64)) as f32,
         }
     }
 }
 
 /// Meshes joined into one vertex and one index buffer on the GPU, drawn part by part.
-pub(crate) struct GpuMesh {
-    pub(crate) bindings: Bindings,
+pub struct GpuMesh {
+    bindings: Bindings,
     /// Where each part's indices start; the last entry is the total.
-    pub(crate) starts: Vec<i32>,
+    starts: Vec<i32>,
 }
 
 impl GpuMesh {
@@ -132,26 +124,15 @@ impl GpuMesh {
     }
 
     /// Any vertex type; `None` when `indices` is empty.
-    pub(crate) fn from_buffers<V>(
-        vertices: &[V],
-        indices: &[u32],
-        starts: Vec<i32>,
-    ) -> Option<GpuMesh> {
+    pub fn from_buffers<V>(vertices: &[V], indices: &[u32], starts: Vec<i32>) -> Option<GpuMesh> {
         if indices.is_empty() {
             return None;
         }
 
         let context = unsafe { get_internal_gl() }.quad_context;
-        let vertex_buffer = context.new_buffer(
-            BufferType::VertexBuffer,
-            BufferUsage::Immutable,
-            BufferSource::slice(vertices),
-        );
-        let index_buffer = context.new_buffer(
-            BufferType::IndexBuffer,
-            BufferUsage::Immutable,
-            BufferSource::slice(indices),
-        );
+        let mut buffer = |kind, data| context.new_buffer(kind, BufferUsage::Immutable, data);
+        let vertex_buffer = buffer(BufferType::VertexBuffer, BufferSource::slice(vertices));
+        let index_buffer = buffer(BufferType::IndexBuffer, BufferSource::slice(indices));
 
         Some(GpuMesh {
             bindings: Bindings {
@@ -162,32 +143,27 @@ impl GpuMesh {
             starts,
         })
     }
-
-    pub(crate) fn part_len(&self, part: usize) -> i32 {
-        self.starts[part + 1] - self.starts[part]
-    }
 }
 
 impl Drop for GpuMesh {
     fn drop(&mut self) {
         let context = unsafe { get_internal_gl() }.quad_context;
-        let buffers: [BufferId; 2] = [self.bindings.vertex_buffers[0], self.bindings.index_buffer];
-
-        for buffer in buffers {
-            context.delete_buffer(buffer);
-        }
+        context.delete_buffer(self.bindings.vertex_buffers[0]);
+        context.delete_buffer(self.bindings.index_buffer);
     }
 }
 
 #[repr(C)]
-pub(crate) struct Uniforms {
-    pub(crate) origin: [f32; 2],
-    pub(crate) scale: f32,
-    pub(crate) screen: [f32; 2],
+struct Uniforms {
+    origin: [f32; 2],
+    scale: f32,
+    screen: [f32; 2],
 }
 
+/// `OFFSET` is filled in by `pipeline`.
 const VERTEX_SHADER: &str = r#"#version 100
 attribute vec2 position;
+OFFSET;
 attribute vec4 color0;
 
 uniform vec2 origin;
@@ -197,7 +173,7 @@ uniform vec2 screen;
 varying lowp vec4 color;
 
 void main() {
-    vec2 at = origin + position * scale;
+    vec2 at = origin + position * scale + offset;
     gl_Position = vec4(at.x / screen.x * 2.0 - 1.0, 1.0 - at.y / screen.y * 2.0, 0.0, 1.0);
     color = color0 / 255.0;
 }"#;
@@ -209,121 +185,109 @@ void main() {
     gl_FragColor = color;
 }"#;
 
-/// Draws tile meshes straight from their GPU buffers.
-pub struct Painter {
-    pipeline: Pipeline,
+/// The pipeline for meshes of a position in tile fractions and a colour, with a pixel `offset`
+/// between the two or not.
+pub fn pipeline(offset: bool) -> Pipeline {
+    let mut attributes = vec![
+        VertexAttribute::new("position", VertexFormat::Float2),
+        VertexAttribute::new("color0", VertexFormat::Byte4),
+    ];
+    let mut declaration = "const vec2 offset = vec2(0.0)";
+    if offset {
+        attributes.insert(1, VertexAttribute::new("offset", VertexFormat::Float2));
+        declaration = "attribute vec2 offset";
+    }
+    let source = ShaderSource::Glsl {
+        vertex: &VERTEX_SHADER.replace("OFFSET", declaration),
+        fragment: FRAGMENT_SHADER,
+    };
+    let uniforms = vec![
+        UniformDesc::new("origin", UniformType::Float2),
+        UniformDesc::new("scale", UniformType::Float1),
+        UniformDesc::new("screen", UniformType::Float2),
+    ];
+    let meta = ShaderMeta {
+        images: Vec::new(),
+        uniforms: UniformBlockLayout { uniforms },
+    };
+    // The same blending as macroquad's own pipeline.
+    let blend = BlendState::new(
+        Equation::Add,
+        BlendFactor::Value(BlendValue::SourceAlpha),
+        BlendFactor::OneMinusValue(BlendValue::SourceAlpha),
+    );
+    let params = PipelineParams {
+        color_blend: Some(blend),
+        ..Default::default()
+    };
+    let context = unsafe { get_internal_gl() }.quad_context;
+    let shader = context.new_shader(source, meta).expect("map shader");
+    context.new_pipeline(&[BufferLayout::default()], &attributes, shader, params)
 }
 
-impl Painter {
-    pub fn new() -> Self {
-        let context = unsafe { get_internal_gl() }.quad_context;
-        let shader = context
-            .new_shader(
-                ShaderSource::Glsl {
-                    vertex: VERTEX_SHADER,
-                    fragment: FRAGMENT_SHADER,
-                },
-                ShaderMeta {
-                    images: Vec::new(),
-                    uniforms: UniformBlockLayout {
-                        uniforms: vec![
-                            UniformDesc::new("origin", UniformType::Float2),
-                            UniformDesc::new("scale", UniformType::Float1),
-                            UniformDesc::new("screen", UniformType::Float2),
-                        ],
-                    },
-                },
-            )
-            .expect("map shader");
-        // The same blending as macroquad's own pipeline.
-        let pipeline = context.new_pipeline(
-            &[BufferLayout::default()],
-            &[
-                VertexAttribute::new("position", VertexFormat::Float2),
-                VertexAttribute::new("color0", VertexFormat::Byte4),
-            ],
-            shader,
-            PipelineParams {
-                color_blend: Some(BlendState::new(
-                    Equation::Add,
-                    BlendFactor::Value(BlendValue::SourceAlpha),
-                    BlendFactor::OneMinusValue(BlendValue::SourceAlpha),
-                )),
-                ..Default::default()
-            },
-        );
+/// Draws a part of a mesh at an origin and scale.
+type DrawPart<'a> = &'a mut dyn FnMut(&Option<GpuMesh>, usize, Vec2, f32);
 
-        Painter { pipeline }
-    }
+/// One render pass with `pipeline`: `draws` gets the function that draws a mesh part.
+pub fn mesh_pass(pipeline: &Pipeline, draws: impl FnOnce(DrawPart)) {
+    let mut gl = unsafe { get_internal_gl() };
+    // Whatever macroquad batched so far goes first.
+    gl.flush();
+    let context = gl.quad_context;
+    context.begin_default_pass(PassAction::Nothing);
+    context.apply_pipeline(pipeline);
+    let screen = [screen_width(), screen_height()];
 
-    /// Draws areas, waterways and roads of every visible tile, in Carto's order.
-    pub fn draw_tiles(&self, tiles: &[(&ReadyTile, TileTransform)], zoom: f64) {
-        let mut gl = unsafe { get_internal_gl() };
-        // Whatever macroquad batched so far goes first.
-        gl.flush();
-        let context = gl.quad_context;
-        context.begin_default_pass(PassAction::Nothing);
-        context.apply_pipeline(&self.pipeline);
-        let screen = [screen_width(), screen_height()];
+    draws(&mut |mesh, part, origin, scale| {
+        let Some(mesh) = mesh else {
+            return;
+        };
+        let (start, end) = (mesh.starts[part], mesh.starts[part + 1]);
+        if start == end {
+            return;
+        }
 
-        let mut draw = |mesh: &Option<GpuMesh>, part: usize, origin: Vec2, scale: f32| {
-            let Some(mesh) = mesh else {
-                return;
-            };
+        context.apply_bindings(&mesh.bindings);
+        context.apply_uniforms(UniformsSource::table(&Uniforms {
+            origin: origin.into(),
+            scale,
+            screen,
+        }));
+        context.draw(start, end - start, 1);
+    });
 
-            let length = mesh.part_len(part);
+    context.end_render_pass();
+}
 
-            if length == 0 {
-                return;
+/// Draws areas, waterways and roads of every visible tile, in Carto's order.
+pub fn draw_tiles(pipeline: &Pipeline, tiles: &[(&ReadyTile, TileTransform)], zoom: f64) {
+    mesh_pass(pipeline, |draw| {
+        let (fills, lines) = (true, false);
+        let mut each_tile = |is_fill: bool, part: usize| {
+            for (tile, at) in tiles {
+                if is_fill {
+                    draw(&tile.fills, part, at.origin, at.scale);
+                } else {
+                    draw(&tile.lines, part, at.origin, 1.0);
+                }
             }
-
-            context.apply_bindings(&mesh.bindings);
-            context.apply_uniforms(UniformsSource::table(&Uniforms {
-                origin: origin.into(),
-                scale,
-                screen,
-            }));
-            context.draw(mesh.starts[part], length, 1);
         };
 
-        let fill_passes = if zoom >= 14.0 { 3 } else { 2 };
-
-        for pass in 0..2 {
-            for (tile, transform) in tiles {
-                draw(&tile.fills, pass, transform.origin, transform.scale);
-            }
-        }
-
-        for (tile, transform) in tiles {
-            draw(&tile.lines, WATER_PART, transform.origin, 1.0);
-        }
-
-        for pass in 2..fill_passes {
-            for (tile, transform) in tiles {
-                draw(&tile.fills, pass, transform.origin, transform.scale);
-            }
+        each_tile(fills, 0);
+        each_tile(fills, 1);
+        each_tile(lines, WATER_PART);
+        if zoom >= 14.0 {
+            each_tile(fills, 2);
         }
 
         // Tunnels, then ground roads, then bridges; casings under fills.
         for brunnel in [TUNNEL, GROUND, BRIDGE] {
             for casing in [true, false] {
                 for class in 0..RAIL {
-                    for (tile, transform) in tiles {
-                        draw(
-                            &tile.lines,
-                            road_part(brunnel, casing, class),
-                            transform.origin,
-                            1.0,
-                        );
-                    }
+                    each_tile(lines, road_part(brunnel, casing, class));
                 }
             }
-
-            for (tile, transform) in tiles {
-                draw(&tile.lines, rail_part(brunnel), transform.origin, 1.0);
-            }
+            each_tile(lines, rail_part(brunnel));
         }
-
-        context.end_render_pass();
-    }
+    });
 }

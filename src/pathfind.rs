@@ -52,7 +52,7 @@ impl Default for PathSettings {
 }
 
 /// The result of the last Start pathfind press.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Run {
     /// Start and end as clicked for this run, and where they snapped, when they did.
     pub snaps: [Option<((f64, f64), Snap)>; 2],
@@ -204,20 +204,22 @@ pub fn run_pathfind(
     settings: &PathSettings,
     points: [Option<(f64, f64)>; 2],
 ) -> Run {
-    let fail = |snaps, message: String| Run {
-        snaps,
-        path: None,
-        message,
-    };
     let [Some(start), Some(end)] = points else {
-        return fail([None, None], "Set start and end first".to_string());
+        return Run {
+            message: "Set start and end first".to_string(),
+            ..Run::default()
+        };
     };
     let snap = |p| route::snap(graph, p, &settings.filter, settings.snap_m).map(|s| (p, s));
     let snaps = [snap(start), snap(end)];
     let [Some((_, from)), Some((_, to))] = snaps else {
         let which = if snaps[0].is_none() { "start" } else { "end" };
         let message = format!("No road within {} m of {which}", settings.snap_m);
-        return fail(snaps, message);
+        return Run {
+            snaps,
+            message,
+            path: None,
+        };
     };
 
     let path = route::find_path(graph, &from, &to, &settings.filter, MAX_SEARCH_NODES);

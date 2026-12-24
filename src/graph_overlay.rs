@@ -3,49 +3,19 @@
 
 use std::collections::HashMap;
 
-use macroquad::miniquad::{
-    BlendFactor, BlendState, BlendValue, BufferLayout, Equation, PassAction, Pipeline,
-    PipelineParams, ShaderMeta, ShaderSource, UniformBlockLayout, UniformDesc, UniformType,
-    UniformsSource, VertexAttribute, VertexFormat,
-};
+use macroquad::miniquad::Pipeline;
 use macroquad::prelude::*;
 use osm_walker::graph::{StreetGraph, node_world};
 use osm_walker::hover::{Hover, card, card_position};
-use osm_walker::mesh::{
-    GraphFilter, JUNCTION_RADIUS, NODE_RADIUS, OVERLAY_HALF_WIDTH, build_graph_overlay,
-};
+use osm_walker::mesh::{GraphFilter, OVERLAY_HALF_WIDTH, build_graph_overlay, node_radius};
 use osm_walker::route::{Path, Snap, Stop};
 use osm_walker::style::{self, hex};
 use osm_walker::{TileId, View};
 
 use crate::budget::Budget;
 use crate::label_draw::{LabelFont, Weight};
-use crate::render::{GpuMesh, TileTransform, Uniforms};
+use crate::render::{GpuMesh, TileTransform, mesh_pass, pipeline};
 use crate::ui::{self, BODY, CAPTION, PAD};
-
-const VERTEX_SHADER: &str = r#"#version 100
-attribute vec2 position;
-attribute vec2 offset;
-attribute vec4 color0;
-
-uniform vec2 origin;
-uniform float scale;
-uniform vec2 screen;
-
-varying lowp vec4 color;
-
-void main() {
-    vec2 at = origin + position * scale + offset;
-    gl_Position = vec4(at.x / screen.x * 2.0 - 1.0, 1.0 - at.y / screen.y * 2.0, 0.0, 1.0);
-    color = color0 / 255.0;
-}"#;
-
-const FRAGMENT_SHADER: &str = r#"#version 100
-varying lowp vec4 color;
-
-void main() {
-    gl_FragColor = color;
-}"#;
 
 pub struct GraphOverlay {
     pipeline: Pipeline,
@@ -58,45 +28,8 @@ pub struct GraphOverlay {
 
 impl GraphOverlay {
     pub fn new() -> Self {
-        let context = unsafe { get_internal_gl() }.quad_context;
-        let shader = context
-            .new_shader(
-                ShaderSource::Glsl {
-                    vertex: VERTEX_SHADER,
-                    fragment: FRAGMENT_SHADER,
-                },
-                ShaderMeta {
-                    images: Vec::new(),
-                    uniforms: UniformBlockLayout {
-                        uniforms: vec![
-                            UniformDesc::new("origin", UniformType::Float2),
-                            UniformDesc::new("scale", UniformType::Float1),
-                            UniformDesc::new("screen", UniformType::Float2),
-                        ],
-                    },
-                },
-            )
-            .expect("graph overlay shader");
-        let pipeline = context.new_pipeline(
-            &[BufferLayout::default()],
-            &[
-                VertexAttribute::new("position", VertexFormat::Float2),
-                VertexAttribute::new("offset", VertexFormat::Float2),
-                VertexAttribute::new("color0", VertexFormat::Byte4),
-            ],
-            shader,
-            PipelineParams {
-                color_blend: Some(BlendState::new(
-                    Equation::Add,
-                    BlendFactor::Value(BlendValue::SourceAlpha),
-                    BlendFactor::OneMinusValue(BlendValue::SourceAlpha),
-                )),
-                ..Default::default()
-            },
-        );
-
         GraphOverlay {
-            pipeline,
+            pipeline: pipeline(true),
             meshes: HashMap::new(),
             filter: GraphFilter::default(),
         }
@@ -154,29 +87,13 @@ impl GraphOverlay {
             self.meshes.insert(*tile, (mesh, false));
         }
 
-        let mut gl = unsafe { get_internal_gl() };
-        // Whatever macroquad batched so far (labels) goes first.
-        gl.flush();
-        let context = gl.quad_context;
-        context.begin_default_pass(PassAction::Nothing);
-        context.apply_pipeline(&self.pipeline);
-        let screen = [screen_width(), screen_height()];
-
-        for (tile, transform) in cells {
-            let Some((Some(mesh), _)) = self.meshes.get(tile) else {
-                continue;
-            };
-
-            context.apply_bindings(&mesh.bindings);
-            context.apply_uniforms(UniformsSource::table(&Uniforms {
-                origin: transform.origin.into(),
-                scale: transform.scale,
-                screen,
-            }));
-            context.draw(0, mesh.part_len(0), 1);
-        }
-
-        context.end_render_pass();
+        mesh_pass(&self.pipeline, |draw| {
+            for (tile, at) in cells {
+                if let Some((mesh, _)) = self.meshes.get(tile) {
+                    draw(mesh, 0, at.origin, at.scale);
+                }
+            }
+        });
         all_drawn
     }
 }
@@ -200,104 +117,52 @@ pub fn draw_hover(
     ui: Rect,
 ) {
     let screen = (screen_width() as f64, screen_height() as f64);
-    let pixel = |n| {
-        let (x, y) = view.world_to_screen(node_world(n), screen);
-        vec2(x as f32, y as f32)
-    };
+    let pixel = |n| view.pixel(node_world(n), screen);
 
     match *hover {
         Hover::Edge(a, b) => {
             let level = graph.edge(a, b).map_or(0, |e| e.1);
-            let color = [
-                style::GRAPH_TUNNEL,
-                style::GRAPH_GROUND,
-                style::GRAPH_BRIDGE,
-            ][(level.signum() + 1) as usize];
-            let (a, b) = (pixel(a), pixel(b));
+            let (a, b, color) = (pixel(a), pixel(b), hex(style::level_rgb(level)));
             draw_line(a.x, a.y, b.x, b.y, 5.0, hex(AMBER));
-            draw_line(a.x, a.y, b.x, b.y, OVERLAY_HALF_WIDTH * 2.0, hex(color));
+            draw_line(a.x, a.y, b.x, b.y, OVERLAY_HALF_WIDTH * 2.0, color);
         }
         Hover::Node(n) => {
-            let radius = if graph.links(n).count() >= 3 {
-                JUNCTION_RADIUS
-            } else {
-                NODE_RADIUS
-            };
-            let at = pixel(n);
+            let (at, radius) = (pixel(n), node_radius(graph.links(n).count()));
             draw_circle_lines(at.x, at.y, radius + 2.0, 2.0, hex(AMBER));
         }
     }
 
     let card = card(graph, filter, hover);
-    let width = |text: &str, size, weight| font.measure(text, size, weight);
-    let key_width = card
-        .rows
-        .iter()
-        .map(|row| width(row.0, CAPTION, Weight::Regular))
-        .fold(0.0, f32::max)
-        + 8.0;
-    let inner = card
-        .rows
-        .iter()
-        .map(|row| key_width + width(&row.1, BODY, Weight::Regular))
-        .chain(
-            card.lines
-                .iter()
-                .map(|line| width(line, BODY, Weight::Regular)),
-        )
-        .chain([DOT_INDENT + width(&card.title, BODY, Weight::SemiBold)])
-        .fold(0.0, f32::max);
+    let width = |text: &str, size| font.measure(text, size, Weight::Regular);
+    let keys = card.rows.iter().map(|row| width(row.0, CAPTION));
+    let key_width = keys.fold(0.0, f32::max) + 8.0;
+    let values = card.rows.iter().map(|row| key_width + width(&row.1, BODY));
+    let lines = card.lines.iter().map(|line| width(line, BODY));
+    let title = DOT_INDENT + font.measure(&card.title, BODY, Weight::SemiBold);
+    let inner = values.chain(lines).fold(title, f32::max);
     let separator = if card.lines.is_empty() { 0.0 } else { 9.0 };
-    let size = vec2(
-        inner + 2.0 * PAD,
-        PAD + TITLE_HEIGHT
-            + (card.rows.len() + card.lines.len()) as f32 * ROW_HEIGHT
-            + separator
-            + PAD,
-    );
+    let rows_h = (card.rows.len() + card.lines.len()) as f32 * ROW_HEIGHT;
+    let height = PAD + TITLE_HEIGHT + rows_h + separator + PAD;
+    let size = vec2(inner + 2.0 * PAD, height);
     let (x, y) = card_position(
         cursor.into(),
         size.into(),
         (screen.0 as f32, screen.1 as f32),
         Some((ui.x, ui.y, ui.w, ui.h)),
     );
-    let text = |s: &str, x: f32, centre: f32, size: u16, weight: Weight, rgb: u32| {
-        ui::text(
-            font,
-            s,
-            x,
-            ui::baseline(centre, size),
-            size,
-            weight,
-            hex(rgb),
-        );
-    };
 
     ui::card(Rect::new(x, y, size.x, size.y));
     let (left, mut row_y) = (x + PAD, y + PAD);
     // The level (or incomplete) colour as a status dot before the title.
     ui::status_dot(vec2(left + 4.0, row_y + 10.0), card.header_rgb);
-    text(
-        &card.title,
-        left + DOT_INDENT,
-        row_y + 10.0,
-        BODY,
-        Weight::SemiBold,
-        style::TEXT,
-    );
+    let (title_x, title) = (left + DOT_INDENT, ui::strong(style::TEXT));
+    ui::text(font, &card.title, title_x, row_y + 10.0, title);
     row_y += TITLE_HEIGHT;
     for (key, value, rgb) in &card.rows {
         let centre = row_y + ROW_HEIGHT / 2.0;
-        text(
-            key,
-            left,
-            centre,
-            CAPTION,
-            Weight::Regular,
-            style::TEXT_SUBTLE,
-        );
-        let rgb = rgb.unwrap_or(style::TEXT_MUTED);
-        text(value, left + key_width, centre, BODY, Weight::Regular, rgb);
+        ui::text(font, key, left, centre, ui::caption(style::TEXT_SUBTLE));
+        let look = ui::body(rgb.unwrap_or(style::TEXT_MUTED));
+        ui::text(font, value, left + key_width, centre, look);
         row_y += ROW_HEIGHT;
     }
     if !card.lines.is_empty() {
@@ -305,14 +170,8 @@ pub fn draw_hover(
         row_y += separator;
     }
     for line in &card.lines {
-        text(
-            line,
-            left,
-            row_y + ROW_HEIGHT / 2.0,
-            BODY,
-            Weight::Regular,
-            style::TEXT_MUTED,
-        );
+        let centre = row_y + ROW_HEIGHT / 2.0;
+        ui::text(font, line, left, centre, ui::body(style::TEXT_MUTED));
         row_y += ROW_HEIGHT;
     }
 }
@@ -327,16 +186,14 @@ pub fn draw_pathfind(
     path: Option<&Path>,
 ) {
     let size = vec2(screen_width(), screen_height());
-    let pixel = |world| {
-        let (x, y) = view.world_to_screen(world, (size.x as f64, size.y as f64));
-        vec2(x as f32, y as f32)
-    };
+    let pixel = |world| view.pixel(world, (size.x as f64, size.y as f64));
 
     if let Some(path) = path {
-        let rgb = if path.stop == Stop::Arrived {
-            style::PATH_ROUTE
-        } else {
+        let partial = path.stop != Stop::Arrived;
+        let rgb = if partial {
             style::PATH_PARTIAL
+        } else {
+            style::PATH_ROUTE
         };
         let pixels: Vec<Vec2> = path.points.iter().map(|&p| pixel(p)).collect();
         crate::route_line(&pixels, size, 7.0, 4.0, hex(rgb));

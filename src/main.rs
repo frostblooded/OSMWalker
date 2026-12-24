@@ -21,6 +21,8 @@ use macroquad::prelude::*;
 use macroquad::rand::ChooseRandom;
 use osm_walker::fetch::TileFetcher;
 use osm_walker::graph::{StreetGraph, node_world};
+#[cfg(debug_assertions)]
+use osm_walker::hover::hit_test;
 use osm_walker::labels::{self, Placed, Placement};
 use osm_walker::pathfind::CellState;
 use osm_walker::route;
@@ -170,7 +172,7 @@ async fn main() {
     let mut last_mouse = mouse_position();
     let font = label_draw::LabelFont::load();
     let icons = label_draw::Icons::load();
-    let painter = render::Painter::new();
+    let map_pipeline = render::pipeline(false);
     let earn_review = smoke_ui.is_some() && std::env::var(SMOKE_EARN_ENV).is_ok_and(|v| v == "1");
     let near_goals = std::env::var(NEAR_GOAL_ENV).is_ok_and(|v| v == "1");
     // When (`get_time`) and where (world) he last reached a goal: the arrival feedback's clock.
@@ -210,11 +212,8 @@ async fn main() {
             bench = Some(bench::Bench::new(out.into(), node_world(walker.at)));
         }
         if bench_out.is_some() && walker.is_none() && started.elapsed() > bench::WARM_TIMEOUT {
-            eprintln!(
-                "bench: the player did not spawn within {:?}",
-                bench::WARM_TIMEOUT
-            );
-            std::process::exit(1);
+            let limit = bench::WARM_TIMEOUT;
+            fail(&format!("bench: the player did not spawn within {limit:?}"));
         }
 
         if let Some(bench) = &mut bench {
@@ -226,15 +225,16 @@ async fn main() {
         let as_drawn = |view: &View| view.snapped(screen, screen_dpi_scale() as f64);
         let mouse = mouse_position();
         let mouse_pixel = (mouse.0 as f64, mouse.1 as f64);
+        let centre = (screen.0 / 2.0, screen.1 / 2.0);
         let screen_size = vec2(screen.0 as f32, screen.1 as f32);
-        let measure = |s: &str, size, weight| font.measure(s, size, weight);
+        let measure = font.measurer();
         let corners = ui::corners(screen_size, &measure);
         let now = get_time();
         // The x of the top-right chrome: the Debug pill or the open window (last frame's).
         #[cfg(debug_assertions)]
         let right_limit = debug_ui
             .as_ref()
-            .map_or(screen_size.x - ui::MARGIN + 8.0, |ui| ui.rect().x);
+            .map_or(screen_size.x - ui::MARGIN + 8.0, |ui| ui.rect.x);
         #[cfg(not(debug_assertions))]
         let right_limit = screen_size.x - ui::MARGIN + 8.0;
         // The score pill and the money it shows, once the player has spawned (shown with the panel).
@@ -254,11 +254,11 @@ async fn main() {
         }
         chrome.extend(score(&save, walker.is_some()).map(|(r, _)| r));
         #[cfg(debug_assertions)]
-        chrome.extend(debug_ui.as_ref().map(|ui| ui.rect()));
-        let over_ui = chrome.iter().any(|r| r.contains(mouse.into()))
-            || panel
-                .as_ref()
-                .is_some_and(|panel| panel.is_mouse_over(mouse.into()));
+        chrome.extend(debug_ui.as_ref().map(|ui| ui.rect));
+        let over_panel = panel
+            .as_ref()
+            .is_some_and(|p| p.is_mouse_over(mouse.into()));
+        let over_ui = over_panel || chrome.iter().any(|r| r.contains(mouse.into()));
 
         if is_mouse_button_pressed(MouseButton::Left) {
             dragging = !over_ui;
@@ -299,18 +299,14 @@ async fn main() {
 
         if key_steps != 0.0 {
             let new_zoom = (view.zoom + ZOOM_STEP * key_steps).clamp(MIN_ZOOM, MAX_ZOOM);
-            view.zoom_at(new_zoom, (screen.0 / 2.0, screen.1 / 2.0), screen);
+            view.zoom_at(new_zoom, centre, screen);
         }
         if wheel != 0.0 && !over_ui {
             let new_zoom = view.zoom + ZOOM_STEP * wheel.signum() as f64;
-            let new_zoom = new_zoom.clamp(MIN_ZOOM, MAX_ZOOM);
             // Around the player the camera follows, else around the cursor.
-            let anchor = if walker.is_some() && follow {
-                (screen.0 / 2.0, screen.1 / 2.0)
-            } else {
-                mouse_pixel
-            };
-            view.zoom_at(new_zoom, anchor, screen);
+            let followed = walker.is_some() && follow;
+            let anchor = if followed { centre } else { mouse_pixel };
+            view.zoom_at(new_zoom.clamp(MIN_ZOOM, MAX_ZOOM), anchor, screen);
         }
 
         // Building and uploading a tile's areas costs up to a few ms in debug builds, and merging a
@@ -398,10 +394,7 @@ async fn main() {
                         .or_else(|| walker::pick_goal(graph, from, rand::rand() as usize))
                 },
             );
-            for tile in fetch {
-                tiles.insert(tile, TileState::Loading);
-                fetcher.request(tile);
-            }
+            load(&mut tiles, &fetcher, fetch);
             if let Some(save) = &mut save {
                 if walker.arrived {
                     save.save.earn();
@@ -433,19 +426,11 @@ async fn main() {
         #[cfg(debug_assertions)]
         if let Some(ui) = &mut debug_ui {
             let fetch = ui.step_pathfind(&graph, |t| cell_state(&tiles, &graph, t));
-            for tile in fetch {
-                tiles.insert(tile, TileState::Loading);
-                fetcher.request(tile);
-            }
-        }
+            load(&mut tiles, &fetcher, fetch);
 
-        #[cfg(debug_assertions)]
-        if let Some(ui) = &mut debug_ui
-            && ui.take_load_visible()
-        {
-            let missing = tile_overlay::not_requested(&tiles, &draw_view, screen);
-            for tile in missing.unwrap_or_default() {
-                request_tile(&mut tiles, &fetcher, tile);
+            if ui.take_load_visible() {
+                let missing = tile_overlay::not_requested(&tiles, &draw_view, screen);
+                load(&mut tiles, &fetcher, missing.unwrap_or_default());
             }
         }
 
@@ -485,17 +470,13 @@ async fn main() {
                 .filter_map(|&tile| Some((tile, ready_tile(&tile)?.labels.as_slice()))),
         );
 
+        let transform = |tile: TileId| TileTransform::new(tile, &draw_view, screen);
         let ready: Vec<(&ReadyTile, TileTransform)> = visible
             .iter()
-            .filter_map(|&tile| {
-                Some((
-                    ready_tile(&tile)?,
-                    TileTransform::new(tile, &draw_view, screen),
-                ))
-            })
+            .filter_map(|&tile| Some((ready_tile(&tile)?, transform(tile))))
             .collect();
 
-        let offset = TileTransform::new(placement.reference(), &draw_view, screen).origin;
+        let offset = transform(placement.reference()).origin;
         // 4 px past the window: letter tails and halos reach about 2 px out of a label's boxes.
         let label_area = Rect::new(-4.0, -4.0, screen_size.x + 8.0, screen_size.y + 8.0);
         // He may have spawned or earned since the input layout: lay the panel and pill out again.
@@ -519,7 +500,7 @@ async fn main() {
             .filter(|_| panel.as_ref().is_none_or(|panel| panel.settings.show_path));
 
         clear_background(style::hex(style::BACKGROUND));
-        painter.draw_tiles(&ready, draw_view.zoom);
+        render::draw_tiles(&map_pipeline, &ready, draw_view.zoom);
         label_draw::draw_labels(&line_labels, offset, &font, &icons);
         if let Some(walker) = guide {
             draw_route(&draw_view, screen, &walker.remaining());
@@ -529,7 +510,7 @@ async fn main() {
 
         // Under the graph overlay, which flushes macroquad's batch before drawing its own meshes.
         #[cfg(debug_assertions)]
-        if debug_ui.as_ref().is_some_and(|ui| ui.show_tiles()) {
+        if debug_ui.as_ref().is_some_and(|ui| ui.settings.show_tiles) {
             tile_overlay::draw(&tiles, &graph, &draw_view, screen);
         }
 
@@ -538,9 +519,10 @@ async fn main() {
         let mut hover_card = None;
         #[cfg(debug_assertions)]
         if let Some(overlay) = &mut overlay {
-            let wanted = force_overlay || debug_ui.as_ref().is_some_and(|ui| ui.show_graph());
+            let settings = debug_ui.as_ref().map(|ui| &ui.settings);
+            let wanted = force_overlay || settings.is_some_and(|s| s.show_graph);
             // Bench mode has no debug window, so it always draws every edge.
-            let filter = debug_ui.as_ref().map(|ui| ui.filter()).unwrap_or_default();
+            let filter = settings.map(|s| s.filter).unwrap_or_default();
             overlay.set_filter(filter);
 
             // Below z14 the visible tiles are not cells, and the graph would be a blur.
@@ -548,29 +530,22 @@ async fn main() {
                 let cells: Vec<(TileId, TileTransform)> = visible
                     .iter()
                     .filter(|tile| ready_tile(tile).is_some())
-                    .map(|&tile| (tile, TileTransform::new(tile, &draw_view, screen)))
+                    .map(|&tile| (tile, transform(tile)))
                     .collect();
                 all_ready &= overlay.draw(&graph, &cells, &mut budget);
 
                 // Only with the debug window (so not in smoke or bench mode), off it and not panning.
                 let panning = dragging && is_mouse_button_down(MouseButton::Left);
                 if let Some(ui) = debug_ui.as_ref().filter(|_| !over_ui && !panning) {
-                    let hover = osm_walker::hover::hit_test(
-                        &graph,
-                        &filter,
-                        &draw_view,
-                        screen,
-                        mouse_pixel,
-                    );
-                    hover_card = hover.map(|hover| (hover, filter, ui.rect()));
+                    let hover = hit_test(&graph, &filter, &draw_view, screen, mouse_pixel);
+                    hover_card = hover.map(|hover| (hover, filter, ui.rect));
                 }
             }
         }
 
         // Over the overlays, so a node dot never lands on it; under the debug pathfind and the player.
         if let Some(goal) = guide.and_then(|walker| walker.goal) {
-            let (x, y) = draw_view.world_to_screen(node_world(goal), screen);
-            let at = vec2(x as f32, y as f32);
+            let at = draw_view.pixel(node_world(goal), screen);
             draw_goal(at, goal_marker(screen_size, at, &blocked));
         }
 
@@ -578,36 +553,25 @@ async fn main() {
         #[cfg(debug_assertions)]
         if let Some(ui) = &mut debug_ui {
             ui.pick(map_click);
-            let pathfind = ui.pathfind();
-            let run = pathfind.run.as_ref();
-            graph_overlay::draw_pathfind(
-                &draw_view,
-                &pathfind.points,
-                run.map_or(&[None, None], |run| &run.snaps),
-                run.and_then(|run| run.path.as_ref()),
-            );
+            let run = ui.pathfind.run.as_ref();
+            let snaps = run.map_or(&[None, None], |run| &run.snaps);
+            let path = run.and_then(|run| run.path.as_ref());
+            graph_overlay::draw_pathfind(&draw_view, &ui.pathfind.points, snaps, path);
         }
 
         #[cfg(debug_assertions)]
         if let Some((hover, filter, rect)) = hover_card {
-            graph_overlay::draw_hover(
-                &graph,
-                &filter,
-                &hover,
-                &draw_view,
-                mouse.into(),
-                &font,
-                rect,
-            );
+            let at = mouse.into();
+            graph_overlay::draw_hover(&graph, &filter, &hover, &draw_view, at, &font, rect);
         }
 
         // Above the whole map, under the chrome.
         if let Some(walker) = &walker {
-            draw_player(draw_view.world_to_screen(walker.position(), screen));
+            draw_player(draw_view.pixel(walker.position(), screen));
         }
         if let Some((at, anchor)) = earned {
-            let (x, y) = draw_view.world_to_screen(anchor, screen);
-            ui::draw_earn_chip(&font, vec2(x as f32, y as f32), (now - at) as f32);
+            let anchor = draw_view.pixel(anchor, screen);
+            ui::draw_earn_chip(&font, anchor, (now - at) as f32);
         }
         if show_fps {
             ui::draw_fps(&font, corners.fps, fps.tick(now), draw_view.zoom);
@@ -628,29 +592,23 @@ async fn main() {
             } else {
                 tile_overlay::TileCounts::default()
             };
-            let panel_card = panel.as_ref().and_then(|p| p.card());
-            debug_ui.draw(
-                &graph,
-                draw_view.zoom,
-                &counts,
-                &font,
-                debug_ui::Chrome {
-                    pill: corners.debug,
-                    panel: panel_card,
-                    attribution: corners.attribution,
-                },
-            );
+            let chrome = debug_ui::Chrome {
+                pill: corners.debug,
+                panel: panel.as_ref().and_then(|p| p.card()),
+                attribution: corners.attribution,
+            };
+            debug_ui.draw(&graph, draw_view.zoom, &counts, &font, chrome);
         }
 
         if let Some(path) = &smoke_screenshot {
             if any_failed {
-                eprintln!("smoke: a visible tile failed to load");
-                std::process::exit(1);
+                fail("smoke: a visible tile failed to load");
             }
 
             if started.elapsed() > SMOKE_TIMEOUT {
-                eprintln!("smoke: tiles did not load within {SMOKE_TIMEOUT:?}");
-                std::process::exit(1);
+                fail(&format!(
+                    "smoke: tiles did not load within {SMOKE_TIMEOUT:?}"
+                ));
             }
 
             // The screenshot shows the player and the view centred on him.
@@ -663,56 +621,40 @@ async fn main() {
         }
 
         if let Some(bench) = &mut bench {
-            bench.frame_drawn(
-                all_ready,
-                any_failed,
-                ready.len(),
-                started,
-                bench::WARM_TIMEOUT,
-            );
+            bench.frame_drawn(all_ready, any_failed, ready.len(), started);
         }
 
         next_frame().await;
     }
 }
 
-/// A `TileState` without its GPU data, so `classify` is testable.
-#[derive(Clone, Copy)]
-enum Fetch {
-    Loading,
-    Ready,
-    Failed,
-}
-
-impl Fetch {
-    fn of(state: &TileState) -> Self {
-        match state {
-            TileState::Loading => Fetch::Loading,
-            TileState::Ready(_) => Fetch::Ready,
-            TileState::Failed => Fetch::Failed,
-        }
-    }
+/// Prints `message` to stderr and exits with code 1.
+fn fail(message: &str) -> ! {
+    eprintln!("{message}");
+    std::process::exit(1);
 }
 
 /// A ready tile whose cell is still waiting to be merged counts as loading.
-fn classify(in_graph: bool, fetch: Option<Fetch>) -> CellState {
-    match (in_graph, fetch) {
+fn classify(in_graph: bool, state: Option<&TileState>) -> CellState {
+    match (in_graph, state) {
         (true, _) => CellState::InGraph,
         (_, None) => CellState::NotRequested,
-        (_, Some(Fetch::Failed)) => CellState::Failed,
-        (_, Some(Fetch::Loading | Fetch::Ready)) => CellState::Loading,
+        (_, Some(TileState::Failed)) => CellState::Failed,
+        (_, Some(TileState::Loading | TileState::Ready(_))) => CellState::Loading,
     }
-}
-
-/// A requested tile's state.
-#[cfg(debug_assertions)]
-fn state_of(graph: &StreetGraph, tile: TileId, state: &TileState) -> CellState {
-    classify(graph.has_cell(tile), Some(Fetch::of(state)))
 }
 
 /// Any z14 tile's state, requested or not.
 fn cell_state(tiles: &HashMap<TileId, TileState>, graph: &StreetGraph, tile: TileId) -> CellState {
-    classify(graph.has_cell(tile), tiles.get(&tile).map(Fetch::of))
+    classify(graph.has_cell(tile), tiles.get(&tile))
+}
+
+/// Requests `wanted` as Loading, the ones that failed before too.
+fn load(tiles: &mut HashMap<TileId, TileState>, fetcher: &TileFetcher, wanted: Vec<TileId>) {
+    for tile in wanted {
+        tiles.insert(tile, TileState::Loading);
+        fetcher.request(tile);
+    }
 }
 
 /// `tile`'s state, requesting it first if it was never seen.
@@ -730,13 +672,7 @@ fn request_tile<'a>(
 /// The rest of the player's route: an `ACCENT` line on a white casing, round joins.
 fn draw_route(view: &View, screen: (f64, f64), remaining: &[(f64, f64)]) {
     let size = vec2(screen.0 as f32, screen.1 as f32);
-    let pixels: Vec<Vec2> = remaining
-        .iter()
-        .map(|&p| {
-            let (x, y) = view.world_to_screen(p, screen);
-            vec2(x as f32, y as f32)
-        })
-        .collect();
+    let pixels: Vec<Vec2> = remaining.iter().map(|&p| view.pixel(p, screen)).collect();
     route_line(&pixels, size, 9.0, 5.0, style::hex(style::ACCENT));
 }
 
@@ -751,8 +687,10 @@ const GOAL_RING: f32 = 9.0;
 /// and off `chrome`, never past the goal. None when the whole goal ring shows or no place is free.
 fn goal_marker(screen: Vec2, goal: Vec2, chrome: &[Rect]) -> Option<(Vec2, Vec2)> {
     let window = Rect::new(0.0, 0.0, screen.x, screen.y);
-    if grown(window, -GOAL_RING).contains(goal)
-        && !chrome.iter().any(|&r| grown(r, GOAL_RING).contains(goal))
+    if ui::inset(window, GOAL_RING).contains(goal)
+        && !chrome
+            .iter()
+            .any(|&r| ui::inset(r, -GOAL_RING).contains(goal))
     {
         return None;
     }
@@ -771,11 +709,6 @@ fn goal_marker(screen: Vec2, goal: Vec2, chrome: &[Rect]) -> Option<(Vec2, Vec2)
             inside && !chrome.iter().any(|c| c.overlaps(&r))
         })
         .map(|at| (at, direction))
-}
-
-/// `r` with every side moved out by `by`.
-fn grown(r: Rect, by: f32) -> Rect {
-    Rect::new(r.x - by, r.y - by, r.w + 2.0 * by, r.h + 2.0 * by)
 }
 
 /// The player's goal: the edge `marker` (centre and direction) when there is one, else a ring at
@@ -806,28 +739,21 @@ fn draw_goal(at: Vec2, marker: Option<(Vec2, Vec2)>) {
 /// A polyline in screen pixels: a white casing `casing` wide under a `width` line in `color`,
 /// round joins and caps. Segments wholly off screen are skipped, so long routes stay cheap.
 pub fn route_line(pixels: &[Vec2], screen: Vec2, casing: f32, width: f32, color: Color) {
-    let on = |p: Vec2| {
-        p.x >= -casing && p.y >= -casing && p.x <= screen.x + casing && p.y <= screen.y + casing
-    };
     let visible = |a: Vec2, b: Vec2| {
-        a.x.max(b.x) >= -casing
-            && a.y.max(b.y) >= -casing
-            && a.x.min(b.x) <= screen.x + casing
-            && a.y.min(b.y) <= screen.y + casing
+        a.max(b).cmpge(Vec2::splat(-casing)).all() && a.min(b).cmple(screen + casing).all()
     };
     for (w, color) in [(casing, style::hex(style::SURFACE)), (width, color)] {
         for s in pixels.windows(2).filter(|s| visible(s[0], s[1])) {
             draw_line(s[0].x, s[0].y, s[1].x, s[1].y, w, color);
         }
-        for p in pixels.iter().filter(|&&p| on(p)) {
+        for p in pixels.iter().filter(|&&p| visible(p, p)) {
             draw_circle(p.x, p.y, w / 2.0, color);
         }
     }
 }
 
 /// The player marker at a screen pixel, the same size at every zoom.
-fn draw_player(at: (f64, f64)) {
-    let (x, y) = (at.0 as f32, at.1 as f32);
+fn draw_player(Vec2 { x, y }: Vec2) {
     draw_circle(x, y, 18.0, style::rgba(style::ACCENT, 0.28));
     draw_circle(x, y, 10.0, style::hex(style::SURFACE));
     draw_circle(x, y, 7.0, style::hex(style::ACCENT));
@@ -890,12 +816,17 @@ mod tests {
 
     #[test]
     fn classify_covers_every_state() {
-        assert_eq!(classify(true, Some(Fetch::Ready)), CellState::InGraph);
+        let data = osm_walker::DecodedTile {
+            layers: HashMap::new(),
+        };
+        let ready = TileState::Ready(Box::new(ReadyTile::new(data)));
+        assert_eq!(classify(true, Some(&ready)), CellState::InGraph);
         // A cell can only be merged after its tile arrived, but the graph wins regardless.
         assert_eq!(classify(true, None), CellState::InGraph);
-        assert_eq!(classify(false, Some(Fetch::Ready)), CellState::Loading);
-        assert_eq!(classify(false, Some(Fetch::Loading)), CellState::Loading);
-        assert_eq!(classify(false, Some(Fetch::Failed)), CellState::Failed);
+        assert_eq!(classify(false, Some(&ready)), CellState::Loading);
+        let state = |state| classify(false, Some(&state));
+        assert_eq!(state(TileState::Loading), CellState::Loading);
+        assert_eq!(state(TileState::Failed), CellState::Failed);
         assert_eq!(classify(false, None), CellState::NotRequested);
     }
 

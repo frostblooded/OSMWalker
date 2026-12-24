@@ -50,42 +50,32 @@ pub enum RoadClass {
     Path,
 }
 
+use RoadClass::*;
+
 impl RoadClass {
     /// Every group, in UI order; a group's index here is its `as usize`.
     pub const ALL: [RoadClass; 14] = [
-        RoadClass::Major,
-        RoadClass::Minor,
-        RoadClass::Service,
-        RoadClass::Track,
-        RoadClass::Rail,
-        RoadClass::Other,
-        RoadClass::Footway,
-        RoadClass::Steps,
-        RoadClass::Cycleway,
-        RoadClass::Pedestrian,
-        RoadClass::Bridleway,
-        RoadClass::Corridor,
-        RoadClass::Platform,
-        RoadClass::Path,
+        Major, Minor, Service, Track, Rail, Other, Footway, Steps, Cycleway, Pedestrian, Bridleway,
+        Corridor, Platform, Path,
     ];
 
     /// UI text, also the group's key in the debug config file.
     pub fn label(self) -> &'static str {
         match self {
-            RoadClass::Major => "Major",
-            RoadClass::Minor => "Minor",
-            RoadClass::Service => "Service",
-            RoadClass::Track => "Track",
-            RoadClass::Rail => "Rail/transit",
-            RoadClass::Other => "Other",
-            RoadClass::Footway => "Footway",
-            RoadClass::Steps => "Steps",
-            RoadClass::Cycleway => "Cycleway",
-            RoadClass::Pedestrian => "Pedestrian",
-            RoadClass::Bridleway => "Bridleway",
-            RoadClass::Corridor => "Corridor",
-            RoadClass::Platform => "Platform",
-            RoadClass::Path => "Path",
+            Major => "Major",
+            Minor => "Minor",
+            Service => "Service",
+            Track => "Track",
+            Rail => "Rail/transit",
+            Other => "Other",
+            Footway => "Footway",
+            Steps => "Steps",
+            Cycleway => "Cycleway",
+            Pedestrian => "Pedestrian",
+            Bridleway => "Bridleway",
+            Corridor => "Corridor",
+            Platform => "Platform",
+            Path => "Path",
         }
     }
 
@@ -94,22 +84,22 @@ impl RoadClass {
         let class = class.strip_suffix("_construction").unwrap_or(class);
         let class = class.strip_suffix("_link").unwrap_or(class);
         match class {
-            "motorway" | "trunk" | "primary" | "secondary" | "tertiary" => RoadClass::Major,
-            "minor" => RoadClass::Minor,
-            "service" => RoadClass::Service,
-            "track" => RoadClass::Track,
-            "rail" | "transit" => RoadClass::Rail,
+            "motorway" | "trunk" | "primary" | "secondary" | "tertiary" => Major,
+            "minor" => Minor,
+            "service" => Service,
+            "track" => Track,
+            "rail" | "transit" => Rail,
             "path" => match subclass {
-                "footway" => RoadClass::Footway,
-                "steps" => RoadClass::Steps,
-                "cycleway" => RoadClass::Cycleway,
-                "pedestrian" => RoadClass::Pedestrian,
-                "bridleway" => RoadClass::Bridleway,
-                "corridor" => RoadClass::Corridor,
-                "platform" => RoadClass::Platform,
-                _ => RoadClass::Path,
+                "footway" => Footway,
+                "steps" => Steps,
+                "cycleway" => Cycleway,
+                "pedestrian" => Pedestrian,
+                "bridleway" => Bridleway,
+                "corridor" => Corridor,
+                "platform" => Platform,
+                _ => Path,
             },
-            _ => RoadClass::Other,
+            _ => Other,
         }
     }
 }
@@ -156,9 +146,8 @@ fn places(tile: TileId, decoded: &DecodedTile) -> Vec<Place> {
         if feature.name.is_empty() || !AREAS.contains(&feature.class.as_str()) {
             continue;
         }
-        for &(x, y) in points {
-            let gx = tile.x as i64 * UNITS as i64 + (x as f64 * UNITS).round() as i64;
-            let gy = tile.y as i64 * UNITS as i64 + (y as f64 * UNITS).round() as i64;
+        for &point in points {
+            let (gx, gy) = grid_at(tile, units(point));
             if gx >= 0 && gy >= 0 {
                 out.push(Place {
                     name: feature.name.clone(),
@@ -210,13 +199,18 @@ fn units(point: Point) -> Pt {
     (point.0 as f64 * UNITS, point.1 as f64 * UNITS)
 }
 
-fn origin(tile: TileId) -> (i64, i64) {
+pub(crate) fn origin(tile: TileId) -> (i64, i64) {
     (tile.x as i64 * UNITS as i64, tile.y as i64 * UNITS as i64)
 }
 
-fn id_at(tile: TileId, p: Pt) -> NodeId {
+fn grid_at(tile: TileId, p: Pt) -> (i64, i64) {
     let (ox, oy) = origin(tile);
-    node_id(ox + p.0.round() as i64, oy + p.1.round() as i64)
+    (ox + p.0.round() as i64, oy + p.1.round() as i64)
+}
+
+fn id_at(tile: TileId, p: Pt) -> NodeId {
+    let (gx, gy) = grid_at(tile, p);
+    node_id(gx, gy)
 }
 
 fn local(tile: TileId, id: NodeId) -> Pt {
@@ -251,18 +245,9 @@ impl Names {
             for line in lines {
                 for pair in line.windows(2) {
                     let (a, b) = (units(pair[0]), units(pair[1]));
-                    let bbox = (
-                        a.0.min(b.0) - JOIN_TOL,
-                        a.1.min(b.1) - JOIN_TOL,
-                        a.0.max(b.0) + JOIN_TOL,
-                        a.1.max(b.1) + JOIN_TOL,
-                    );
-                    for cell in buckets(bbox) {
-                        names
-                            .grid
-                            .entry(cell)
-                            .or_default()
-                            .push(names.segments.len());
+                    for cell in buckets(bbox(a, b)) {
+                        let near = names.grid.entry(cell).or_default();
+                        near.push(names.segments.len());
                     }
                     names.segments.push((feature.name.clone(), a, b));
                 }
@@ -413,7 +398,7 @@ fn snap_to_edge(p: Pt) -> Pt {
 }
 
 /// How far along segment a-b (0..1, clamped) the point closest to p is, and that point.
-fn foot(p: Pt, a: Pt, b: Pt) -> (f64, Pt) {
+pub(crate) fn foot(p: Pt, a: Pt, b: Pt) -> (f64, Pt) {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let l2 = dx * dx + dy * dy;
 
@@ -457,8 +442,17 @@ struct Segment {
     ends: (NodeId, NodeId),
     a: Pt,
     b: Pt,
-    /// Bounding box widened by JOIN_TOL: min x, min y, max x, max y.
     bbox: (f64, f64, f64, f64),
+}
+
+/// Bounding box widened by JOIN_TOL: min x, min y, max x, max y.
+fn bbox(a: Pt, b: Pt) -> (f64, f64, f64, f64) {
+    (
+        a.0.min(b.0) - JOIN_TOL,
+        a.1.min(b.1) - JOIN_TOL,
+        a.0.max(b.0) + JOIN_TOL,
+        a.1.max(b.1) + JOIN_TOL,
+    )
 }
 
 fn segments(ways: &[Way], tile: TileId) -> Vec<Segment> {
@@ -474,12 +468,7 @@ fn segments(ways: &[Way], tile: TileId) -> Vec<Segment> {
                 ends: (pair[0], pair[1]),
                 a,
                 b,
-                bbox: (
-                    a.0.min(b.0) - JOIN_TOL,
-                    a.1.min(b.1) - JOIN_TOL,
-                    a.0.max(b.0) + JOIN_TOL,
-                    a.1.max(b.1) + JOIN_TOL,
-                ),
+                bbox: bbox(a, b),
             });
         }
     }
@@ -545,14 +534,10 @@ fn join_crossings(ways: Vec<Way>, tile: TileId) -> Vec<Way> {
                 };
                 let node = id_at(tile, at);
                 let m = local(tile, node);
-                splits
-                    .entry((s.way, s.index))
-                    .or_default()
-                    .push((foot(m, s.a, s.b).0, node));
-                splits
-                    .entry((o.way, o.index))
-                    .or_default()
-                    .push((foot(m, o.a, o.b).0, node));
+                for seg in [s, o] {
+                    let cuts = splits.entry((seg.way, seg.index)).or_default();
+                    cuts.push((foot(m, seg.a, seg.b).0, node));
+                }
             }
         }
     }
@@ -565,15 +550,13 @@ fn join_crossings(ways: Vec<Way>, tile: TileId) -> Vec<Way> {
 /// or the end of another way. Tile-edge cut points are not dead ends.
 fn join_dead_ends(ways: Vec<Way>, tile: TileId) -> Vec<Way> {
     let mut degree: HashMap<NodeId, usize> = HashMap::new();
-    let mut level_of: HashMap<NodeId, i64> = HashMap::new();
-    let mut class_of: HashMap<NodeId, RoadClass> = HashMap::new();
+    let mut kind_of: HashMap<NodeId, (i64, RoadClass)> = HashMap::new();
 
     for way in &ways {
         for pair in way.nodes.windows(2) {
             for &n in pair {
                 *degree.entry(n).or_default() += 1;
-                level_of.insert(n, way.level);
-                class_of.insert(n, way.class);
+                kind_of.insert(n, (way.level, way.class));
             }
         }
     }
@@ -603,7 +586,7 @@ fn join_dead_ends(ways: Vec<Way>, tile: TileId) -> Vec<Way> {
                 let (t, f) = foot(p, seg.a, seg.b);
                 let d = dist(f, p);
                 let way_end = (t < 0.01 && seg.index == 0) || (t > 0.99 && seg.index == last);
-                let level = level_of[&n];
+                let level = kind_of[&n].0;
                 let allowed = level == seg.level || level != 0 || way_end;
 
                 if allowed && d <= JOIN_TOL && best.get(&n).is_none_or(|b| d < b.0) {
@@ -620,10 +603,11 @@ fn join_dead_ends(ways: Vec<Way>, tile: TileId) -> Vec<Way> {
         if t < 0.01 || t > 0.99 {
             // Next to the segment's end: just link to it.
             let end = ways[way].nodes[if t < 0.5 { index } else { index + 1 }];
+            let (level, class) = kind_of[&n];
             links.push(Way {
                 name: String::new(),
-                level: level_of[&n],
-                class: class_of[&n],
+                level,
+                class,
                 nodes: vec![n, end],
             });
         } else {

@@ -103,13 +103,7 @@ fn load_tile(
         .replace("{x}", &tile.x.to_string())
         .replace("{y}", &tile.y.to_string());
 
-    let mut response = ureq::get(&url)
-        .header("User-Agent", USER_AGENT)
-        .call()
-        .map_err(|error| format!("{url}: {error}"))?;
-
-    let body = response.body_mut().read_to_vec();
-    let bytes = body.map_err(|error| format!("{url}: {error}"))?;
+    let bytes = download(&url)?;
 
     // A failed cache write only costs a download next run.
     let folder = cache_path.parent().unwrap();
@@ -117,6 +111,14 @@ fn load_tile(
     let _ = std::fs::write(&cache_path, &bytes);
 
     Ok(bytes)
+}
+
+fn download(url: &str) -> Result<Vec<u8>, String> {
+    ureq::get(url)
+        .header("User-Agent", USER_AGENT)
+        .call()
+        .and_then(|mut response| response.body_mut().read_to_vec())
+        .map_err(|error| format!("{url}: {error}"))
 }
 
 pub fn cache_path(cache_dir: &Path, tile: TileId) -> PathBuf {
@@ -136,15 +138,9 @@ fn tile_url_template(cached: &Mutex<Option<String>>) -> Result<String, String> {
         return Ok(template.clone());
     }
 
-    let mut response = ureq::get(TILEJSON_URL)
-        .header("User-Agent", USER_AGENT)
-        .call()
-        .map_err(|error| format!("{TILEJSON_URL}: {error}"))?;
-
-    let body = response.body_mut().read_to_string();
-    let text = body.map_err(|error| format!("{TILEJSON_URL}: {error}"))?;
+    let bytes = download(TILEJSON_URL)?;
     let tilejson: serde_json::Value =
-        serde_json::from_str(&text).map_err(|error| error.to_string())?;
+        serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
     let first_url = tilejson["tiles"][0].as_str();
     let template = first_url.ok_or("TileJSON has no tiles URL")?.to_string();
     *cached = Some(template.clone());
