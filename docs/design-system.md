@@ -2,7 +2,7 @@
 
 What OSM Walker's UI looks like: colours, type, shapes and components. `docs/design-guidelines.md` decides where things go; this file decides how they look. Picked on 2026-12-20 from three mockups: direction A, "Clean cards" (white rounded cards with a soft shadow, one blue accent, light map marks). The mockups are on the design canvas "OSM Walker UI redesign: 3 directions".
 
-All values are in pixels at the 800x600 window. All colours live in `src/style.rs` under these names (UPPER_SNAKE in code); nothing else in the code writes a raw colour for chrome.
+All values are in logical pixels at the 800x600 window; Windows' display scale multiplies them. All colours live in `src/style.rs` under these names (UPPER_SNAKE in code); nothing else in the code writes a raw colour for chrome.
 
 ## Colour
 
@@ -47,6 +47,16 @@ Numbers that change (distances, FPS, counts, coordinates) use the same advance f
 - Radius: card 12, corner pill 8, button and field 6, segmented track 8 and its thumb 6, switch fully round.
 - Screen margin: 12 from every window edge for cards and pills. The attribution sits flush in the bottom-right corner.
 - Hit targets: 24 high at least; buttons and fields 28.
+
+## Display scale
+
+The app draws at the screen's real resolution; Windows never stretches it. At 100% one logical pixel is one real pixel.
+
+- Text origins, surface edges, horizontal map labels and POI icon boxes sit on whole real pixels. The shared helpers in `src/ui.rs` and `src/label_draw.rs` do this; call sites don't.
+- "1 px" borders and dividers are the scale rounded to whole real pixels, at least 1: 1 at 125%, 2 at 150% to 200%.
+- Curves, diagonals, rotated labels and map marks are not snapped; antialiasing smooths them.
+- POI icons use the 28 px PNGs, sharp up to 200%; above that they are scaled up and softer.
+- The scale is read once at startup. On a second monitor with another scale the app stays sharp but keeps its UI size until restarted with that monitor as the main one.
 
 ## Elevation
 

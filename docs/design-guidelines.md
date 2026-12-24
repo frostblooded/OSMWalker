@@ -12,7 +12,7 @@ How to place and style UI in OSM Walker. Every UI change follows these (CLAUDE.m
 
 ## Surfaces in this app
 
-The app is one 800x600 macroquad window (resizable). Everything that is not the map is chrome:
+The app is one 800x600 (logical pixels) macroquad window (resizable). Everything that is not the map is chrome:
 
 - **Game panel**: bottom left. The game's only player-facing controls and status.
 - **Score pill**: top centre. The player's money, the one piece of game status outside the panel.

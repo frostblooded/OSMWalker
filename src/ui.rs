@@ -38,6 +38,30 @@ pub fn baseline(centre_y: f32, size: u16) -> f32 {
     (centre_y + size as f32 * 0.36).round()
 }
 
+/// `v` moved to the nearest real pixel at display scale `dpi`.
+pub fn snap(v: f32, dpi: f32) -> f32 {
+    (v * dpi).round() / dpi
+}
+
+/// `r` with its four edges on real pixels; unchanged at scale 1.
+pub fn snap_rect(r: Rect, dpi: f32) -> Rect {
+    if dpi == 1.0 {
+        return r;
+    }
+    let (x, y) = (snap(r.x, dpi), snap(r.y, dpi));
+    Rect::new(x, y, snap(r.right(), dpi) - x, snap(r.bottom(), dpi) - y)
+}
+
+/// The thickness of a "1 px" line: the scale rounded to whole real pixels, at least 1.
+pub fn hairline(dpi: f32) -> f32 {
+    dpi.round().max(1.0) / dpi
+}
+
+/// `r` shrunk by `by` on every side.
+fn inset(r: Rect, by: f32) -> Rect {
+    Rect::new(r.x + by, r.y + by, r.w - 2.0 * by, r.h - 2.0 * by)
+}
+
 /// The outline of a rounded rect, `CORNER_SEGMENTS` steps per corner, clockwise from the top left.
 pub fn rounded_points(r: Rect, radius: f32) -> Vec<Vec2> {
     let radius = radius.min(r.w / 2.0).min(r.h / 2.0).max(0.0);
@@ -60,6 +84,7 @@ pub fn rounded_points(r: Rect, radius: f32) -> Vec<Vec2> {
 
 /// One triangle fan from the centre, so a translucent colour never overlaps itself.
 pub fn rounded_rect(r: Rect, radius: f32, color: Color) {
+    let r = snap_rect(r, screen_dpi_scale());
     let outline = rounded_points(r, radius);
     let vertex = |p: Vec2| Vertex::new(p.x, p.y, 0.0, 0.0, 0.0, color);
     let mut vertices = vec![vertex(r.center())];
@@ -109,7 +134,8 @@ pub fn text(
         color,
         ..Default::default()
     };
-    draw_text_ex(s, x.round(), baseline, params);
+    let dpi = screen_dpi_scale();
+    draw_text_ex(s, snap(x, dpi), snap(baseline, dpi), params);
 }
 
 /// Text whose right edge sits at `right`, so changing numbers keep it still.
@@ -174,7 +200,9 @@ pub fn ellipsize(s: &str, max: f32, measure: &dyn Fn(&str) -> f32) -> String {
 }
 
 pub fn divider(x: f32, y: f32, w: f32) {
-    draw_rectangle(x, y, w, 1.0, hex(style::HAIRLINE));
+    let dpi = screen_dpi_scale();
+    let r = snap_rect(Rect::new(x, y, w, 1.0), dpi);
+    draw_rectangle(r.x, r.y, r.w, hairline(dpi), hex(style::HAIRLINE));
 }
 
 /// An 8 px dot before a value.
@@ -194,6 +222,7 @@ pub fn switch_knob(track: Rect, on: bool) -> Vec2 {
 }
 
 pub fn switch(track: Rect, on: bool) {
+    let track = snap_rect(track, screen_dpi_scale());
     let rgb = if on { style::ACCENT } else { style::SWITCH_OFF };
     rounded_rect(track, track.h / 2.0, hex(rgb));
     let knob = switch_knob(track, on);
@@ -225,9 +254,10 @@ pub fn button_width(label: &str, kind: ButtonKind, measure: Measure) -> f32 {
 
 /// A rounded rect with a 1 px border.
 fn bordered(r: Rect, radius: f32, fill: u32, border: u32) {
+    let dpi = screen_dpi_scale();
+    let (r, line) = (snap_rect(r, dpi), hairline(dpi));
     rounded_rect(r, radius, hex(border));
-    let inner = Rect::new(r.x + 1.0, r.y + 1.0, r.w - 2.0, r.h - 2.0);
-    rounded_rect(inner, radius - 1.0, hex(fill));
+    rounded_rect(inset(r, line), radius - line, hex(fill));
 }
 
 pub fn button(font: &LabelFont, r: Rect, label: &str, kind: ButtonKind, hovered: bool) {
@@ -338,7 +368,9 @@ pub fn number_field(font: &LabelFont, r: Rect, value: &str, focused: bool) {
         hex(style::TEXT),
     );
     if focused {
-        draw_rectangle(right + 1.0, r.y + 7.0, 1.0, r.h - 14.0, hex(style::TEXT));
+        let dpi = screen_dpi_scale();
+        let caret = snap_rect(Rect::new(right + 1.0, r.y + 7.0, 1.0, r.h - 14.0), dpi);
+        draw_rectangle(caret.x, caret.y, hairline(dpi), caret.h, hex(style::TEXT));
     }
 }
 
@@ -622,9 +654,11 @@ pub fn draw_earn_chip(font: &LabelFont, anchor: Vec2, age: f32) {
     let measure = |s: &str, size, weight| font.measure(s, size, weight);
     let r = earn_chip_rect(anchor, age, &measure);
     shadow(r, PILL_RADIUS, 2, 0.06 * a);
-    rounded_ring(r, PILL_RADIUS, 1.0, rgba(style::ACCENT, a));
-    let inner = Rect::new(r.x + 1.0, r.y + 1.0, r.w - 2.0, r.h - 2.0);
-    rounded_rect(inner, PILL_RADIUS - 1.0, rgba(style::ACCENT_TINT, a));
+    let dpi = screen_dpi_scale();
+    let (edge, line) = (snap_rect(r, dpi), hairline(dpi));
+    rounded_ring(edge, PILL_RADIUS, line, rgba(style::ACCENT, a));
+    let fill = rgba(style::ACCENT_TINT, a);
+    rounded_rect(inset(edge, line), PILL_RADIUS - line, fill);
     let w = font.measure(EARN_LABEL, BODY, Weight::SemiBold);
     let line = baseline(r.y + r.h / 2.0, BODY);
     let ink = rgba(style::ACCENT_STRONG, a);
@@ -643,13 +677,7 @@ pub fn draw_earn_chip(font: &LabelFont, anchor: Vec2, age: f32) {
 /// drawn within it.
 pub fn rounded_ring(r: Rect, radius: f32, width: f32, color: Color) {
     let outer = rounded_points(r, radius);
-    let inset = Rect::new(
-        r.x + width,
-        r.y + width,
-        r.w - 2.0 * width,
-        r.h - 2.0 * width,
-    );
-    let inner = rounded_points(inset, radius - width);
+    let inner = rounded_points(inset(r, width), radius - width);
     let vertex = |p: &Vec2| Vertex::new(p.x, p.y, 0.0, 0.0, 0.0, color);
     let vertices = outer.iter().chain(&inner).map(vertex).collect();
     // Both outlines have the same points, one inside the other: a quad between each pair.
@@ -987,6 +1015,39 @@ pub mod tests {
                 (a.x * b.y - a.y * b.x).abs() / 2.0
             })
             .sum()
+    }
+
+    #[test]
+    fn snapping_changes_nothing_at_100_percent() {
+        let r = Rect::new(10.3, 20.7, 30.2, 41.9);
+        assert_eq!(snap_rect(r, 1.0), r);
+        assert_eq!(snap(10.3, 1.0), 10.0);
+        assert_eq!(hairline(1.0), 1.0);
+    }
+
+    #[test]
+    fn snapped_edges_and_hairlines_are_whole_real_pixels() {
+        for (dpi, line) in [(1.25, 1.0), (1.5, 2.0), (1.75, 2.0), (2.0, 2.0), (3.0, 3.0)] {
+            assert!((hairline(dpi) * dpi - line).abs() < 1e-4, "{dpi}");
+
+            for r in [
+                Rect::new(12.0, 484.0, 248.0, 108.0),
+                Rect::new(13.4, 7.7, 1.0, 15.3),
+            ] {
+                let s = snap_rect(r, dpi);
+                let edges = [
+                    (r.x, s.x),
+                    (r.y, s.y),
+                    (r.right(), s.right()),
+                    (r.bottom(), s.bottom()),
+                ];
+                for (from, to) in edges {
+                    let real = to * dpi;
+                    assert!((real - real.round()).abs() < 1e-3, "{to} at {dpi}");
+                    assert!((to - from).abs() * dpi <= 0.5 + 1e-3, "{from} to {to}");
+                }
+            }
+        }
     }
 
     #[test]

@@ -6,7 +6,7 @@
 #     -Log target\verify\<run>\session.log `
 #     -Cmd "powershell -NoProfile -ExecutionPolicy Bypass -File .claude\skills\verify-osm-walker\scripts\session.ps1 -Out target\verify\<run> -Steps `"wait:20;click:12,529;wait:1;files`""
 #
-# Steps, separated by ';': wait:<seconds>  click:<x>,<y> (client pixels, 800x600 window)
+# Steps, separated by ';': wait:<seconds>  click:<x>,<y> (logical pixels in the 800x600 window, at any display scale)
 #   files (prints settings.json and debug_config.json from -Out)
 # No screenshot step: PrintWindow returns black for the OpenGL window on a hidden desktop. Pixel
 # evidence comes from smoke and bench mode, which save PNGs from the GPU themselves.
@@ -35,6 +35,7 @@ public static class W {
   [DllImport("user32.dll", CharSet = CharSet.Unicode)]
   public static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
   public static IntPtr Find(uint pid) {
     IntPtr r = IntPtr.Zero;
     EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p);
@@ -43,6 +44,8 @@ public static class W {
     return r;
   }
   public static void Click(IntPtr h, int x, int y) {
+    // From a DPI unaware thread (-1) Windows scales the logical x,y to the app's real pixels.
+    SetThreadDpiAwarenessContext((IntPtr)(-1));
     IntPtr l = (IntPtr)((y << 16) | x);
     PostMessage(h, 0x200, IntPtr.Zero, l); System.Threading.Thread.Sleep(200);
     PostMessage(h, 0x201, (IntPtr)1, l); System.Threading.Thread.Sleep(200);

@@ -1039,7 +1039,7 @@ fn hovering_a_fixture_junction_and_its_longest_link() {
         center: node_world(junction),
         zoom: 17.0,
     }
-    .snapped(screen);
+    .snapped(screen, 1.0);
     let pixel = |n| view.world_to_screen(node_world(n), screen);
 
     assert_eq!(

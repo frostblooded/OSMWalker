@@ -6,6 +6,8 @@ use macroquad::prelude::*;
 use osm_walker::labels::{self, ICON_SIZE, LabelCandidate, Placed};
 use osm_walker::style::{self, hex};
 
+use crate::ui::snap;
+
 pub struct Icons {
     /// White glyphs tinted at draw time, with their category colour.
     pub textures: HashMap<&'static str, (Texture2D, Color)>,
@@ -135,6 +137,8 @@ pub fn is_common(c: char) -> bool {
 
 /// Draws placed labels, already in screen pixels.
 pub fn draw_labels(labels: &[(&LabelCandidate, Placed)], font: &LabelFont, icons: &Icons) {
+    let dpi = screen_dpi_scale();
+
     for &(candidate, placed) in labels {
         match placed {
             Placed::Point {
@@ -148,13 +152,18 @@ pub fn draw_labels(labels: &[(&LabelCandidate, Placed)], font: &LabelFont, icons
                 match icon {
                     Some(name) => {
                         let (texture, tint) = &icons.textures[name];
+                        let (mut at, mut size) = (marker_box.point(), ICON_SIZE);
+                        if dpi != 1.0 {
+                            at = snap_point(at, dpi);
+                            size = snap(size, dpi);
+                        }
                         draw_texture_ex(
                             texture,
-                            marker_box.x,
-                            marker_box.y,
+                            at.x,
+                            at.y,
                             *tint,
                             DrawTextureParams {
-                                dest_size: Some(vec2(ICON_SIZE, ICON_SIZE)),
+                                dest_size: Some(vec2(size, size)),
                                 ..Default::default()
                             },
                         );
@@ -172,6 +181,10 @@ pub fn draw_labels(labels: &[(&LabelCandidate, Placed)], font: &LabelFont, icons
     }
 }
 
+fn snap_point(at: Vec2, dpi: f32) -> Vec2 {
+    vec2(snap(at.x, dpi), snap(at.y, dpi))
+}
+
 pub fn text_width(text: &str, font: &LabelFont, size: u16) -> f32 {
     measure_text(text, Some(font.for_text(text)), size, 1.0).width
 }
@@ -182,8 +195,14 @@ fn draw_halo_text(candidate: &LabelCandidate, font: &LabelFont, centre: Vec2, an
     let direction = vec2(angle.cos(), angle.sin());
     let normal = vec2(-direction.y, direction.x);
     // macroquad rotates around the start of the baseline.
-    let origin =
+    let mut origin =
         centre - direction * (candidate.width / 2.0) + normal * (candidate.size as f32 / 3.0);
+    let mut halo = 1.0;
+    let dpi = screen_dpi_scale();
+    if angle == 0.0 && dpi != 1.0 {
+        origin = snap_point(origin, dpi);
+        halo = snap(halo, dpi);
+    }
     let params = |color| TextParams {
         font: Some(font),
         font_size: candidate.size,
@@ -198,7 +217,7 @@ fn draw_halo_text(candidate: &LabelCandidate, font: &LabelFont, centre: Vec2, an
         vec2(-1.0, 1.0),
         vec2(1.0, 1.0),
     ] {
-        let at = origin + offset;
+        let at = origin + offset * halo;
         draw_text_ex(&candidate.text, at.x, at.y, params(WHITE));
     }
 

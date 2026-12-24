@@ -95,14 +95,16 @@ impl View {
         self.zoom.floor().clamp(0.0, MAX_TILE_ZOOM as f64) as u8
     }
 
-    /// This view nudged by under half a pixel so the world origin lands on a whole pixel.
+    /// This view nudged by under half a real pixel (`dpi` of them per logical one) so the world
+    /// origin lands on a whole one.
     /// Panning then moves everything in whole pixels and lines and text rasterise the same.
-    pub fn snapped(&self, screen: (f64, f64)) -> View {
+    pub fn snapped(&self, screen: (f64, f64), dpi: f64) -> View {
         let origin = self.world_to_screen((0.0, 0.0), screen);
         let scale = self.world_pixels();
+        let snap = |v: f64| (v * dpi).round() / dpi;
         let mut view = *self;
-        view.center.0 += (origin.0 - origin.0.round()) / scale;
-        view.center.1 += (origin.1 - origin.1.round()) / scale;
+        view.center.0 += (origin.0 - snap(origin.0)) / scale;
+        view.center.1 += (origin.1 - snap(origin.1)) / scale;
 
         view
     }
@@ -209,17 +211,22 @@ mod tests {
     #[test]
     fn snapped_puts_tile_corners_on_whole_pixels_at_whole_zooms() {
         let view = sofia(16.0);
-        let snapped = view.snapped(SCREEN);
-        let (before, after) = (corner(&view), corner(&snapped));
 
-        assert!((after.0 - after.0.round()).abs() < 1e-6);
-        assert!((after.1 - after.1.round()).abs() < 1e-6);
-        assert!((after.0 - before.0).abs() <= 0.5 + 1e-9);
-        assert!((after.1 - before.1).abs() <= 0.5 + 1e-9);
-        assert_eq!(
-            view.visible_tiles(SCREEN)[0],
-            snapped.visible_tiles(SCREEN)[0]
-        );
+        for dpi in [1.0, 1.25] {
+            let snapped = view.snapped(SCREEN, dpi);
+            let (before, after) = (corner(&view), corner(&snapped));
+
+            for (before, after) in [(before.0, after.0), (before.1, after.1)] {
+                let real = after * dpi;
+                assert!((real - real.round()).abs() < 1e-6, "{real} at {dpi}");
+                assert!((after - before).abs() * dpi <= 0.5 + 1e-9);
+            }
+
+            assert_eq!(
+                view.visible_tiles(SCREEN)[0],
+                snapped.visible_tiles(SCREEN)[0]
+            );
+        }
     }
 
     #[test]
@@ -232,7 +239,7 @@ mod tests {
                 y: 12078,
             };
             let at = view
-                .snapped(SCREEN)
+                .snapped(SCREEN, 1.0)
                 .world_to_screen(tile_point_to_world(tile, (0.0, 0.0)), SCREEN);
             (at.0.rem_euclid(1.0), at.1.rem_euclid(1.0))
         };

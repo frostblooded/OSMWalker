@@ -283,7 +283,7 @@ impl PanSim {
         let bytes = std::fs::read("tests/fixtures/14_9253_6039.pbf").unwrap();
         let tile = decode_tile(bytes).unwrap();
         let width = |text: &str, size: u16| text.chars().count() as f32 * size as f32 * 0.55;
-        let draw_view = view.snapped(SCREEN);
+        let draw_view = view.snapped(SCREEN, 1.0);
         let reference = draw_view.visible_tiles(SCREEN)[0];
         let scale = osm_walker::TILE_SIZE * 2f64.powf(view.zoom - reference.z as f64);
 
@@ -308,7 +308,7 @@ impl PanSim {
         delay: usize,
         blocked: &[macroquad::math::Rect],
     ) -> (Vec<osm_walker::labels::Placed>, macroquad::math::Vec2) {
-        let draw_view = view.snapped(SCREEN);
+        let draw_view = view.snapped(SCREEN, 1.0);
         let ready: Vec<TileId> = draw_view
             .visible_tiles(SCREEN)
             .into_iter()
@@ -447,7 +447,7 @@ fn labels_stay_on_their_features_after_a_long_pan_at_z19() {
         view.center.0 += pan / view.world_pixels();
         view.center.1 += 0.6 * pan / view.world_pixels();
         let (shown, _) = sim.frame(1, &view, 0, &[]);
-        let draw_view = view.snapped(SCREEN);
+        let draw_view = view.snapped(SCREEN, 1.0);
         assert!(shown.len() > 5, "only {} shown after {pan} px", shown.len());
 
         let mut worst = 0.0f32;
@@ -478,7 +478,7 @@ fn z14_tile_range_lies_under_the_visible_tiles() {
             center: world_fraction(SOFIA_LAT, SOFIA_LON),
             zoom,
         }
-        .snapped((800.0, 600.0));
+        .snapped((800.0, 600.0), 1.0);
         let z = view.tile_zoom();
         let visible: HashSet<TileId> = view.visible_tiles((800.0, 600.0)).into_iter().collect();
         let (xs, ys) = view.tile_range(14, (800.0, 600.0));

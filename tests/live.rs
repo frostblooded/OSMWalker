@@ -137,6 +137,38 @@ fn fetcher_downloads_decodes_and_caches_a_tile() {
     assert!(decoded.unwrap().1.is_none());
 }
 
+/// Real pixels per logical one in an app screenshot: the window is 800 logical pixels wide.
+fn scale(image: &Image) -> f32 {
+    image.width() as f32 / 800.0
+}
+
+/// How many pixels of `image` pass `keep`, as an area in logical pixels.
+fn area(image: &Image, keep: impl Fn(&[u8; 4]) -> bool) -> f32 {
+    let count = image.get_image_data().iter().filter(|p| keep(p)).count();
+    count as f32 / scale(image).powi(2)
+}
+
+/// Windows' display scale. This process is DPI unaware, so it would be told 1 without asking as
+/// an aware thread.
+#[cfg(windows)]
+fn display_scale() -> f32 {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn SetThreadDpiAwarenessContext(context: isize) -> isize;
+        fn GetDpiForSystem() -> u32;
+    }
+    const PER_MONITOR_AWARE_V2: isize = -4;
+
+    // SAFETY: plain numbers and an opaque context, put back as it was.
+    let dpi = unsafe {
+        let before = SetThreadDpiAwarenessContext(PER_MONITOR_AWARE_V2);
+        let dpi = GetDpiForSystem();
+        SetThreadDpiAwarenessContext(before);
+        dpi
+    };
+    dpi as f32 / 96.0
+}
+
 #[test]
 fn app_renders_streets_in_a_window() {
     if !window_tests_enabled() {
@@ -153,31 +185,32 @@ fn app_renders_streets_in_a_window() {
 
     let bytes = std::fs::read(&screenshot).unwrap();
     let image = Image::from_file_with_format(&bytes, None).unwrap();
-    let mut dark_pixels = 0;
 
-    for pixel in image.get_image_data() {
-        if pixel[0] < 200 {
-            dark_pixels += 1;
-        }
+    // Drawn at the screen's real resolution, so Windows has nothing to stretch.
+    #[cfg(windows)]
+    {
+        let real = |logical: f32| (logical * display_scale()).round() as usize;
+        assert_eq!(
+            (image.width(), image.height()),
+            (real(800.0), real(600.0)),
+            "the framebuffer is not 800x600 times the display scale"
+        );
     }
 
     // A blank window has only the attribution text, a few hundred dark pixels at most.
-    assert!(dark_pixels > 5000, "only {dark_pixels} dark pixels");
+    let dark_pixels = area(&image, |pixel| pixel[0] < 200);
+    assert!(dark_pixels > 5000.0, "only {dark_pixels} dark pixels");
     // The debug graph overlay never shows in smoke mode.
     let graph = graph_pixels(&image);
-    assert!(graph < 50, "{graph} graph overlay pixels");
+    assert!(graph < 50.0, "{graph} graph overlay pixels");
 
     // The view is centred on the player, whose marker is an accent blue dot (r7) in the middle.
-    let player = player_pixels(&image, 6, 20);
-    assert!(player >= 40, "only {player} player pixels at the centre");
+    let player = player_pixels(&image, 6.0, 20);
+    assert!(player >= 40.0, "only {player} player pixels at the centre");
     // The goal's ring or edge marker; nothing else in plain smoke has its
     // colour. About 100 pixels, but the window edge can cut off most of a ring.
-    let goal = image
-        .get_image_data()
-        .iter()
-        .filter(|pixel| close(pixel, osm_walker::style::TEXT, 8))
-        .count();
-    assert!(goal >= 15, "only {goal} goal mark pixels");
+    let goal = area(&image, |pixel| close(pixel, osm_walker::style::TEXT, 8));
+    assert!(goal >= 15.0, "only {goal} goal mark pixels");
 }
 
 /// Debug builds only: with `OSM_WALKER_SMOKE_UI` naming a page, the hand-drawn debug window is in
@@ -199,25 +232,16 @@ fn smoke_ui_shows_the_debug_window() {
 
     let bytes = std::fs::read(&screenshot).unwrap();
     let image = Image::from_file_with_format(&bytes, None).unwrap();
-    let w = image.width();
-    let data = image.get_image_data();
     // The card's top padding, above its title row: the window spans x 488..788 from y 12.
-    let band: Vec<_> = (14..22)
-        .flat_map(|y| (500..770).map(move |x| y * w + x))
-        .collect();
-    let card = band
-        .iter()
-        .filter(|&&i| close(&data[i], osm_walker::style::SURFACE, 6))
-        .count();
-    assert!(
-        card * 10 >= band.len() * 8,
-        "only {card} of {} pixels are the card's white",
-        band.len()
-    );
+    let card = share_close(&image, 500..770, 14..22, osm_walker::style::SURFACE, 6);
+    assert!(card >= 0.8, "only {card} of the card's top is white");
 }
 
-/// Player marker pixels within `radius` px of the image centre, every channel within `tolerance`.
-fn player_pixels(image: &Image, radius: i32, tolerance: u8) -> usize {
+/// Player marker area within `radius` of the image centre, every channel within `tolerance`;
+/// logical pixels.
+fn player_pixels(image: &Image, radius: f32, tolerance: u8) -> f32 {
+    let scale = scale(image);
+    let radius = (radius * scale).round() as i32;
     let (w, h) = (image.width() as i32, image.height() as i32);
     let (cx, cy) = (w / 2, h / 2);
     let data = image.get_image_data();
@@ -232,7 +256,7 @@ fn player_pixels(image: &Image, radius: i32, tolerance: u8) -> usize {
             }
         }
     }
-    count
+    count as f32 / scale.powi(2)
 }
 
 /// Two smoke runs spawn the player on different random nodes, so their screenshots differ.
@@ -259,7 +283,7 @@ fn smoke_spawns_the_player_at_a_random_node() {
         let b = shoot("b.png");
         (a.join().unwrap(), b)
     });
-    assert!(player_pixels(&a, 6, 20) >= 40 && player_pixels(&b, 6, 20) >= 40);
+    assert!(player_pixels(&a, 6.0, 20) >= 40.0 && player_pixels(&b, 6.0, 20) >= 40.0);
     assert!(
         a.get_image_data() != b.get_image_data(),
         "two runs spawned at the same spot"
@@ -419,7 +443,8 @@ fn earned(text: &str, from: u64) -> bool {
     })
 }
 
-/// The share of the pixels in `xs` by `ys` within `tolerance` of `rgb`.
+/// The share of the pixels in `xs` by `ys` (logical; only real pixels wholly inside count) within
+/// `tolerance` of `rgb`.
 fn share_close(
     image: &Image,
     xs: std::ops::Range<usize>,
@@ -428,6 +453,11 @@ fn share_close(
     tolerance: u8,
 ) -> f32 {
     let (w, data) = (image.width(), image.get_image_data());
+    let scale = scale(image);
+    let real = |range: std::ops::Range<usize>| {
+        (range.start as f32 * scale).ceil() as usize..(range.end as f32 * scale).floor() as usize
+    };
+    let (xs, ys) = (real(xs), real(ys));
     let band: Vec<_> = ys
         .flat_map(|y| xs.clone().map(move |x| y * w + x))
         .collect();
@@ -539,8 +569,8 @@ fn normal_mode_saves_ten_euros_per_goal_reached() {
     );
 }
 
-/// Posts a left click at client pixel `at` to the app window of process `pid` (on this test's
-/// desktop, so it also works on a hidden one and never needs focus).
+/// Posts a left click at client pixel `at` (logical) to the app window of process `pid` (on this
+/// test's desktop, so it also works on a hidden one and never needs focus).
 #[cfg(windows)]
 fn click_window(pid: u32, at: (i32, i32)) {
     let l = (at.1 << 16) | at.0;
@@ -563,7 +593,8 @@ fn type_chars(pid: u32, text: &str) {
 
 /// Posts window messages `(msg, wparam, lparam)` to the app window of process `pid`, 200 ms apart
 /// and 500 ms after the last (on this test's desktop, so it also works on a hidden one and never
-/// needs focus).
+/// needs focus). Mouse positions are logical pixels: this process is DPI unaware, so Windows
+/// scales them to the app's real ones.
 #[cfg(windows)]
 fn post_to_window(pid: u32, messages: &[(u32, usize, i32)]) {
     use std::ptr::{null, null_mut};
@@ -689,19 +720,22 @@ fn camera_tooltip_sits_above_the_panel_and_path_off_hides_the_guide() {
     // The map clear of the chrome (panel and tooltip, pills, attribution).
     let on_map = |x: i32, y: i32| (45..450).contains(&y) || (270..480).contains(&x) && y >= 45;
     let data = image.get_image_data();
+    let scale = scale(&image);
+    let logical = |real: usize| (real as f32 / scale) as i32;
     let count = |rgb, off_player: i32| {
-        (0..data.len())
+        let real = (0..data.len())
             .filter(|&i| {
-                let (x, y) = ((i % image.width()) as i32, (i / image.width()) as i32);
+                let (x, y) = (logical(i % image.width()), logical(i / image.width()));
                 on_map(x, y)
                     && (x - 400).pow(2) + (y - 300).pow(2) >= off_player.pow(2)
                     && close(&data[i], rgb, 8)
             })
-            .count()
+            .count();
+        real as f32 / scale.powi(2)
     };
     let (goal, route) = (count(TEXT, 0), count(ACCENT, 24));
-    assert!(goal < 10, "{goal} goal mark pixels with Path off");
-    assert!(route < 20, "{route} route pixels with Path off");
+    assert!(goal < 10.0, "{goal} goal mark pixels with Path off");
+    assert!(route < 20.0, "{route} route pixels with Path off");
 }
 
 /// The debug window in the real app: the Debug pill opens it, a tab switches the page and saves
@@ -777,7 +811,7 @@ fn clicking_panel_controls_toggles_and_saves_them() {
     let pid = app.child.id();
     let read = || std::fs::read_to_string(&settings).ok();
 
-    // The panel is bottom-anchored, so its last row is y 544..576 at 800x600.
+    // The panel is bottom-anchored, so its last row is y 544..576 of 600 logical pixels.
     let (free, path, follow) = ((118, 560), (220, 560), (57, 560));
     let saved = |camera: &str, show_path: bool| {
         format!("{{\n  \"camera\": \"{camera}\",\n  \"show_path\": {show_path}\n}}\n")
@@ -901,32 +935,25 @@ fn bench_mode_writes_stats_and_screenshots() {
     for zoom in ["14.5", "16"] {
         let bytes = std::fs::read(dir.join(format!("bench_z{zoom}.png"))).unwrap();
         let graph = ground_pixels(&Image::from_file_with_format(&bytes, None).unwrap());
-        assert!(graph < 50, "{graph} graph overlay pixels at z{zoom}");
+        assert!(graph < 50.0, "{graph} graph overlay pixels at z{zoom}");
     }
     // The player walks off the spawn point the bench flies around, so his marker is not checked.
 }
 
 /// Pixels within a small distance of any debug graph overlay colour, the player marker left out.
-fn graph_pixels(image: &Image) -> usize {
+/// Logical pixels, like `ground_pixels`.
+fn graph_pixels(image: &Image) -> f32 {
     use osm_walker::style::{ACCENT, GRAPH_BRIDGE, GRAPH_GROUND, GRAPH_INCOMPLETE, GRAPH_TUNNEL};
 
     let colors = [GRAPH_GROUND, GRAPH_BRIDGE, GRAPH_TUNNEL, GRAPH_INCOMPLETE];
-    image
-        .get_image_data()
-        .iter()
+    area(image, |pixel| {
         // The player's ACCENT is near enough GRAPH_BRIDGE to count as it.
-        .filter(|pixel| !close(pixel, ACCENT, 20))
-        .filter(|pixel| colors.iter().any(|&rgb| near(pixel, rgb)))
-        .count()
+        !close(pixel, ACCENT, 20) && colors.iter().any(|&rgb| near(pixel, rgb))
+    })
 }
 
-fn ground_pixels(image: &Image) -> usize {
-    let rgb = osm_walker::style::GRAPH_GROUND;
-    image
-        .get_image_data()
-        .iter()
-        .filter(|pixel| near(pixel, rgb))
-        .count()
+fn ground_pixels(image: &Image) -> f32 {
+    area(image, |pixel| near(pixel, osm_walker::style::GRAPH_GROUND))
 }
 
 fn near(pixel: &[u8; 4], rgb: u32) -> bool {
@@ -972,9 +999,9 @@ fn bench_overlay_draws_the_graph() {
         Image::from_file_with_format(&bytes, None).unwrap()
     };
     let shown = ground_pixels(&image("16"));
-    assert!(shown > 500, "only {shown} graph pixels at z16");
+    assert!(shown > 500.0, "only {shown} graph pixels at z16");
     let hidden = graph_pixels(&image("13"));
-    assert!(hidden < 50, "{hidden} graph pixels at z13");
+    assert!(hidden < 50.0, "{hidden} graph pixels at z13");
 }
 
 #[test]

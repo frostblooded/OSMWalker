@@ -58,11 +58,42 @@ enum TileState {
     Failed,
 }
 
+/// Makes the app DPI aware, so Windows never stretches its picture, and gives the window size in
+/// real pixels: 800x600 logical ones.
+// miniquad reads the scale once at startup, so on a second monitor with another scale the app
+// stays sharp but keeps its UI size.
+#[cfg(windows)]
+fn window_size() -> (i32, i32) {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn SetProcessDpiAwarenessContext(context: isize) -> i32;
+        fn GetDpiForSystem() -> u32;
+    }
+    const PER_MONITOR_AWARE_V2: isize = -4;
+
+    // SAFETY: both take and return plain numbers, and no window exists yet.
+    let dpi = unsafe {
+        SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2);
+        GetDpiForSystem()
+    };
+    let real = |logical: f32| (logical * dpi as f32 / 96.0).round() as i32;
+
+    (real(800.0), real(600.0))
+}
+
+#[cfg(not(windows))]
+fn window_size() -> (i32, i32) {
+    (800, 600)
+}
+
 fn window_conf() -> Conf {
+    let (window_width, window_height) = window_size();
+
     Conf {
         window_title: "OSM Walker".to_string(),
-        window_width: 800,
-        window_height: 600,
+        window_width,
+        window_height,
+        high_dpi: true,
         sample_count: 4,
         platform: miniquad::conf::Platform {
             // Bench mode times the drawing, not the display's refresh rate.
@@ -170,6 +201,7 @@ async fn main() {
         }
 
         let screen = (screen_width() as f64, screen_height() as f64);
+        let dpi = screen_dpi_scale() as f64;
         let mouse = mouse_position();
         let mouse_pixel = (mouse.0 as f64, mouse.1 as f64);
         let screen_size = vec2(screen.0 as f32, screen.1 as f32);
@@ -222,7 +254,10 @@ async fn main() {
             press_at
                 .take()
                 .filter(|&press| debug_ui::is_click(press, mouse.into()))
-                .map(|_| view.snapped(screen).screen_to_world(mouse_pixel, screen))
+                .map(|_| {
+                    view.snapped(screen, dpi)
+                        .screen_to_world(mouse_pixel, screen)
+                })
         } else {
             None
         };
@@ -342,7 +377,7 @@ async fn main() {
         }
 
         // Drawn in whole-pixel steps, so panning never changes how lines and text rasterise.
-        let draw_view = view.snapped(screen);
+        let draw_view = view.snapped(screen, dpi);
         let visible = draw_view.visible_tiles(screen);
         let mut all_ready = pending_cells.is_empty();
         let mut any_failed = false;

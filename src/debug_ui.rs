@@ -762,7 +762,8 @@ fn graph_page(col: &mut Column, settings: &mut Settings, graph: &StreetGraph, zo
         let r = col.take(20.0);
         let (cy, line) = (r.y + r.h / 2.0, ui::baseline(r.y + r.h / 2.0, BODY));
         if col.font.is_some() {
-            draw_line(r.x, cy, r.x + 16.0, cy, 3.0, hex(edge_rgb));
+            let edge = ui::snap_rect(Rect::new(r.x, cy - 1.5, 16.0, 3.0), screen_dpi_scale());
+            draw_rectangle(edge.x, edge.y, edge.w, edge.h, hex(edge_rgb));
             draw_circle(r.x + half + 8.0, cy, radius, hex(node_rgb));
         }
         col.text(edge, r.x + 24.0, line, BODY, Weight::Regular, style::TEXT);
