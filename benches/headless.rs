@@ -74,14 +74,13 @@ fn benches(c: &mut Criterion) {
 
     c.bench_function("label_place", |b| b.iter(|| black_box(place())));
 
-    // The window over the middle of the 2x2 block, with the attribution box blocked.
+    // The window over the middle of the 2x2 block.
     let placement = place();
     let offset = vec2(400.0 - scale(PLACE_ZOOM), 300.0 - scale(PLACE_ZOOM));
     let screen = Rect::new(0.0, 0.0, 800.0, 600.0);
-    let blocked = [Rect::new(0.0, 580.0, 420.0, 20.0)];
 
     c.bench_function("label_visible", |b| {
-        b.iter(|| placement.visible(black_box(offset), screen, &blocked))
+        b.iter(|| placement.visible(black_box(offset), screen))
     });
 }
 

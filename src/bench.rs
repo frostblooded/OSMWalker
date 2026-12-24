@@ -1,6 +1,6 @@
 //! Bench mode: with `OSM_WALKER_BENCH=<file>` set, the app flies a scripted path, then writes frame time stats.
 //!
-//! Warm phase: steps advance only once every visible tile is drawn, saving screenshots on the way.
+//! Warm phase: steps advance only once every tile in or near the window is ready, saving screenshots on the way.
 //! Measure phase: after some idle frames, one frame per step.
 //! Every frame is timed whole, loop top to the next loop top. Warm and idle frames (tiles
 //! arriving, the first frame at a zoom) are reported by their worst, on its own line; screenshots

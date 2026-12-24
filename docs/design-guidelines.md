@@ -20,7 +20,7 @@ The app is one 800x600 (logical pixels) macroquad window (resizable). Everything
 - **Map marks**: the player marker, the walk route, the goal ring or its edge marker, and the transient "+10 €" earn chip over the player on arrival. They sit on the map and must read on every Carto colour (roads, parks, water, buildings) at every zoom.
 - **Debug window**: debug builds only, top right, behind the "Debug" button. A tool for the maintainer; dense is fine, but it follows the same system.
 
-Labels on the map keep clear of every chrome rect (`blocked` in `src/main.rs`). A new chrome element adds its rect there.
+Map labels slide under the chrome, like roads and buildings; never hide a label because chrome covers it, or it flickers while panning. So every chrome surface is opaque. A new chrome element adds its rect to `blocked` in `src/main.rs`, which keeps the edge goal marker clear of it.
 
 ## Focus
 

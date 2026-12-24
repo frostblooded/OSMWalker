@@ -176,7 +176,7 @@ fn headless_label_placement_keeps_a_screenful_of_labels_on_screen() {
 
     let (candidates, placement) = fixture_placement();
     let screen = Rect::new(0.0, 0.0, 800.0, 600.0);
-    let visible = placement.visible(vec2(-624.0, -724.0), screen, &[]);
+    let visible = placement.visible(vec2(-624.0, -724.0), screen);
 
     assert!(candidates.len() > visible.len(), "nothing was dropped");
     assert!(visible.len() > 20, "only {} labels visible", visible.len());
@@ -187,41 +187,6 @@ fn headless_label_placement_keeps_a_screenful_of_labels_on_screen() {
             boxes.iter().any(|rect| rect.overlaps(&screen)),
             "{boxes:?} is off screen"
         );
-    }
-}
-
-#[test]
-fn labels_keep_clear_of_blocked_boxes_like_the_fps_counter() {
-    use macroquad::math::{Rect, vec2};
-
-    let (candidates, placement) = fixture_placement();
-    let screen = Rect::new(0.0, 0.0, 800.0, 600.0);
-    let origin = vec2(-624.0, -724.0);
-    // A large top-left box, so labels would land there if it were not blocked.
-    let blocked = Rect::new(0.0, 0.0, 400.0, 300.0);
-
-    let free = placement.visible(origin, screen, &[]);
-    let under = free
-        .iter()
-        .filter(|label| {
-            label_boxes(&candidates, label)
-                .iter()
-                .any(|rect| rect.overlaps(&blocked))
-        })
-        .count();
-    assert!(under > 5, "only {under} labels would sit under the box");
-
-    let visible = placement.visible(origin, screen, &[blocked]);
-    assert!(visible.len() > 20, "only {} labels visible", visible.len());
-    assert_eq!(visible.len(), free.len() - under);
-
-    for label in &visible {
-        for rect in label_boxes(&candidates, label) {
-            assert!(
-                !rect.overlaps(&blocked),
-                "{rect:?} is under the blocked box"
-            );
-        }
     }
 }
 
@@ -268,8 +233,8 @@ fn fixture_tile_meshes_cover_the_tile_at_the_requested_scale() {
 
 /// What the app shows each frame of a pan, mirroring `main.rs`: a `Placement` made at the
 /// first frame's zoom with the first visible tile as reference, tiles added `delay` frames
-/// after they first become visible (all tiles carry the fixture's labels), and labels shown
-/// with the reference corner of the snapped view as offset.
+/// after they first come within `TILE_MARGIN` of the window (all tiles carry the fixture's
+/// labels), and labels shown with the reference corner of the snapped view as offset.
 struct PanSim {
     candidates: Vec<osm_walker::labels::LabelCandidate>,
     placement: osm_walker::labels::Placement,
@@ -306,11 +271,11 @@ impl PanSim {
         frame: usize,
         view: &View,
         delay: usize,
-        blocked: &[macroquad::math::Rect],
     ) -> (Vec<osm_walker::labels::Placed>, macroquad::math::Vec2) {
         let draw_view = view.snapped(SCREEN, 1.0);
+        let margin = 2.0 * osm_walker::labels::TILE_MARGIN;
         let ready: Vec<TileId> = draw_view
-            .visible_tiles(SCREEN)
+            .visible_tiles((SCREEN.0 + margin, SCREEN.1 + margin))
             .into_iter()
             .filter(|tile| frame >= *self.first_seen.entry(*tile).or_insert(frame) + delay)
             .collect();
@@ -320,7 +285,7 @@ impl PanSim {
         let offset = Self::corner(&draw_view, self.placement.reference());
         let screen = macroquad::math::Rect::new(0.0, 0.0, SCREEN.0 as f32, SCREEN.1 as f32);
 
-        (self.placement.visible(offset, screen, blocked), offset)
+        (self.placement.visible(offset, screen), offset)
     }
 }
 
@@ -344,19 +309,17 @@ fn panning_with_tiles_arriving_never_moves_or_drops_a_label_on_screen() {
         zoom: 16.5,
     };
     let step = (13.3, -7.7);
+    /// Frames from a tile's request to its labels.
+    const DELAY: usize = 4;
     let mut sim = PanSim::new(&view);
     let screen = Rect::new(0.0, 0.0, 800.0, 600.0);
-    let blocked = [
-        Rect::new(0.0, 0.0, 70.0, 24.0),
-        Rect::new(0.0, 580.0, 420.0, 20.0),
-    ];
     /// Each shown label's position from the reference corner and its sub-pixel phase on screen.
     type Shown = HashMap<(TileId, usize), (macroquad::math::Vec2, macroquad::math::Vec2)>;
     let mut previous: Option<(Shown, macroquad::math::Vec2)> = None;
     let mut most = 0;
 
     for frame in 0..300 {
-        let (shown, offset) = sim.frame(frame, &view, 4, &blocked);
+        let (shown, offset) = sim.frame(frame, &view, DELAY);
         most = most.max(shown.len());
         let now: Shown = shown
             .iter()
@@ -394,10 +357,10 @@ fn panning_with_tiles_arriving_never_moves_or_drops_a_label_on_screen() {
             }
 
             // Every label shown last frame is still placed, and stays while a box of it is on
-            // screen and clear of the blocked boxes.
+            // screen.
             let everything: HashMap<_, _> = sim
                 .placement
-                .visible(offset, Rect::new(-1e9, -1e9, 2e9, 2e9), &[])
+                .visible(offset, Rect::new(-1e9, -1e9, 2e9, 2e9))
                 .into_iter()
                 .map(|label| (label.source(), label))
                 .collect();
@@ -408,12 +371,21 @@ fn panning_with_tiles_arriving_never_moves_or_drops_a_label_on_screen() {
                     .unwrap_or_else(|| panic!("frame {frame}: {source:?} was removed"));
                 let boxes = label_boxes(&sim.candidates, label);
                 let on = boxes.iter().any(|rect| rect.overlaps(&screen));
-                let hidden = boxes
-                    .iter()
-                    .any(|rect| blocked.iter().any(|block| block.overlaps(rect)));
                 assert!(
-                    !on || hidden || now.contains_key(source),
+                    !on || now.contains_key(source),
                     "frame {frame}: {source:?} disappeared"
+                );
+            }
+
+            // A label comes in over the window edge, never already on screen. The first frames
+            // wait for their tiles.
+            for source in now.keys().filter(|source| !before.contains_key(source)) {
+                let was_on = label_boxes(&sim.candidates, &everything[source])
+                    .iter()
+                    .any(|rect| rect.offset(-moved).overlaps(&screen));
+                assert!(
+                    frame <= DELAY || !was_on,
+                    "frame {frame}: {source:?} popped in"
                 );
             }
         }
@@ -440,13 +412,13 @@ fn labels_stay_on_their_features_after_a_long_pan_at_z19() {
         zoom: 19.0,
     };
     let mut sim = PanSim::new(&start);
-    sim.frame(0, &start, 0, &[]);
+    sim.frame(0, &start, 0);
 
     for pan in [20_000.0, 200_000.0, 1_000_000.0] {
         let mut view = start;
         view.center.0 += pan / view.world_pixels();
         view.center.1 += 0.6 * pan / view.world_pixels();
-        let (shown, _) = sim.frame(1, &view, 0, &[]);
+        let (shown, _) = sim.frame(1, &view, 0);
         let draw_view = view.snapped(SCREEN, 1.0);
         assert!(shown.len() > 5, "only {} shown after {pan} px", shown.len());
 

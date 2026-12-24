@@ -98,7 +98,7 @@ pub fn card(r: Rect) {
 /// A corner pill: FPS and the Debug button.
 pub fn pill(r: Rect) {
     shadow(r, PILL_RADIUS, 2, 0.06);
-    rounded_rect(r, PILL_RADIUS, style::SURFACE_PILL);
+    rounded_rect(r, PILL_RADIUS, hex(style::SURFACE));
 }
 
 pub fn text(
@@ -518,7 +518,7 @@ pub fn draw_debug_pill(font: &LabelFont, r: Rect, hovered: bool) {
 pub fn draw_attribution(font: &LabelFont, r: Rect) {
     // Rounded top left only: the other rounded corners fall past the window edges.
     let past = Rect::new(r.x, r.y, r.w + CONTROL_RADIUS, r.h + CONTROL_RADIUS);
-    rounded_rect(past, CONTROL_RADIUS, style::SURFACE_ATTRIBUTION);
+    rounded_rect(past, CONTROL_RADIUS, hex(style::SURFACE));
     let line = baseline(r.y + r.h / 2.0, CAPTION);
     text(
         font,
@@ -566,7 +566,7 @@ fn lerp(a: Color, b: Color, t: f32) -> Color {
 /// (0 to 1) blends the fill and both inks toward the arrival colours.
 pub fn draw_score_pill(font: &LabelFont, r: Rect, amount: u64, tint: f32) {
     shadow(r, PILL_RADIUS, 2, 0.06);
-    let fill = lerp(style::SURFACE_PILL, rgba(style::ACCENT_TINT, 0.94), tint);
+    let fill = lerp(hex(style::SURFACE), hex(style::ACCENT_TINT), tint);
     rounded_rect(r, PILL_RADIUS, fill);
     let ink = |rgb| lerp(hex(rgb), hex(style::ACCENT_STRONG), tint);
     let amount = amount.to_string();

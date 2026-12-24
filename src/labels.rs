@@ -18,6 +18,10 @@ pub const DOT_SIZE: f32 = 3.0;
 /// The most a line may bend at one vertex and still carry a straight label.
 const MAX_TURN: f32 = 20.0 * PI / 180.0;
 const SAME_NAME_DISTANCE: f32 = 250.0;
+/// Tiles this close to the window (pixels) are loaded and placed too, so a label that reaches
+/// over its tile's edge slides in instead of popping in with the tile.
+// shortcut: a name over 512 px wide, or a tile slower than the pan, still pops; widen it if that shows.
+pub const TILE_MARGIN: f64 = 256.0;
 
 pub enum Anchor {
     Point {
@@ -192,20 +196,16 @@ impl Placement {
         }
     }
 
-    /// Labels with any box on `screen` and none on `blocked`, moved by `offset`: the screen
-    /// position of the reference tile's corner.
+    /// Labels with any box on `screen`, moved by `offset`: the screen position of the reference
+    /// tile's corner. Chrome never hides one: that would make it flicker while panning.
     // shortcut: linear in the labels placed at this zoom; bucket them by tile if long sessions make it slow.
-    pub fn visible(&self, offset: Vec2, screen: Rect, blocked: &[Rect]) -> Vec<Placed> {
+    pub fn visible(&self, offset: Vec2, screen: Rect) -> Vec<Placed> {
         self.placed
             .iter()
             .filter(|(_, range)| {
-                let boxes = || {
-                    self.boxes[range.clone()]
-                        .iter()
-                        .map(|rect| rect.offset(offset))
-                };
-                boxes().any(|rect| rect.overlaps(&screen))
-                    && !boxes().any(|rect| blocked.iter().any(|block| block.overlaps(&rect)))
+                self.boxes[range.clone()]
+                    .iter()
+                    .any(|rect| rect.offset(offset).overlaps(&screen))
             })
             .map(|(placed, _)| placed.moved(offset))
             .collect()
@@ -784,8 +784,8 @@ mod tests {
         }
 
         for d in [vec2(0.37, 0.0), vec2(1.0, 1.0), vec2(500.0, -200.0)] {
-            let before = here.visible(CENTRED, SCREEN, &[]);
-            let after = here.visible(CENTRED + d, SCREEN, &[]);
+            let before = here.visible(CENTRED, SCREEN);
+            let after = here.visible(CENTRED + d, SCREEN);
             let on_both: Vec<_> = fully_on_screen(&here, CENTRED)
                 .into_iter()
                 .filter(|source| fully_on_screen(&here, CENTRED + d).contains(source))
@@ -858,23 +858,16 @@ mod tests {
     }
 
     #[test]
-    fn visible_keeps_labels_partly_on_screen_and_skips_blocked() {
+    fn visible_keeps_labels_partly_on_screen() {
         let candidates = [line("Main", vec2(10.0, 100.0))];
         let mut placement = Placement::new(TILE, 2048.0);
         placement.add([(TILE, candidates.as_slice())]);
 
         // Its box spans x -10..30 from the tile corner.
-        assert_eq!(placement.visible(Vec2::ZERO, SCREEN, &[]).len(), 1);
-        assert_eq!(placement.visible(vec2(-29.0, 0.0), SCREEN, &[]).len(), 1);
-        assert!(placement.visible(vec2(-31.0, 0.0), SCREEN, &[]).is_empty());
-        assert!(placement.visible(vec2(0.0, 600.0), SCREEN, &[]).is_empty());
-
-        let corner = Rect::new(0.0, 0.0, 20.0, 100.0);
-        assert!(placement.visible(Vec2::ZERO, SCREEN, &[corner]).is_empty());
-        assert_eq!(
-            placement.visible(vec2(0.0, 20.0), SCREEN, &[corner]).len(),
-            1
-        );
+        assert_eq!(placement.visible(Vec2::ZERO, SCREEN).len(), 1);
+        assert_eq!(placement.visible(vec2(-29.0, 0.0), SCREEN).len(), 1);
+        assert!(placement.visible(vec2(-31.0, 0.0), SCREEN).is_empty());
+        assert!(placement.visible(vec2(0.0, 600.0), SCREEN).is_empty());
     }
 
     #[test]

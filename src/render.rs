@@ -58,7 +58,7 @@ impl ReadyTile {
 }
 
 /// Builds line geometry and label candidates for `zoom` in each of `tiles` (with its tile zoom)
-/// not built for it yet. A zoom change rebuilds every visible tile in one frame, so the CPU work
+/// not built for it yet. A zoom change rebuilds every tile in or near the window in one frame, so the CPU work
 /// runs on two threads per tile, lines and labels; the upload stays on this thread.
 // shortcut: tiles are never evicted, so each keeps one zoom's caches; free them with the tile if eviction comes.
 pub fn prepare<'a>(

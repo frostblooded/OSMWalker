@@ -423,8 +423,8 @@ impl DebugUi {
         self.settings.filter
     }
 
-    /// The Debug pill or, when open, the window, as last drawn: the map ignores the mouse over it,
-    /// labels and the hover card keep clear of it.
+    /// The Debug pill or, when open, the window, as last drawn: the map ignores the mouse over it
+    /// and the hover card keeps clear of it.
     pub fn rect(&self) -> Rect {
         self.rect
     }

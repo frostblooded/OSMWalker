@@ -21,7 +21,7 @@ use macroquad::prelude::*;
 use macroquad::rand::ChooseRandom;
 use osm_walker::fetch::TileFetcher;
 use osm_walker::graph::{StreetGraph, node_world};
-use osm_walker::labels::{Placed, Placement};
+use osm_walker::labels::{self, Placed, Placement};
 use osm_walker::pathfind::CellState;
 use osm_walker::route;
 use osm_walker::style;
@@ -39,7 +39,7 @@ const ZOOM_STEP: f64 = 0.25;
 const CACHE_DIR: &str = "cache/tiles";
 
 /// Smoke mode: set to a PNG path, the app saves a screenshot there once every
-/// visible tile has loaded, then exits (code 1 on a failed tile or timeout).
+/// tile in or near the window (`labels::TILE_MARGIN`) has loaded, then exits (code 1 on a failed tile or timeout).
 const SMOKE_ENV: &str = "OSM_WALKER_SMOKE_SCREENSHOT";
 const SMOKE_TIMEOUT: Duration = Duration::from_secs(60);
 /// With smoke mode, also draw the UI (FPS, game panel, Debug pill) and wait for a route, for
@@ -377,6 +377,9 @@ async fn main() {
 
         let draw_view = as_drawn(&view);
         let visible = draw_view.visible_tiles(screen);
+        // A larger window on the same centre: labels need their tiles before those are on screen.
+        let margin = 2.0 * labels::TILE_MARGIN;
+        let nearby = draw_view.visible_tiles((screen.0 + margin, screen.1 + margin));
         let mut all_ready = pending_cells.is_empty();
         let mut any_failed = false;
         let mut unprepared = false;
@@ -401,7 +404,7 @@ async fn main() {
             }
         }
 
-        for &tile in &visible {
+        for &tile in &nearby {
             match request_tile(&mut tiles, &fetcher, tile) {
                 TileState::Ready(ready) => unprepared |= !ready.is_prepared(draw_view.zoom),
                 TileState::Loading => all_ready = false,
@@ -410,11 +413,11 @@ async fn main() {
         }
 
         if unprepared {
-            let visible_ready = tiles.iter_mut().filter_map(|(tile, state)| match state {
-                TileState::Ready(ready) if visible.contains(tile) => Some((tile.z, ready.as_mut())),
+            let nearby_ready = tiles.iter_mut().filter_map(|(tile, state)| match state {
+                TileState::Ready(ready) if nearby.contains(tile) => Some((tile.z, ready.as_mut())),
                 _ => None,
             });
-            render::prepare(visible_ready, draw_view.zoom, &font);
+            render::prepare(nearby_ready, draw_view.zoom, &font);
         }
 
         if !matches!(&placement, Some((zoom, _)) if *zoom == draw_view.zoom) {
@@ -432,7 +435,7 @@ async fn main() {
         };
         // Same frame as drawing, so smoke screenshots include every label.
         placement.add(
-            visible
+            nearby
                 .iter()
                 .filter_map(|&tile| Some((tile, ready_tile(&tile)?.labels.as_slice()))),
         );
@@ -448,7 +451,8 @@ async fn main() {
             .collect();
 
         let offset = TileTransform::new(placement.reference(), &draw_view, screen).origin;
-        let screen_rect = Rect::new(0.0, 0.0, screen.0 as f32, screen.1 as f32);
+        // 4 px past the window: letter tails and halos reach about 2 px out of a label's boxes.
+        let label_area = Rect::new(-4.0, -4.0, screen_size.x + 8.0, screen_size.y + 8.0);
         // He may have spawned or earned since the input layout: lay the panel and pill out again.
         let mut blocked = chrome.clone();
         if let Some(panel) = &mut panel {
@@ -457,7 +461,7 @@ async fn main() {
         let score_pill = score(&save, walker.is_some());
         blocked.extend(score_pill.map(|(r, _)| r));
         let (line_labels, point_labels): (Vec<_>, Vec<_>) = placement
-            .visible(offset, screen_rect, &blocked)
+            .visible(offset, label_area)
             .into_iter()
             .filter_map(|placed| {
                 let (tile, index) = placed.source();

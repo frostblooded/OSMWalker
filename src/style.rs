@@ -32,9 +32,6 @@ pub const fn rgba(rgb: u32, alpha: f32) -> Color {
 
 // Chrome tokens from docs/design-system.md; chrome writes no other colour.
 pub const SURFACE: u32 = 0xffffff;
-/// Corner pills (FPS, Debug button).
-pub const SURFACE_PILL: Color = rgba(SURFACE, 0.94);
-pub const SURFACE_ATTRIBUTION: Color = rgba(SURFACE, 0.85);
 pub const TEXT: u32 = 0x1f2933;
 pub const TEXT_MUTED: u32 = 0x44505c;
 /// Captions, section headings, units (4.5:1 on white).
