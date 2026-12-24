@@ -275,7 +275,12 @@ async fn main() {
 
         last_mouse = mouse;
         let wheel = mouse_wheel().1;
+        let key_steps = key_zoom_steps(is_key_down, is_key_pressed);
 
+        if key_steps != 0.0 {
+            let new_zoom = (view.zoom + ZOOM_STEP * key_steps).clamp(MIN_ZOOM, MAX_ZOOM);
+            view.zoom_at(new_zoom, (screen.0 / 2.0, screen.1 / 2.0), screen);
+        }
         if wheel != 0.0 && !over_ui {
             let new_zoom = view.zoom + ZOOM_STEP * wheel.signum() as f64;
             let new_zoom = new_zoom.clamp(MIN_ZOOM, MAX_ZOOM);
@@ -811,9 +816,37 @@ impl FpsCounter {
     }
 }
 
+/// Zoom steps asked for by this frame's keys: 1 for Ctrl and plus, -1 for Ctrl and minus, on the
+/// main keys or the number pad.
+fn key_zoom_steps(down: impl Fn(KeyCode) -> bool, pressed: impl Fn(KeyCode) -> bool) -> f64 {
+    if !down(KeyCode::LeftControl) && !down(KeyCode::RightControl) {
+        return 0.0;
+    }
+    let zoom_in = pressed(KeyCode::Equal) || pressed(KeyCode::KpAdd);
+    let zoom_out = pressed(KeyCode::Minus) || pressed(KeyCode::KpSubtract);
+    f64::from(zoom_in) - f64::from(zoom_out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ctrl_plus_and_minus_zoom_one_step() {
+        let steps = |held: Option<KeyCode>, key| key_zoom_steps(|k| Some(k) == held, |k| k == key);
+        for ctrl in [KeyCode::LeftControl, KeyCode::RightControl] {
+            for (key, expected) in [
+                (KeyCode::Equal, 1.0),
+                (KeyCode::KpAdd, 1.0),
+                (KeyCode::Minus, -1.0),
+                (KeyCode::KpSubtract, -1.0),
+                (KeyCode::A, 0.0),
+            ] {
+                assert_eq!(steps(Some(ctrl), key), expected, "{ctrl:?} {key:?}");
+                assert_eq!(steps(None, key), 0.0, "{key:?} without Ctrl");
+            }
+        }
+    }
 
     #[test]
     fn classify_covers_every_state() {

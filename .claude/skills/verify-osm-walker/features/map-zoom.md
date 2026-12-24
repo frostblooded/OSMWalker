@@ -12,7 +12,7 @@ The map draws OpenFreeMap vector tiles in the OSM Carto look at every zoom: land
 
 ## How to get to it (user POV)
 
-- Zoom with the mouse wheel. After spawn, it zooms around the player.
+- Zoom with the mouse wheel. After spawn, it zooms around the player. Ctrl + plus and Ctrl + minus zoom one 0.25 step around the window centre.
 
 ## Driving it with hidden.ps1
 
