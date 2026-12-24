@@ -6,6 +6,7 @@ mod game_panel;
 #[cfg(debug_assertions)]
 mod graph_overlay;
 mod label_draw;
+mod pixel;
 mod render;
 mod save;
 #[cfg(debug_assertions)]
@@ -201,7 +202,8 @@ async fn main() {
         }
 
         let screen = (screen_width() as f64, screen_height() as f64);
-        let dpi = screen_dpi_scale() as f64;
+        // As drawn: in whole-pixel steps, so panning never changes how lines and text rasterise.
+        let as_drawn = |view: &View| view.snapped(screen, screen_dpi_scale() as f64);
         let mouse = mouse_position();
         let mouse_pixel = (mouse.0 as f64, mouse.1 as f64);
         let screen_size = vec2(screen.0 as f32, screen.1 as f32);
@@ -254,10 +256,7 @@ async fn main() {
             press_at
                 .take()
                 .filter(|&press| debug_ui::is_click(press, mouse.into()))
-                .map(|_| {
-                    view.snapped(screen, dpi)
-                        .screen_to_world(mouse_pixel, screen)
-                })
+                .map(|_| as_drawn(&view).screen_to_world(mouse_pixel, screen))
         } else {
             None
         };
@@ -376,8 +375,7 @@ async fn main() {
             earned = Some((now - REVIEW_AGE, walker.position()));
         }
 
-        // Drawn in whole-pixel steps, so panning never changes how lines and text rasterise.
-        let draw_view = view.snapped(screen, dpi);
+        let draw_view = as_drawn(&view);
         let visible = draw_view.visible_tiles(screen);
         let mut all_ready = pending_cells.is_empty();
         let mut any_failed = false;

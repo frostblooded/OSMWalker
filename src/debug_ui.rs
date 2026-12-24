@@ -24,6 +24,7 @@ use serde_json::{Map, Value};
 use std::collections::HashSet;
 
 use crate::label_draw::{LabelFont, Weight};
+use crate::pixel;
 use crate::tile_overlay::{MAX_ON_SCREEN, TileCounts};
 use crate::ui::{
     self, BODY, ButtonKind, CONTROL_H, Column, Icon, Input, MARGIN, Measure, PAD, button_width,
@@ -762,7 +763,7 @@ fn graph_page(col: &mut Column, settings: &mut Settings, graph: &StreetGraph, zo
         let r = col.take(20.0);
         let (cy, line) = (r.y + r.h / 2.0, ui::baseline(r.y + r.h / 2.0, BODY));
         if col.font.is_some() {
-            let edge = ui::snap_rect(Rect::new(r.x, cy - 1.5, 16.0, 3.0), screen_dpi_scale());
+            let edge = pixel::round_rect(Rect::new(r.x, cy - 1.5, 16.0, 3.0));
             draw_rectangle(edge.x, edge.y, edge.w, edge.h, hex(edge_rgb));
             draw_circle(r.x + half + 8.0, cy, radius, hex(node_rgb));
         }

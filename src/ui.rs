@@ -8,6 +8,7 @@ use macroquad::prelude::*;
 use osm_walker::style::{self, hex, rgba};
 
 use crate::label_draw::{LabelFont, Weight};
+use crate::pixel;
 
 /// The chrome's three type sizes.
 pub const TITLE: u16 = 17;
@@ -38,25 +39,6 @@ pub fn baseline(centre_y: f32, size: u16) -> f32 {
     (centre_y + size as f32 * 0.36).round()
 }
 
-/// `v` moved to the nearest real pixel at display scale `dpi`.
-pub fn snap(v: f32, dpi: f32) -> f32 {
-    (v * dpi).round() / dpi
-}
-
-/// `r` with its four edges on real pixels; unchanged at scale 1.
-pub fn snap_rect(r: Rect, dpi: f32) -> Rect {
-    if dpi == 1.0 {
-        return r;
-    }
-    let (x, y) = (snap(r.x, dpi), snap(r.y, dpi));
-    Rect::new(x, y, snap(r.right(), dpi) - x, snap(r.bottom(), dpi) - y)
-}
-
-/// The thickness of a "1 px" line: the scale rounded to whole real pixels, at least 1.
-pub fn hairline(dpi: f32) -> f32 {
-    dpi.round().max(1.0) / dpi
-}
-
 /// `r` shrunk by `by` on every side.
 fn inset(r: Rect, by: f32) -> Rect {
     Rect::new(r.x + by, r.y + by, r.w - 2.0 * by, r.h - 2.0 * by)
@@ -84,7 +66,7 @@ pub fn rounded_points(r: Rect, radius: f32) -> Vec<Vec2> {
 
 /// One triangle fan from the centre, so a translucent colour never overlaps itself.
 pub fn rounded_rect(r: Rect, radius: f32, color: Color) {
-    let r = snap_rect(r, screen_dpi_scale());
+    let r = pixel::round_rect(r);
     let outline = rounded_points(r, radius);
     let vertex = |p: Vec2| Vertex::new(p.x, p.y, 0.0, 0.0, 0.0, color);
     let mut vertices = vec![vertex(r.center())];
@@ -134,8 +116,7 @@ pub fn text(
         color,
         ..Default::default()
     };
-    let dpi = screen_dpi_scale();
-    draw_text_ex(s, snap(x, dpi), snap(baseline, dpi), params);
+    draw_text_ex(s, pixel::round(x), pixel::round(baseline), params);
 }
 
 /// Text whose right edge sits at `right`, so changing numbers keep it still.
@@ -200,9 +181,8 @@ pub fn ellipsize(s: &str, max: f32, measure: &dyn Fn(&str) -> f32) -> String {
 }
 
 pub fn divider(x: f32, y: f32, w: f32) {
-    let dpi = screen_dpi_scale();
-    let r = snap_rect(Rect::new(x, y, w, 1.0), dpi);
-    draw_rectangle(r.x, r.y, r.w, hairline(dpi), hex(style::HAIRLINE));
+    let r = pixel::round_rect(Rect::new(x, y, w, 1.0));
+    draw_rectangle(r.x, r.y, r.w, pixel::hairline(), hex(style::HAIRLINE));
 }
 
 /// An 8 px dot before a value.
@@ -222,7 +202,7 @@ pub fn switch_knob(track: Rect, on: bool) -> Vec2 {
 }
 
 pub fn switch(track: Rect, on: bool) {
-    let track = snap_rect(track, screen_dpi_scale());
+    let track = pixel::round_rect(track);
     let rgb = if on { style::ACCENT } else { style::SWITCH_OFF };
     rounded_rect(track, track.h / 2.0, hex(rgb));
     let knob = switch_knob(track, on);
@@ -254,8 +234,7 @@ pub fn button_width(label: &str, kind: ButtonKind, measure: Measure) -> f32 {
 
 /// A rounded rect with a 1 px border.
 fn bordered(r: Rect, radius: f32, fill: u32, border: u32) {
-    let dpi = screen_dpi_scale();
-    let (r, line) = (snap_rect(r, dpi), hairline(dpi));
+    let (r, line) = (pixel::round_rect(r), pixel::hairline());
     rounded_rect(r, radius, hex(border));
     rounded_rect(inset(r, line), radius - line, hex(fill));
 }
@@ -368,9 +347,14 @@ pub fn number_field(font: &LabelFont, r: Rect, value: &str, focused: bool) {
         hex(style::TEXT),
     );
     if focused {
-        let dpi = screen_dpi_scale();
-        let caret = snap_rect(Rect::new(right + 1.0, r.y + 7.0, 1.0, r.h - 14.0), dpi);
-        draw_rectangle(caret.x, caret.y, hairline(dpi), caret.h, hex(style::TEXT));
+        let caret = pixel::round_rect(Rect::new(right + 1.0, r.y + 7.0, 1.0, r.h - 14.0));
+        draw_rectangle(
+            caret.x,
+            caret.y,
+            pixel::hairline(),
+            caret.h,
+            hex(style::TEXT),
+        );
     }
 }
 
@@ -654,8 +638,7 @@ pub fn draw_earn_chip(font: &LabelFont, anchor: Vec2, age: f32) {
     let measure = |s: &str, size, weight| font.measure(s, size, weight);
     let r = earn_chip_rect(anchor, age, &measure);
     shadow(r, PILL_RADIUS, 2, 0.06 * a);
-    let dpi = screen_dpi_scale();
-    let (edge, line) = (snap_rect(r, dpi), hairline(dpi));
+    let (edge, line) = (pixel::round_rect(r), pixel::hairline());
     rounded_ring(edge, PILL_RADIUS, line, rgba(style::ACCENT, a));
     let fill = rgba(style::ACCENT_TINT, a);
     rounded_rect(inset(edge, line), PILL_RADIUS - line, fill);
@@ -1015,39 +998,6 @@ pub mod tests {
                 (a.x * b.y - a.y * b.x).abs() / 2.0
             })
             .sum()
-    }
-
-    #[test]
-    fn snapping_changes_nothing_at_100_percent() {
-        let r = Rect::new(10.3, 20.7, 30.2, 41.9);
-        assert_eq!(snap_rect(r, 1.0), r);
-        assert_eq!(snap(10.3, 1.0), 10.0);
-        assert_eq!(hairline(1.0), 1.0);
-    }
-
-    #[test]
-    fn snapped_edges_and_hairlines_are_whole_real_pixels() {
-        for (dpi, line) in [(1.25, 1.0), (1.5, 2.0), (1.75, 2.0), (2.0, 2.0), (3.0, 3.0)] {
-            assert!((hairline(dpi) * dpi - line).abs() < 1e-4, "{dpi}");
-
-            for r in [
-                Rect::new(12.0, 484.0, 248.0, 108.0),
-                Rect::new(13.4, 7.7, 1.0, 15.3),
-            ] {
-                let s = snap_rect(r, dpi);
-                let edges = [
-                    (r.x, s.x),
-                    (r.y, s.y),
-                    (r.right(), s.right()),
-                    (r.bottom(), s.bottom()),
-                ];
-                for (from, to) in edges {
-                    let real = to * dpi;
-                    assert!((real - real.round()).abs() < 1e-3, "{to} at {dpi}");
-                    assert!((to - from).abs() * dpi <= 0.5 + 1e-3, "{from} to {to}");
-                }
-            }
-        }
     }
 
     #[test]

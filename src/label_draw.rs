@@ -6,7 +6,7 @@ use macroquad::prelude::*;
 use osm_walker::labels::{self, ICON_SIZE, LabelCandidate, Placed};
 use osm_walker::style::{self, hex};
 
-use crate::ui::snap;
+use crate::pixel;
 
 pub struct Icons {
     /// White glyphs tinted at draw time, with their category colour.
@@ -74,7 +74,7 @@ impl LabelFont {
             .collect();
         let prepared = |font: Font, sizes: &[u16]| {
             for &size in sizes {
-                let pixels = (size as f32 * miniquad::window::dpi_scale()).ceil() as u16;
+                let pixels = pixel::glyph_size(size);
                 font.populate_font_cache(&characters, pixels);
             }
             // Off screen: only makes macroquad upload the atlas now, not in the first frame.
@@ -137,8 +137,6 @@ pub fn is_common(c: char) -> bool {
 
 /// Draws placed labels, already in screen pixels.
 pub fn draw_labels(labels: &[(&LabelCandidate, Placed)], font: &LabelFont, icons: &Icons) {
-    let dpi = screen_dpi_scale();
-
     for &(candidate, placed) in labels {
         match placed {
             Placed::Point {
@@ -152,11 +150,8 @@ pub fn draw_labels(labels: &[(&LabelCandidate, Placed)], font: &LabelFont, icons
                 match icon {
                     Some(name) => {
                         let (texture, tint) = &icons.textures[name];
-                        let (mut at, mut size) = (marker_box.point(), ICON_SIZE);
-                        if dpi != 1.0 {
-                            at = snap_point(at, dpi);
-                            size = snap(size, dpi);
-                        }
+                        let at = pixel::round_point(marker_box.point());
+                        let size = pixel::round(ICON_SIZE);
                         draw_texture_ex(
                             texture,
                             at.x,
@@ -181,10 +176,6 @@ pub fn draw_labels(labels: &[(&LabelCandidate, Placed)], font: &LabelFont, icons
     }
 }
 
-fn snap_point(at: Vec2, dpi: f32) -> Vec2 {
-    vec2(snap(at.x, dpi), snap(at.y, dpi))
-}
-
 pub fn text_width(text: &str, font: &LabelFont, size: u16) -> f32 {
     measure_text(text, Some(font.for_text(text)), size, 1.0).width
 }
@@ -198,10 +189,9 @@ fn draw_halo_text(candidate: &LabelCandidate, font: &LabelFont, centre: Vec2, an
     let mut origin =
         centre - direction * (candidate.width / 2.0) + normal * (candidate.size as f32 / 3.0);
     let mut halo = 1.0;
-    let dpi = screen_dpi_scale();
-    if angle == 0.0 && dpi != 1.0 {
-        origin = snap_point(origin, dpi);
-        halo = snap(halo, dpi);
+    if angle == 0.0 {
+        origin = pixel::round_point(origin);
+        halo = pixel::round(halo);
     }
     let params = |color| TextParams {
         font: Some(font),

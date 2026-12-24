@@ -52,7 +52,7 @@ Numbers that change (distances, FPS, counts, coordinates) use the same advance f
 
 The app draws at the screen's real resolution; Windows never stretches it. At 100% one logical pixel is one real pixel.
 
-- Text origins, surface edges, horizontal map labels and POI icon boxes sit on whole real pixels. The shared helpers in `src/ui.rs` and `src/label_draw.rs` do this; call sites don't.
+- Text origins, surface edges, horizontal map labels and POI icon boxes sit on whole real pixels. The shared helpers in `src/ui.rs` and `src/label_draw.rs` do this with `src/pixel.rs`; call sites don't.
 - "1 px" borders and dividers are the scale rounded to whole real pixels, at least 1: 1 at 125%, 2 at 150% to 200%.
 - Curves, diagonals, rotated labels and map marks are not snapped; antialiasing smooths them.
 - POI icons use the 28 px PNGs, sharp up to 200%; above that they are scaled up and softer.
