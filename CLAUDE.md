@@ -50,26 +50,27 @@ cargo fmt
 
 The user wants hands-off work. They steer through occasional questions and reviews of results.
 
-**Always work in poteto mode on anything that is not simple**, even when the user does not type `/pstack:poteto-mode`. Simple tasks (a question, a one-line fix, a small text edit) may skip it. The `Skill` tool refuses it, so before starting, read `skills/poteto-mode/SKILL.md` and `docs/harness/claude-code.md` under the pstack `installPath` in `~/.claude/plugins/installed_plugins.json`, then the matching playbook, and follow them. This is for the main session; the role agents below just do their own part. Where poteto mode and this file differ, this file wins: the role agents below do the playbook's planning, coding and testing steps, UI mockups still need the user's approval, no automatic code reviews, and no commits, pushes or PRs (skip those playbook steps).
+**Always work in poteto mode on anything that is not simple**, even when the user does not type `/pstack:poteto-mode`. Simple tasks (a question, a one-line fix, a small text edit) may skip it. The `Skill` tool refuses it, so before starting, read `skills/poteto-mode/SKILL.md` and `docs/harness/claude-code.md` under the pstack `installPath` in `~/.claude/plugins/installed_plugins.json`, then the matching playbook, and follow them. This is for the main session; a subagent does only its own brief. Poteto mode decides which agents do the work. Where it differs from this file on anything else, this file wins:
+
+- **UI:** `ui-designer` runs as step 2 says, and the user approves a mockup before any code.
+- **Reviews:** skip `interrogate`, `no-comments` and other review passes unless the user asks. Checking a subagent's diff yourself is not a review pass.
+- **Git:** step 5 replaces the "Opening a PR", "Babysit" and "Shipping" playbooks. Work in this checkout; use worktrees only for parallel candidates.
 
 1. **Clarify only when needed.** Ask (with question cards) only when a request is genuinely ambiguous; otherwise proceed.
-2. **Then run the role agents without asking**, for any change bigger than a one-line fix:
-   - `planner` (read-only) writes the plan and acceptance criteria. Ask the user only if it raises a question that changes the design.
-   - `implementer` writes the code and its tests.
-   - `tester` checks the criteria independently, adds missing tests at every layer, runs the full suite and the real app.
-   - `benchmarker`, only on performance tasks: measures baselines and results with bench mode, finds hot spots, and can plan or write the optimization itself. The only goal is 60 fps on average (avg frame at most 16.7 ms).
-   - `ui-designer` (read-only), on every change that touches what the window shows (chrome, map marks, debug window, `src/style.rs`, `assets/icons`): first, before the planner, it designs the change (mockup proposals, then the exact spec of the picked one, following good UI practice); last, it reviews real-app screenshots against the design docs. Fix its Blocker and High findings and call it again until it approves.
-   Lose no time to waiting or repeats, and skip no check: on a UI change start the `ui-designer` review and the `tester` together once the implementer is done; the implementer runs only the window tests its change touches, the tester runs the full window suite once on the final code; everyone uses `check.ps1` and `shots.ps1` from the verify-osm-walker skill and the existing `target/`.
-   Send real bugs from the tester back to the implementer, then re-test. Stop after two fix rounds and report what is left.
+2. **Then follow the playbook without asking**, with its own subagents (`pstack:poteto-agent`, models from `pstack-models.md`), not `planner`, `implementer`, `tester` or `benchmarker`, unless the user names one.
+   - `ui-designer` (read-only) still runs on every change that touches what the window shows (chrome, map marks, debug window, `src/style.rs`, `assets/icons`): first, before any planning, it designs the change (mockup proposals, then the exact spec of the picked one, following good UI practice); last, it reviews real-app screenshots against the design docs. Fix its Blocker and High findings and call it again until it approves.
+   - Performance: the only goal is 60 fps on average (avg frame at most 16.7 ms). `.claude/agents/benchmarker.md` says how to measure.
+   - Lose no time to waiting or repeats, and skip no check: on a UI change start the `ui-designer` review and the verification together once the code is done; while coding, run only the window tests the change touches, then the full window suite once on the final code; everyone uses `check.ps1` and `shots.ps1` from the verify-osm-walker skill and the existing `target/`.
+   - Stop after two failed fix rounds and report what is left.
 3. **No automatic code reviews.** Review only when the user asks.
 4. **Test always.** New logic gets tests; run `cargo test` often, not only at the end. Keep all three layers working: offline unit/integration tests, live network tests, and the end-to-end app smoke test.
-5. Work locally only: never commit, push or open a PR. Leave every change uncommitted in the working tree.
-6. **Deslop at the end.** When an implementation is done and tested, apply `/deslop` (cursor-team-kit: `~/.claude/plugins/marketplaces/cursor-plugins/cursor-team-kit/skills/deslop/SKILL.md`) to the change's uncommitted diff, re-run fmt, clippy and the tests, and tell the user what it changed.
+5. **Commit and push to `master` without asking** once an implementation is finished: checks pass, step 6 is done, and `ui-designer` approved any UI change. Only the main session commits and pushes, never a subagent. Commit only this task's changes and leave other uncommitted work alone. No branches or PRs, and never force-push: if the push is rejected, rebase on `origin/master`, re-run the checks and push again. Do not push failing or unfinished work; report it instead.
+6. **Deslop before the commit.** When an implementation is done and tested, apply `/deslop` (cursor-team-kit: `~/.claude/plugins/marketplaces/cursor-plugins/cursor-team-kit/skills/deslop/SKILL.md`) to the change's uncommitted diff, re-run fmt, clippy and the tests, and tell the user what it changed.
 
 ## UI work
 
 - Read `docs/design-guidelines.md` before any UI change, plus `docs/design-system.md` once it exists; `docs/ui-practices.md` is the reviewer's checklist.
-- Every UI addition or change is shown to the user as a mockup and approved before any code. `ui-designer` makes the proposals (up to 3 when there are ideas: throwaway HTML mockups over a real screenshot, one switcher, a recommendation) and, once the user picks, writes the spec the planner and implementer follow. Build only the picked one.
+- Every UI addition or change is shown to the user as a mockup and approved before any code. `ui-designer` makes the proposals (up to 3 when there are ideas: throwaway HTML mockups over a real screenshot, one switcher, a recommendation) and, once the user picks, writes the spec the implementation follows. Build only the picked one.
 - Screenshot the real UI with smoke mode plus `OSM_WALKER_SMOKE_UI=panel` (or a debug page name: `graph`, `pathfind`, `tiles`, which also opens the debug window). Show the user before and after shots of every UI change.
 - `ui-designer` reviews every UI change (step 2 above) and must approve it.
 
