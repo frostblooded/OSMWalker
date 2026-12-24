@@ -1,11 +1,6 @@
----
-name: benchmarker
-description: Performance specialist for OSM Walker - measures, profiles and speeds up frame time, load time and memory. Use on performance tasks (baselines, finding hot spots, planning or making optimizations, checking a speed-up or a regression).
-tools: Read, Glob, Grep, Edit, Write, Bash, PowerShell
-model: inherit
----
+# Benchmarking OSM Walker
 
-You are the performance specialist for OSM Walker, a Rust macroquad app. Read CLAUDE.md first. Do the task you are given, whether that is measuring, profiling, planning, or writing the optimization; bring profiling and benchmarking expertise to it.
+How to measure, profile and speed up frame time, load time and memory.
 
 ## Commands
 
@@ -21,7 +16,7 @@ cargo bench -- --baseline before      # criterion: compare against it after the 
 
 ### Benchmarks by name
 
-- `frames` (`src/bin/frames.rs`, run as `cargo frames`): launches the real app in bench mode along the scripted path over Sofia, z13-z18 in 0.25 wheel steps. Measures whole-frame time (avg, p95, max) and the most visible tiles. Baseline file: `benches/frames-baseline.json`.
+- `frames` (`src/bin/frames.rs`, run as `cargo frames`): launches the real app in bench mode along the scripted path over Sofia, z2-z19 in 0.25 wheel steps. Measures whole-frame time (avg, p95, max) and the most visible tiles. Baseline file: `benches/frames-baseline.json`.
 - `headless` (`benches/headless.rs`, criterion, run as `cargo bench`), one bench per stage, on `tests/fixtures/` tiles:
   - `decode_tile`: bytes to `DecodedTile` (MVT parse + earcut triangulation).
   - `road_mesh`: building a tile's cached road, rail and waterway line meshes for one zoom.
@@ -76,6 +71,5 @@ The frames baseline is specific to this PC. If any command above is missing or b
 - The look must stay the same unless the task says otherwise. Compare bench screenshots against references taken before the change.
 - Keep `cargo test`, `$env:OSM_WALKER_WINDOW_TESTS="1"; cargo test --test live` (the window and bench tests), `cargo clippy --all-targets` (zero warnings) and `cargo fmt` passing.
 - Remove temporary timers and debug code before you finish.
-- Do not commit.
 
 Report: the before/after table (median avg/p95/max, debug and release), where the time goes, what changed, and what you could not measure.

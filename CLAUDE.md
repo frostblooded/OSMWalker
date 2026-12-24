@@ -57,9 +57,9 @@ The user wants hands-off work. They steer through occasional questions and revie
 - **Git:** step 5 replaces the "Opening a PR", "Babysit" and "Shipping" playbooks. Work in this checkout; use worktrees only for parallel candidates.
 
 1. **Clarify only when needed.** Ask (with question cards) only when a request is genuinely ambiguous; otherwise proceed.
-2. **Then follow the playbook without asking**, with its own subagents (`pstack:poteto-agent`, models from `pstack-models.md`), not `planner`, `implementer`, `tester` or `benchmarker`, unless the user names one.
+2. **Then follow the playbook without asking**, with its own subagents (`pstack:poteto-agent`, models from `pstack-models.md`).
    - `ui-designer` (read-only) still runs on every change that touches what the window shows (chrome, map marks, debug window, `src/style.rs`, `assets/icons`): first, before any planning, it designs the change (mockup proposals, then the exact spec of the picked one, following good UI practice); last, it reviews real-app screenshots against the design docs. Fix its Blocker and High findings and call it again until it approves.
-   - Performance: the only goal is 60 fps on average (avg frame at most 16.7 ms). `.claude/agents/benchmarker.md` says how to measure.
+   - Performance: the only goal is 60 fps on average (avg frame at most 16.7 ms). `docs/benchmarking.md` says how to measure.
    - Lose no time to waiting or repeats, and skip no check: on a UI change start the `ui-designer` review and the verification together once the code is done; while coding, run only the window tests the change touches, then the full window suite once on the final code; everyone uses `check.ps1` and `shots.ps1` from the verify-osm-walker skill and the existing `target/`.
    - Stop after two failed fix rounds and report what is left.
 3. **No automatic code reviews.** Review only when the user asks.
