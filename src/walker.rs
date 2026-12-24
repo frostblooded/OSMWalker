@@ -2,7 +2,7 @@
 //! (loading the z14 tiles the search stops at, like the debug Pathfind), walks it at `SPEED_MPS`,
 //! and on arrival picks the next goal. Rail edges are never walked.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::cell::{NodeId, RoadClass};
 use crate::graph::{StreetGraph, closest_point, distance_m, node_world};
@@ -31,11 +31,44 @@ pub fn walkable(graph: &StreetGraph, n: NodeId) -> bool {
 
 /// The `r`-th (wrapping) walkable node other than `from`, or None when there is none.
 pub fn pick_goal(graph: &StreetGraph, from: NodeId, r: usize) -> Option<NodeId> {
-    let nodes: Vec<NodeId> = graph
-        .nodes()
-        .filter(|&n| n != from && walkable(graph, n))
-        .collect();
+    pick_goal_in(graph, from, graph.nodes().collect(), r)
+}
+
+/// `pick_goal` among `nodes` only.
+pub fn pick_goal_in(
+    graph: &StreetGraph,
+    from: NodeId,
+    mut nodes: Vec<NodeId>,
+    r: usize,
+) -> Option<NodeId> {
+    nodes.retain(|&n| n != from && walkable(graph, n));
     (!nodes.is_empty()).then(|| nodes[r % nodes.len()])
+}
+
+/// The largest set of nodes joined by walkable links. He spawns in it: on a small fragment cut off
+/// from the other streets he would never find a route.
+pub fn largest_part(graph: &StreetGraph) -> HashSet<NodeId> {
+    let mut seen = HashSet::new();
+    let mut largest = Vec::new();
+    for start in graph.nodes().filter(|&n| walkable(graph, n)) {
+        if !seen.insert(start) {
+            continue;
+        }
+        let mut part = vec![start];
+        let mut next = 0;
+        while next < part.len() {
+            for (n, _, class) in graph.links(part[next]) {
+                if class != RoadClass::Rail && seen.insert(n) {
+                    part.push(n);
+                }
+            }
+            next += 1;
+        }
+        if part.len() > largest.len() {
+            largest = part;
+        }
+    }
+    largest.into_iter().collect()
 }
 
 #[derive(Debug)]
@@ -48,14 +81,31 @@ pub enum State {
     Walking { path: Path, walked_m: f64 },
 }
 
+/// How `GoalName::name` relates to the goal.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GoalKind {
+    /// Its street, or its latitude and longitude.
+    At,
+    /// The nearest street.
+    Near,
+    /// The nearest place.
+    In,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct GoalName {
+    pub kind: GoalKind,
+    pub name: String,
+}
+
 #[derive(Debug)]
 pub struct Walker {
     /// The node he last stood on.
     pub at: NodeId,
     pub goal: Option<NodeId>,
-    /// `goal_text` of the goal; empty with no goal. Worked out when it is picked and again once
-    /// he walks and `name_cells` have loaded or failed.
-    pub goal_name: String,
+    /// `goal_text` of the goal; `None` exactly with no goal. Worked out when it is picked and
+    /// again once he walks and `name_cells` have loaded or failed.
+    pub goal_name: Option<GoalName>,
     /// The z14 cells within `NAME_RADIUS_M` of the goal that were not loaded at the pick; cleared
     /// once all have loaded or failed.
     pub name_cells: Vec<TileId>,
@@ -71,7 +121,7 @@ impl Walker {
         Walker {
             at,
             goal: None,
-            goal_name: String::new(),
+            goal_name: None,
             name_cells: Vec::new(),
             state: State::Idle,
             tile_limit: TILE_LIMIT,
@@ -119,7 +169,7 @@ impl Walker {
 
         if matches!(self.state, State::Idle) {
             self.goal = pick(graph, self.at);
-            self.goal_name = self.goal.map_or(String::new(), |g| goal_text(graph, g));
+            self.goal_name = self.goal.map(|g| goal_text(graph, g));
             self.name_cells = self.goal.map_or(Vec::new(), |g| {
                 snap_cells(node_world(g), NAME_RADIUS_M)
                     .into_iter()
@@ -161,7 +211,7 @@ impl Walker {
                 }
             }
             if !waiting {
-                self.goal_name = goal_text(graph, goal);
+                self.goal_name = Some(goal_text(graph, goal));
                 self.name_cells.clear();
             }
         }
@@ -227,22 +277,26 @@ pub const NAME_RADIUS_M: f64 = 100.0;
 pub const PLACE_RADIUS_M: f64 = 2000.0;
 
 /// A walkable street name at `goal`, else the first one its unnamed paths reach within
-/// `NAME_RADIUS_M`, else "Close to" the nearest named street that close, else "Somewhere in" the
-/// nearest place within `PLACE_RADIUS_M`, else its latitude and longitude.
-pub fn goal_text(graph: &StreetGraph, goal: NodeId) -> String {
+/// `NAME_RADIUS_M` (both `At`), else the nearest named street that close (`Near`), else the
+/// nearest place within `PLACE_RADIUS_M` (`In`), else its latitude and longitude (`At`).
+pub fn goal_text(graph: &StreetGraph, goal: NodeId) -> GoalName {
+    let named = |kind, name: &str| GoalName {
+        kind,
+        name: name.to_string(),
+    };
     if let Some(name) = name_along_paths(graph, goal) {
-        return name.to_string();
+        return named(GoalKind::At, name);
     }
     if let Some(name) = name_nearby(graph, node_world(goal)) {
-        return format!("Close to {name}");
+        return named(GoalKind::Near, name);
     }
     // shortcut: the nearest place point, not the area that contains the goal; tiles carry no
     // place outlines, so use boundary polygons if names come out wrong at area edges.
     if let Some(place) = graph.nearest_place(node_world(goal), PLACE_RADIUS_M) {
-        return format!("Somewhere in {place}");
+        return named(GoalKind::In, place);
     }
     let (lat, lon) = world_lat_lon(node_world(goal));
-    format!("{lat:.5}, {lon:.5}")
+    named(GoalKind::At, &format!("{lat:.5}, {lon:.5}"))
 }
 
 /// Breadth-first out of `goal` over unnamed walkable edges, at most `NAME_RADIUS_M` walked: the
@@ -305,6 +359,16 @@ pub fn distance_text(m: f64) -> String {
     }
 }
 
+/// How long `m` metres take at `SPEED_MPS`, to the nearest minute.
+pub fn time_text(m: f64) -> String {
+    let seconds = m / SPEED_MPS;
+    if seconds < 60.0 {
+        "<1 min".to_string()
+    } else {
+        format!("{} min", (seconds / 60.0).round())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -340,6 +404,13 @@ mod tests {
             });
         }
         graph
+    }
+
+    fn goal_name(kind: GoalKind, name: &str) -> GoalName {
+        GoalName {
+            kind,
+            name: name.to_string(),
+        }
     }
 
     /// Only `CELL` loaded; every other tile not requested.
@@ -391,6 +462,23 @@ mod tests {
         let lone = graph_of(vec![(CELL, vec![way(RoadClass::Rail, "", vec![a, b])])]);
         assert_eq!(pick_goal(&alone, b, 3), Some(a));
         assert_eq!(pick_goal(&lone, a, 0), None);
+    }
+
+    #[test]
+    fn largest_part_leaves_out_fragments_and_rail_joins() {
+        let [a, b, c, d, e, f] = [0, 100, 200, 300, 400, 500].map(|x| at(x, 0));
+        // a-b-c is the largest part; rail joins it to d-e, and f hangs on rail alone.
+        let graph = graph_of(vec![(
+            CELL,
+            vec![
+                way(RoadClass::Minor, "", vec![a, b, c]),
+                way(RoadClass::Rail, "", vec![c, d]),
+                way(RoadClass::Footway, "", vec![d, e]),
+                way(RoadClass::Rail, "", vec![e, f]),
+            ],
+        )]);
+        assert_eq!(largest_part(&graph), HashSet::from([a, b, c]));
+        assert!(largest_part(&graph_of(vec![])).is_empty());
     }
 
     #[test]
@@ -517,9 +605,10 @@ mod tests {
                 way(RoadClass::Minor, "", vec![c, d]),
             ],
         )]);
-        assert_eq!(goal_text(&graph, b), "ул. Граф Игнатиев");
+        let want = goal_name(GoalKind::At, "ул. Граф Игнатиев");
+        assert_eq!(goal_text(&graph, b), want);
         // Unnamed, but its path reaches the named footway.
-        assert_eq!(goal_text(&graph, d), "ул. Граф Игнатиев");
+        assert_eq!(goal_text(&graph, d), want);
     }
 
     #[test]
@@ -546,8 +635,11 @@ mod tests {
         )]);
         assert!(m(p0, p2) < NAME_RADIUS_M && m(q0, q1) > NAME_RADIUS_M);
         assert!(m(q0, r0) < NAME_RADIUS_M && m(q0, t0) < m(q0, r0));
-        assert_eq!(goal_text(&graph, p0), "ул. Шипка");
-        assert_eq!(goal_text(&graph, q0), "Close to ул. Близка");
+        assert_eq!(goal_text(&graph, p0), goal_name(GoalKind::At, "ул. Шипка"));
+        assert_eq!(
+            goal_text(&graph, q0),
+            goal_name(GoalKind::Near, "ул. Близка")
+        );
     }
 
     #[test]
@@ -562,7 +654,8 @@ mod tests {
         )]);
         assert!(distance_m(node_world(a), node_world(c)) > NAME_RADIUS_M);
         let (lat, lon) = world_lat_lon(node_world(a));
-        let text = goal_text(&graph, a);
+        let GoalName { kind, name: text } = goal_text(&graph, a);
+        assert_eq!(kind, GoalKind::At);
         assert_eq!(text, format!("{lat:.5}, {lon:.5}"));
         assert!(text.starts_with("42.") && text.contains(", 23."), "{text}");
         assert_eq!(text.split(", ").next().unwrap().len(), "42.12345".len());
@@ -584,7 +677,10 @@ mod tests {
         });
         let m = |p| distance_m(node_world(a), node_world(p));
         assert!(m(near) < PLACE_RADIUS_M && m(far) > PLACE_RADIUS_M);
-        assert_eq!(goal_text(&graph, a), "Somewhere in ж.к. Лозенец");
+        assert_eq!(
+            goal_text(&graph, a),
+            goal_name(GoalKind::In, "ж.к. Лозенец")
+        );
         graph.add_cell(Cell {
             tile: TileId {
                 x: CELL.x + 1,
@@ -593,7 +689,10 @@ mod tests {
             ways: Vec::new(),
             places: vec![place("кв. Иван Вазов", nearer)],
         });
-        assert_eq!(goal_text(&graph, a), "Somewhere in кв. Иван Вазов");
+        assert_eq!(
+            goal_text(&graph, a),
+            goal_name(GoalKind::In, "кв. Иван Вазов")
+        );
     }
 
     #[test]
@@ -623,7 +722,10 @@ mod tests {
             "searching asks for no name tile: {fetch:?}"
         );
         let first = walker.goal_name.clone();
-        assert!(first.contains(", "), "{first}");
+        assert!(
+            first.as_ref().is_some_and(|g| g.name.contains(", ")),
+            "{first:?}"
+        );
         assert_eq!(walker.name_cells, vec![east]);
 
         let fetch = walker.update(&graph, state(east_state), 0.0, |_, _| None);
@@ -648,7 +750,10 @@ mod tests {
         });
         east_state = CellState::InGraph;
         walker.update(&graph, state(east_state), 0.0, |_, _| None);
-        assert_eq!(walker.goal_name, "Close to ул. Оборище");
+        assert_eq!(
+            walker.goal_name,
+            Some(goal_name(GoalKind::Near, "ул. Оборище"))
+        );
         assert!(walker.name_cells.is_empty());
     }
 
@@ -658,5 +763,20 @@ mod tests {
         assert_eq!(distance_text(999.0), "999 m");
         assert_eq!(distance_text(1000.0), "1.00 km");
         assert_eq!(distance_text(1234.0), "1.23 km");
+    }
+
+    #[test]
+    fn times_round_to_the_nearest_minute() {
+        for (m, want) in [
+            (0.0, "<1 min"),
+            (599.0, "<1 min"),
+            (600.0, "1 min"),
+            (899.0, "1 min"),
+            (900.0, "2 min"),
+            (1900.0, "3 min"),
+            (12400.0, "21 min"),
+        ] {
+            assert_eq!(time_text(m), want, "{m} m");
+        }
     }
 }

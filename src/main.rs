@@ -20,7 +20,7 @@ use macroquad::prelude::*;
 use macroquad::rand::ChooseRandom;
 use osm_walker::fetch::TileFetcher;
 use osm_walker::graph::{StreetGraph, node_world};
-use osm_walker::labels::{LabelCandidate, Placed, Placement};
+use osm_walker::labels::{Placed, Placement};
 use osm_walker::pathfind::CellState;
 use osm_walker::route;
 use osm_walker::style;
@@ -47,6 +47,9 @@ const SMOKE_UI_ENV: &str = "OSM_WALKER_SMOKE_UI";
 /// With a smoke UI shot, `1` freezes the arrival feedback (pill tint and "+10 €" chip over the
 /// player) at `REVIEW_AGE` seconds, for design review. It never credits money.
 const SMOKE_EARN_ENV: &str = "OSM_WALKER_SMOKE_EARN";
+/// `1` picks goals within `NEAR_GOAL_M` of him, so a test needn't wait for a walk of kilometres.
+const NEAR_GOAL_ENV: &str = "OSM_WALKER_NEAR_GOAL";
+const NEAR_GOAL_M: f64 = 50.0;
 const REVIEW_AGE: f64 = 0.6;
 
 enum TileState {
@@ -123,6 +126,7 @@ async fn main() {
     let mut save =
         show_fps.then(|| save::SaveFile::load(save::SAVE_PATH, smoke_screenshot.is_none()));
     let earn_review = smoke_ui.is_some() && std::env::var(SMOKE_EARN_ENV).is_ok_and(|v| v == "1");
+    let near_goals = std::env::var(NEAR_GOAL_ENV).is_ok_and(|v| v == "1");
     // When (`get_time`) and where (world) he last reached a goal: the arrival feedback's clock.
     let mut earned: Option<(f64, (f64, f64))> = None;
     let mut fps = FpsCounter::default();
@@ -186,8 +190,7 @@ async fn main() {
             Some((r, money))
         };
         if let Some(panel) = &mut panel {
-            let text = walker.as_ref().map(game_panel::text);
-            panel.layout(screen_size, text.as_ref(), corners.attribution);
+            panel.layout(screen_size, walker.is_some(), corners.attribution);
         }
 
         // Every chrome rect (the debug window's from last frame): the map ignores the mouse over them.
@@ -284,10 +287,15 @@ async fn main() {
         {
             spawn_cells = None;
             let mut nodes = graph.nodes_within(start, SPAWN_RADIUS_M);
-            nodes.retain(|&n| walker::walkable(&graph, n));
+            let connected = walker::largest_part(&graph);
+            nodes.retain(|n| connected.contains(n));
             walker = nodes.choose().copied().map(Walker::new);
             match &walker {
-                Some(walker) => view.center = node_world(walker.at),
+                Some(walker) => {
+                    view.center = node_world(walker.at);
+                    // The window tests wait for this line.
+                    eprintln!("player spawned");
+                }
                 None => {
                     eprintln!("no street node within {SPAWN_RADIUS_M} m of the start");
                     if smoke_screenshot.is_some() || bench_out.is_some() {
@@ -304,7 +312,15 @@ async fn main() {
                 &graph,
                 |t| cell_state(&tiles, &graph, t),
                 get_frame_time() as f64,
-                |graph, from| walker::pick_goal(graph, from, rand::rand() as usize),
+                |graph, from| {
+                    let near = if near_goals {
+                        graph.nodes_within(node_world(from), NEAR_GOAL_M)
+                    } else {
+                        Vec::new()
+                    };
+                    walker::pick_goal_in(graph, from, near, rand::rand() as usize)
+                        .or_else(|| walker::pick_goal(graph, from, rand::rand() as usize))
+                },
             );
             for tile in fetch {
                 tiles.insert(tile, TileState::Loading);
@@ -400,25 +416,34 @@ async fn main() {
 
         let offset = TileTransform::new(placement.reference(), &draw_view, screen).origin;
         let screen_rect = Rect::new(0.0, 0.0, screen.0 as f32, screen.1 as f32);
-        // The walker moved since the input layout: lay the panel out again for what it now says.
-        let panel_text = walker.as_ref().map(game_panel::text);
+        // He may have spawned or earned since the input layout: lay the panel and pill out again.
         let mut blocked = chrome.clone();
         if let Some(panel) = &mut panel {
-            blocked.extend(panel.layout(screen_size, panel_text.as_ref(), corners.attribution));
+            blocked.extend(panel.layout(screen_size, walker.is_some(), corners.attribution));
         }
-        // He may have spawned or earned since the input layout.
         let score_pill = score(&save, walker.is_some());
         blocked.extend(score_pill.map(|(r, _)| r));
-        let labels: Vec<(&LabelCandidate, Placed)> = placement
+        let (line_labels, point_labels): (Vec<_>, Vec<_>) = placement
             .visible(offset, screen_rect, &blocked)
             .into_iter()
             .filter_map(|placed| {
                 let (tile, index) = placed.source();
                 Some((ready_tile(&tile)?.labels.get(index)?, placed))
             })
-            .collect();
+            .partition(|(_, placed)| matches!(placed, Placed::Line { .. }));
+        // The walker whose route and goal show: always in smoke and bench mode.
+        let guide = walker
+            .as_ref()
+            .filter(|_| panel.as_ref().is_none_or(|panel| panel.settings.show_path));
 
-        draw_map(&painter, &ready, draw_view.zoom, &font, &icons, &labels);
+        clear_background(style::hex(style::BACKGROUND));
+        painter.draw_tiles(&ready, draw_view.zoom);
+        label_draw::draw_labels(&line_labels, &font, &icons);
+        if let Some(walker) = guide {
+            draw_route(&draw_view, screen, &walker.remaining());
+        }
+        // Over the route, so it never cuts through a place name.
+        label_draw::draw_labels(&point_labels, &font, &icons);
 
         // Under the graph overlay, which flushes macroquad's batch before drawing its own meshes.
         #[cfg(debug_assertions)]
@@ -460,17 +485,11 @@ async fn main() {
             }
         }
 
-        // Under the debug pathfind and the player; always on in smoke and bench mode.
-        if let Some(walker) = walker
-            .as_ref()
-            .filter(|_| panel.as_ref().is_none_or(|panel| panel.settings.show_path))
-        {
-            draw_walk(
-                &draw_view,
-                screen,
-                &walker.remaining(),
-                walker.goal.map(node_world),
-            );
+        // Over the overlays, so a node dot never lands on it; under the debug pathfind and the player.
+        if let Some(goal) = guide.and_then(|walker| walker.goal) {
+            let (x, y) = draw_view.world_to_screen(node_world(goal), screen);
+            let at = vec2(x as f32, y as f32);
+            draw_goal(at, goal_marker(screen_size, at, &blocked));
         }
 
         // At every zoom, whatever page the debug window shows.
@@ -516,8 +535,8 @@ async fn main() {
             ui::draw_score_pill(&font, r, money, tint);
         }
         ui::draw_attribution(&font, corners.attribution);
-        if let (Some(panel), Some(text)) = (&mut panel, &panel_text) {
-            panel.draw(text, &font, mouse.into());
+        if let (Some(panel), Some(walker)) = (&mut panel, &walker) {
+            panel.draw(&game_panel::text(walker), &font, mouse.into());
         }
 
         #[cfg(debug_assertions)]
@@ -626,36 +645,80 @@ fn request_tile<'a>(
     })
 }
 
-/// Draws the map and `labels`.
-fn draw_map(
-    painter: &render::Painter,
-    tiles: &[(&ReadyTile, TileTransform)],
-    zoom: f64,
-    font: &label_draw::LabelFont,
-    icons: &label_draw::Icons,
-    labels: &[(&LabelCandidate, Placed)],
-) {
-    clear_background(style::hex(style::BACKGROUND));
-
-    painter.draw_tiles(tiles, zoom);
-    label_draw::draw_labels(labels, font, icons);
+/// The rest of the player's route: an `ACCENT` line on a white casing, round joins.
+fn draw_route(view: &View, screen: (f64, f64), remaining: &[(f64, f64)]) {
+    let size = vec2(screen.0 as f32, screen.1 as f32);
+    let pixels: Vec<Vec2> = remaining
+        .iter()
+        .map(|&p| {
+            let (x, y) = view.world_to_screen(p, screen);
+            vec2(x as f32, y as f32)
+        })
+        .collect();
+    route_line(&pixels, size, 9.0, 5.0, style::hex(style::ACCENT));
 }
 
-/// The rest of the player's route (an `ACCENT` line on a white casing, round joins) and his goal mark.
-fn draw_walk(view: &View, screen: (f64, f64), remaining: &[(f64, f64)], goal: Option<(f64, f64)>) {
-    let pixel = |world| {
-        let (x, y) = view.world_to_screen(world, screen);
-        vec2(x as f32, y as f32)
-    };
-    let size = vec2(screen.0 as f32, screen.1 as f32);
-    let pixels: Vec<Vec2> = remaining.iter().map(|&p| pixel(p)).collect();
-    route_line(&pixels, size, 9.0, 5.0, style::hex(style::ACCENT));
-    if let Some(goal) = goal {
-        let at = pixel(goal);
-        draw_circle(at.x, at.y, 9.0, style::hex(style::SURFACE));
-        draw_circle(at.x, at.y, 6.0, style::hex(style::TEXT));
-        draw_circle(at.x, at.y, 2.5, style::hex(style::SURFACE));
+/// The edge goal marker's box, which includes its clearance from the window edges and chrome.
+const MARKER_BOX: f32 = 56.0;
+/// The nearest it comes to the window centre, in whole pixels: clear of the player in Follow.
+const MARKER_MIN: u32 = 48;
+const GOAL_RING: f32 = 9.0;
+
+/// Where the edge marker for a goal at screen point `goal` goes, and the unit direction it points
+/// in: on the line from the window centre to the goal, as far out as its box stays in the window
+/// and off `chrome`, never past the goal. None when the whole goal ring shows or no place is free.
+fn goal_marker(screen: Vec2, goal: Vec2, chrome: &[Rect]) -> Option<(Vec2, Vec2)> {
+    let window = Rect::new(0.0, 0.0, screen.x, screen.y);
+    if grown(window, -GOAL_RING).contains(goal)
+        && !chrome.iter().any(|&r| grown(r, GOAL_RING).contains(goal))
+    {
+        return None;
     }
+    let centre = screen / 2.0;
+    let distance = centre.distance(goal);
+    let direction = (goal - centre) / distance;
+    let farthest = distance.min(centre.length()) as u32;
+    (MARKER_MIN..=farthest)
+        .rev()
+        .map(|t| centre + direction * t as f32)
+        .find(|at| {
+            let half = MARKER_BOX / 2.0;
+            let r = Rect::new(at.x - half, at.y - half, MARKER_BOX, MARKER_BOX);
+            let inside =
+                r.x >= 0.0 && r.y >= 0.0 && r.right() <= screen.x && r.bottom() <= screen.y;
+            inside && !chrome.iter().any(|c| c.overlaps(&r))
+        })
+        .map(|at| (at, direction))
+}
+
+/// `r` with every side moved out by `by`.
+fn grown(r: Rect, by: f32) -> Rect {
+    Rect::new(r.x - by, r.y - by, r.w + 2.0 * by, r.h + 2.0 * by)
+}
+
+/// The player's goal: the edge `marker` (centre and direction) when there is one, else a ring at
+/// `at`.
+fn draw_goal(at: Vec2, marker: Option<(Vec2, Vec2)>) {
+    let (surface, ink) = (style::hex(style::SURFACE), style::hex(style::TEXT));
+    let rings = |c: Vec2, radii: [f32; 3]| {
+        for (r, color) in radii.into_iter().zip([surface, ink, surface]) {
+            draw_circle(c.x, c.y, r, color);
+        }
+    };
+    let Some((c, d)) = marker else {
+        rings(at, [GOAL_RING, 6.0, 2.5]);
+        return;
+    };
+    let base = c + 6.0 * d;
+    let wedge = [c + 21.0 * d, base + 10.0 * d.perp(), base - 10.0 * d.perp()];
+    let [tip, left, right] = wedge;
+    draw_triangle(tip, left, right, surface);
+    draw_triangle_lines(tip, left, right, 3.0, surface);
+    for p in wedge {
+        draw_circle(p.x, p.y, 1.5, surface);
+    }
+    draw_triangle(tip, left, right, style::hex(style::ACCENT));
+    rings(c, [11.0, 7.0, 3.0]);
 }
 
 /// A polyline in screen pixels: a white casing `casing` wide under a `width` line in `color`,
@@ -724,6 +787,106 @@ mod tests {
         assert_eq!(classify(false, Some(Fetch::Loading)), CellState::Loading);
         assert_eq!(classify(false, Some(Fetch::Failed)), CellState::Failed);
         assert_eq!(classify(false, None), CellState::NotRequested);
+    }
+
+    const WIDE: Vec2 = vec2(800.0, 600.0);
+    const SMALL: Vec2 = vec2(480.0, 360.0);
+
+    /// The real app's chrome at `screen` (`WIDE` or `SMALL`), with the Debug pill or, at the
+    /// window's usual place, the open debug window.
+    fn chrome(screen: Vec2, debug_open: bool) -> Vec<Rect> {
+        // At 480x360 the score pill moves out of the open window's way.
+        let (score_x, debug) = match (screen == WIDE, debug_open) {
+            (true, false) => (366.0, Rect::new(705.0, 12.0, 83.0, 32.0)),
+            (true, true) => (366.0, Rect::new(488.0, 12.0, 300.0, 348.0)),
+            (false, false) => (206.0, Rect::new(385.0, 12.0, 83.0, 32.0)),
+            (false, true) => (92.0, Rect::new(168.0, 12.0, 300.0, 206.0)),
+        };
+        let panel_y = if screen == WIDE { 480.0 } else { 226.0 };
+        vec![
+            Rect::new(12.0, 12.0, 58.0, 24.0),
+            Rect::new(score_x, 12.0, 68.0, 32.0),
+            Rect::new(screen.x - 314.0, screen.y - 18.0, 314.0, 18.0),
+            Rect::new(12.0, panel_y, 248.0, 108.0),
+            debug,
+        ]
+    }
+
+    #[test]
+    fn goal_marker_places_are_pinned() {
+        for (screen, debug_open, goal, want) in [
+            (WIDE, false, (2000.0, 300.0), Some((772.0, 300.0))),
+            (WIDE, false, (400.0, 2000.0), Some((400.0, 572.0))),
+            (WIDE, false, (400.0, -1000.0), Some((400.0, 72.0))),
+            (WIDE, false, (-600.0, 1300.0), Some((249.0, 451.0))),
+            (WIDE, false, (1400.0, 1300.0), Some((654.0, 554.0))),
+            (WIDE, true, (2000.0, 300.0), Some((460.0, 300.0))),
+            // Under the debug window: the marker stays on the near side.
+            (WIDE, true, (500.0, 340.0), Some((459.0, 324.0))),
+            (WIDE, false, (500.0, 200.0), None),
+            (SMALL, false, (2000.0, 180.0), Some((452.0, 180.0))),
+            (SMALL, false, (240.0, 1000.0), None),
+        ] {
+            let got = goal_marker(screen, goal.into(), &chrome(screen, debug_open));
+            let case = format!("{goal:?} at {screen}: {got:?}, want {want:?}");
+            assert_eq!(got.is_some(), want.is_some(), "{case}");
+            if let (Some((at, _)), Some(want)) = (got, want) {
+                let off = (at - Vec2::from(want)).abs();
+                assert!(off.max_element() <= 1.01, "{case}");
+            }
+        }
+        // The goal's centre shows, but the panel or the window edge would cut its ring.
+        for goal in [(69.0, 479.0), (2.0, 286.0)] {
+            let got = goal_marker(WIDE, goal.into(), &chrome(WIDE, false));
+            assert!(got.is_some(), "a cut ring at {goal:?}");
+        }
+        // A goal right at the centre has no direction to point in.
+        let over = [Rect::new(0.0, 0.0, 800.0, 600.0)];
+        assert_eq!(goal_marker(WIDE, WIDE / 2.0, &over), None);
+    }
+
+    #[test]
+    fn goal_marker_is_always_clear_and_points_at_the_goal() {
+        for (screen, debug_open) in [(WIDE, false), (WIDE, true), (SMALL, false), (SMALL, true)] {
+            let chrome = chrome(screen, debug_open);
+            let centre = screen / 2.0;
+            for angle in (0..360).step_by(5) {
+                for distance in [100.0, 200.0, 300.0, 600.0, 3000.0] {
+                    let goal = centre + distance * Vec2::from_angle((angle as f32).to_radians());
+                    let case = format!("{angle}° {distance} at {screen}, open {debug_open}");
+                    let shows = goal.cmpge(Vec2::splat(9.0)).all()
+                        && goal.cmplt(screen - 9.0).all()
+                        && !chrome.iter().any(|r| {
+                            let (x, y) = (r.x - 9.0..r.right() + 9.0, r.y - 9.0..r.bottom() + 9.0);
+                            x.contains(&goal.x) && y.contains(&goal.y)
+                        });
+                    let Some((at, direction)) = goal_marker(screen, goal, &chrome) else {
+                        let far = screen == WIDE && distance == 3000.0;
+                        assert!(!far, "{case}: a far goal has a marker at 800x600");
+                        continue;
+                    };
+                    assert!(!shows, "{case}: marked twice");
+                    let r = Rect::new(at.x - 28.0, at.y - 28.0, 56.0, 56.0);
+                    assert!(r.x >= 0.0 && r.y >= 0.0, "{case}: {at}");
+                    assert!(
+                        r.right() <= screen.x && r.bottom() <= screen.y,
+                        "{case}: {at}"
+                    );
+                    assert!(!chrome.iter().any(|c| c.overlaps(&r)), "{case}: {at}");
+                    let out = at.distance(centre);
+                    assert!(
+                        out >= 47.99 && out <= distance + 0.01,
+                        "{case}: {out} px out"
+                    );
+                    assert!(
+                        (goal - at).dot(direction) >= -0.01,
+                        "{case}: points away from the goal"
+                    );
+                    let aim = (goal - centre).normalize();
+                    assert!(direction.distance(aim) < 1e-3, "{case}: {direction}");
+                }
+            }
+        }
     }
 
     #[test]

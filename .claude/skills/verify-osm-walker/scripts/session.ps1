@@ -1,5 +1,5 @@
-# Drives one normal-mode app session. Run it ONLY through hidden.ps1, so the window and these
-# clicks live on the hidden desktop (EnumWindows and PostMessage see only the caller's desktop).
+# Drives one normal-mode app session. The window opens on the desktop this runs on:
+# the visible one, or the hidden one inside hidden.ps1.
 #
 # Usage (from the repo root):
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .claude\skills\verify-osm-walker\scripts\hidden.ps1 `

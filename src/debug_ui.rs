@@ -790,6 +790,7 @@ fn pathfind_page(
     graph: &StreetGraph,
 ) {
     col.heading("1 · Points");
+    col.gap(4.0);
     let button_w = ["Set start", "Set end", "Cancel"]
         .map(|l| button_width(l, ButtonKind::Secondary, col.measure))
         .into_iter()
@@ -830,6 +831,7 @@ fn pathfind_page(
 
     col.gap(12.0);
     col.heading("2 · Settings");
+    col.gap(4.0);
     let row = col.take(CONTROL_H);
     let line = ui::baseline(row.y + row.h / 2.0, BODY);
     let mut x = row.x;
@@ -852,6 +854,7 @@ fn pathfind_page(
 
     col.gap(12.0);
     col.heading("3 · Run");
+    col.gap(4.0);
     let mut labels = vec![("Start pathfind", ButtonKind::Primary)];
     if state.loading() {
         labels.push(("Cancel", ButtonKind::Secondary));
@@ -896,14 +899,22 @@ fn pathfind_page(
         }
     }
 
-    col.gap(12.0);
-    match col.buttons(&[
-        ("Clear path", ButtonKind::Secondary),
-        ("Clear all", ButtonKind::Secondary),
-    ]) {
-        Some(0) => state.clear_path(),
-        Some(_) => state.clear_all(),
-        None => {}
+    // "Clear all" first: "Clear path" comes and goes, and a second click on its place must not
+    // wipe the points.
+    let mut labels = Vec::new();
+    if state.run.is_some() || state.points.iter().any(Option::is_some) {
+        labels.push(("Clear all", ButtonKind::Secondary));
+    }
+    if state.run.is_some() {
+        labels.push(("Clear path", ButtonKind::Secondary));
+    }
+    if !labels.is_empty() {
+        col.gap(12.0);
+        match col.buttons(&labels) {
+            Some(0) => state.clear_all(),
+            Some(_) => state.clear_path(),
+            None => {}
+        }
     }
 
     col.gap(12.0);
@@ -922,7 +933,8 @@ fn pathfind_page(
     }
 }
 
-/// Returns whether "Load visible z14" was pressed; over `MAX_ON_SCREEN` tiles it is hidden.
+/// Returns whether "Load visible z14" was pressed; with no tile to load or over `MAX_ON_SCREEN`
+/// tiles it is hidden.
 /// `by_pathfind` is how many tiles pathfind requested this session.
 fn tiles_page(
     col: &mut Column,
@@ -960,18 +972,23 @@ fn tiles_page(
         &by_pathfind.to_string(),
     );
 
-    col.gap(12.0);
-    if let Some(n) = tiles.not_requested {
-        let label = format!("Load visible z14 ({n})");
-        col.buttons(&[(label.as_str(), ButtonKind::Secondary)])
-            .is_some()
-    } else {
-        let on_screen = tiles.on_screen;
-        col.wrapped(
-            &format!("Zoom in to load: {on_screen} tiles on screen, at most {MAX_ON_SCREEN}"),
-            style::TEXT_MUTED,
-        );
-        false
+    match tiles.not_requested {
+        Some(0) => false,
+        Some(n) => {
+            col.gap(12.0);
+            let label = format!("Load visible z14 ({n})");
+            col.buttons(&[(label.as_str(), ButtonKind::Secondary)])
+                .is_some()
+        }
+        None => {
+            col.gap(12.0);
+            let on_screen = tiles.on_screen;
+            col.wrapped(
+                &format!("Zoom in to load: {on_screen} tiles on screen, at most {MAX_ON_SCREEN}"),
+                style::TEXT_MUTED,
+            );
+            false
+        }
     }
 }
 
@@ -983,10 +1000,10 @@ mod tests {
 
     use crate::ui::tests::fake_measure;
 
-    /// The chrome around the window at `screen`, with the game panel showing a goal.
+    /// The chrome around the window at `screen`, with the game panel.
     fn chrome_at(screen: Vec2) -> (Chrome, Rect) {
         let corners = crate::ui::corners(screen, &fake_measure);
-        let panel = crate::game_panel::layout(screen, true, corners.attribution).card;
+        let panel = crate::game_panel::layout(screen, corners.attribution).card;
         let chrome = Chrome {
             pill: corners.debug,
             panel: Some(panel),
@@ -995,16 +1012,34 @@ mod tests {
         (chrome, corners.fps)
     }
 
+    /// The Pathfind state with the first `points` points set and, when `started`, after a press
+    /// on Start pathfind: a message with a point missing, else a loading run.
+    fn pathfind(points: usize, started: bool) -> Pathfind {
+        let mut state = Pathfind::default();
+        state.points[..points].fill(Some((0.5, 0.5)));
+        if started {
+            state.start(&StreetGraph::default(), &PathSettings::default());
+        }
+        state
+    }
+
     /// The open window's rect and controls on `page`, laid out twice so the card has its height.
-    fn laid_out(page: Page, filters_open: bool, screen: Vec2) -> (Rect, Vec<Rect>, Rect) {
+    fn laid_out(
+        page: Page,
+        filters_open: bool,
+        screen: Vec2,
+        pathfind: Pathfind,
+        not_requested: Option<usize>,
+    ) -> (Rect, Vec<Rect>, Rect) {
         let mut ui = DebugUi::load();
         ui.settings.page = page;
         ui.settings.filters_open = filters_open;
+        ui.pathfind = pathfind;
         ui.open = true;
         let (chrome, _) = chrome_at(screen);
         let graph = StreetGraph::default();
         let tiles = TileCounts {
-            not_requested: Some(12),
+            not_requested,
             ..TileCounts::default()
         };
         let input = Input {
@@ -1041,12 +1076,22 @@ mod tests {
 
     #[test]
     fn every_page_lays_out_inside_the_window() {
+        let mut cases = vec![(Page::Graph, 0, false, Some(12))];
+        cases.extend([Some(0), Some(1), None].map(|n| (Page::Tiles, 0, false, n)));
+        for points in 0..=2 {
+            cases.extend([false, true].map(|run| (Page::Pathfind, points, run, Some(12))));
+        }
         for screen in [vec2(800.0, 600.0), vec2(480.0, 360.0)] {
             let screen_rect = Rect::new(0.0, 0.0, screen.x, screen.y);
-            for page in Page::ALL {
+            for &(page, points, run, to_load) in &cases {
                 for filters_open in [false, true] {
-                    let case = format!("{page:?} filters {filters_open} at {screen}");
-                    let (rect, controls, clip) = laid_out(page, filters_open, screen);
+                    let case = format!(
+                        "{page:?} filters {filters_open} at {screen}, {points} points, run {run}, \
+                         to load {to_load:?}"
+                    );
+                    let state = pathfind(points, run);
+                    let (rect, controls, clip) =
+                        laid_out(page, filters_open, screen, state, to_load);
                     assert!(screen_rect.contains(rect.point()), "{case}");
                     assert!(
                         rect.right() <= screen.x && rect.bottom() <= screen.y,
@@ -1080,10 +1125,102 @@ mod tests {
     #[test]
     fn open_filters_add_switches() {
         let screen = vec2(800.0, 600.0);
-        let closed = laid_out(Page::Graph, false, screen).1.len();
-        let open = laid_out(Page::Graph, true, screen).1.len();
+        let count = |open| {
+            let state = Pathfind::default();
+            laid_out(Page::Graph, open, screen, state, Some(0)).1.len()
+        };
         // Every level and class gets a switch, plus All and None per section.
-        assert_eq!(open - closed, 3 + RoadClass::ALL.len() + 3 * 2);
+        assert_eq!(count(true) - count(false), 3 + RoadClass::ALL.len() + 3 * 2);
+    }
+
+    #[test]
+    fn pathfind_page_is_pinned() {
+        let screen = vec2(800.0, 600.0);
+        let rows = |points| {
+            let (rect, controls, _) =
+                laid_out(Page::Pathfind, false, screen, pathfind(points, false), None);
+            // After the close button and the tabs.
+            let ys: Vec<f32> = controls[2..].iter().map(|r| r.y).collect();
+            (rect, ys)
+        };
+        // Set start, Set end, Snap, Tile limit, Start pathfind, (Clear all,) Filters.
+        assert_eq!(
+            rows(0),
+            (
+                Rect::new(488.0, 12.0, 300.0, 348.0),
+                vec![124.0, 160.0, 220.0, 220.0, 280.0, 320.0]
+            )
+        );
+        for points in [1, 2] {
+            assert_eq!(
+                rows(points),
+                (
+                    Rect::new(488.0, 12.0, 300.0, 388.0),
+                    vec![124.0, 160.0, 220.0, 220.0, 280.0, 320.0, 360.0]
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn clear_buttons_show_only_with_something_to_clear() {
+        let screen = vec2(800.0, 600.0);
+        let away = vec2(-1.0, -1.0);
+        let controls = |state| laid_out(Page::Pathfind, false, screen, state, None).1;
+        let bare = controls(pathfind(0, false)).len();
+        let mut picking = Pathfind::default();
+        picking.toggle_pick(End::Start);
+        assert_eq!(controls(picking).len(), bare, "picking alone");
+        assert_eq!(controls(pathfind(1, false)).len(), bare + 1, "Clear all");
+        // A message alone is a run.
+        assert_eq!(controls(pathfind(0, true)).len(), bare + 2, "both");
+
+        let mut ui = open_on(Page::Pathfind, false);
+        ui.pathfind = pathfind(2, true);
+        ui.pathfind.cancel();
+        let before = frame(&mut ui, away, false, 0.0);
+        let [clear_all, clear_path, _filters] = before[7..] else {
+            panic!("{before:?}");
+        };
+        assert_eq!((clear_all.x, clear_all.y), (500.0, clear_path.y));
+        assert!(clear_path.x > clear_all.right());
+
+        frame(&mut ui, clear_path.center(), true, 0.0);
+        assert!(ui.pathfind.run.is_none());
+        let after = frame(&mut ui, away, false, 0.0);
+        assert_eq!(after.len(), bare + 1);
+        // Only the run's lines above it are gone.
+        assert_eq!(
+            after[7],
+            Rect {
+                y: 320.0,
+                ..clear_all
+            }
+        );
+        // A second click on the same place keeps the points.
+        frame(&mut ui, clear_path.center(), true, 0.0);
+        assert!(ui.pathfind.points.iter().all(Option::is_some));
+
+        // It may have opened Filters, which `frame` lays out at another size.
+        ui.settings.filters_open = false;
+        frame(&mut ui, after[7].center(), true, 0.0);
+        assert_eq!(ui.pathfind.points, [None, None]);
+        assert_eq!(frame(&mut ui, away, false, 0.0).len(), bare);
+    }
+
+    #[test]
+    fn load_visible_shows_only_with_tiles_to_load() {
+        let screen = vec2(800.0, 600.0);
+        let tiles = |to_load| {
+            let state = Pathfind::default();
+            let (rect, controls, _) = laid_out(Page::Tiles, false, screen, state, to_load);
+            (rect.bottom(), controls.len())
+        };
+        // Close, tabs and "Show tiles".
+        assert_eq!(tiles(Some(0)), (286.0, 3));
+        assert_eq!(tiles(Some(1)), (326.0, 4));
+        let (bottom, controls) = tiles(None);
+        assert!(bottom > 286.0 && controls == 3, "{bottom}");
     }
 
     #[test]

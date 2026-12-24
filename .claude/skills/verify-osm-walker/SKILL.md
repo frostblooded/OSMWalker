@@ -1,6 +1,6 @@
 ---
 name: verify-osm-walker
-description: Drive the real OSM Walker desktop app (Rust/macroquad, 800x600 window) on a hidden Windows desktop and capture proof - smoke screenshots, bench PNGs and stats, clicks on the game panel or debug UI with the settings files they write. Use to prove a change to drawing, the window, input, the game panel, the debug UI, the walker, smoke or bench mode works in the real app, not only in cargo test.
+description: Drive the real OSM Walker desktop app (Rust/macroquad, 800x600 window) and capture proof - smoke screenshots, bench PNGs and stats, clicks on the game panel or debug UI with the settings files they write. Use to prove a change to drawing, the window, input, the game panel, the debug UI, the walker, smoke or bench mode works in the real app, not only in cargo test.
 ---
 
 # Verify OSM Walker
@@ -12,7 +12,7 @@ The app is a single desktop window. There is no web UI, API or CLI surface. Thre
 - **Bench mode** (`OSM_WALKER_BENCH=<txt>`): flies zoom 2 to 19 around the spawn, writes frame stats to the file and `<stem>_z13.png`, `_z14.5.png`, `_z16.png`, `_z18.png` next to it, exits 0. Add `OSM_WALKER_BENCH_OVERLAY=1` (debug build) to force the street-graph overlay on.
 - **Session** (`scripts/session.ps1`): normal mode, with posted mouse clicks at window pixels. Its proof is files and the exit state, not pixels. Screenshots of a normal-mode window come out all black (PrintWindow can't read the OpenGL surface on a hidden desktop). Smoke and bench mode hide the game panel and the debug UI, so clicks on them can only be proven by the files they write: `settings.json` (game panel) and `debug_config.json` (debug UI).
 
-**Never open the window on the user's screen.** The user works while agents run, and the window steals focus. Run every app launch, `cargo run`, bench, `cargo frames` and `$env:OSM_WALKER_WINDOW_TESTS="1"; cargo test --test live` through `scripts/hidden.ps1`. Never start `osm_walker.exe`, or a copy of it, directly, not even in the background. Call `hidden.ps1` with `&` from the PowerShell tool, so no new console starts, and never start `powershell.exe` or another console program from the Bash tool: it opens a console window in front of the user's apps.
+App and console windows may open on the user's screen, from any tool (the user allowed it on 2026-12-24). `scripts/hidden.ps1` is optional: it runs a command on a separate invisible desktop, where the real mouse and keyboard can't disturb a run. The commands below use it for that and for its log; every one also works without it.
 
 All commands below run from the repo root in PowerShell. Every run writes its evidence to `target\verify\<run>\` (gitignored). Pick a new `<run>` name each time, such as `20261220-show-path`.
 
@@ -70,7 +70,7 @@ Window landmarks (800x600, from `src/game_panel.rs`, `src/debug_ui.rs`, `tests/l
 |---|---|---|
 | Game panel "Path" switch (label and switch, x 160-248, y 544-576) | `220,560` | toggles the route; writes `settings.json` |
 | Game panel camera "Free" / "Follow" cell | `118,560` / `57,560` | selects that camera; writes `settings.json` (Follow snaps back to the player) |
-| Game panel goal text row (y 459-483) | `40,472` | nothing (no file written) |
+| Game panel goal text row (y 512-536) | `40,524` | nothing (no file written) |
 | Map centre | `400,300` | nothing after spawn while following (a drag there pans in Free) |
 | "Debug" pill (debug build) | `766,16` | opens the debug window in its place (x 488-788 from y 12); the pill hides while it is open |
 | Debug window close (X) | `762,38` | closes the window |
@@ -105,8 +105,11 @@ Never kill by process name: the user may have their own window open. Leave `targ
 ## Helpers
 
 - `scripts/hidden.ps1 -Cmd "<cmd.exe command>" -Log <file> [-Cwd <dir>]`: runs the command on the hidden desktop `osm-walker-verify`, writes its stdout and stderr to the log, prints the log, and exits with the command's code.
-- `scripts/session.ps1 -Out <dir> -Steps "<steps>" [-Exe target\release\osm_walker.exe]`: the normal-mode click driver above. Run it only inside `hidden.ps1`: EnumWindows and PostMessage only reach windows on the caller's desktop, so from the visible desktop it finds no window.
-- The full window test suite, also hidden:
+- `scripts/session.ps1 -Out <dir> -Steps "<steps>" [-Exe target\release\osm_walker.exe]`: the normal-mode click driver above. It opens the app on the desktop it runs on: the visible one, or the hidden one inside `hidden.ps1`.
+- `scripts/check.ps1 [-Window all | "<live test names>"] [-Out <dir>]`: fmt, clippy with warnings as errors, and `cargo test`, each with its time and result; full logs in `-Out` (`target\verify\check`). Names run only those window tests, `all` runs every one.
+- `scripts/shots.ps1 -Out <dir> -Shots "<name>[:<ui page>[:earn]],..." [-Jobs 4]`: takes several smoke shots at once. Use it for more than one shot, for example `-Shots "p1:panel,g:graph,t:tiles,e:panel:earn"`.
+- In every mode the app prints `player spawned` to stderr when he spawns: wait for that line instead of a fixed time. `OSM_WALKER_NEAR_GOAL=1` picks goals within 50 m, so an arrival takes seconds.
+- The full window test suite:
 
 ```powershell
 & .claude\skills\verify-osm-walker\scripts\hidden.ps1 -Log target\verify\<run>\live.log -Cmd "set OSM_WALKER_WINDOW_TESTS=1&& cargo test --test live"

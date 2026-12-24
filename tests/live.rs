@@ -1,8 +1,10 @@
 //! Tests against the real OpenFreeMap servers and the real window app. They need network access.
 //! The window tests are skipped unless `OSM_WALKER_WINDOW_TESTS=1`, so a plain `cargo test` opens no window.
 
-use std::path::PathBuf;
-use std::process::Command;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use macroquad::texture::Image;
@@ -29,6 +31,78 @@ fn fresh_dir(name: &str) -> PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+/// `fresh_dir` with the start area's z14 tiles copied from this repo's own cache, when it has
+/// them, so the app needn't download them again.
+fn seeded_dir(name: &str) -> PathBuf {
+    let dir = fresh_dir(name);
+    for x in 9249..=9257 {
+        for y in 6035..=6042 {
+            let tile = TileId { z: 14, x, y };
+            let to = cache_path(&dir.join("cache/tiles"), tile);
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            let _ = std::fs::copy(cache_path(Path::new("cache/tiles"), tile), to);
+        }
+    }
+    dir
+}
+
+/// The app in normal mode, killed when dropped.
+struct App {
+    child: Child,
+    spawned: Receiver<()>,
+}
+
+impl App {
+    fn start(dir: &Path, env: &[(&str, &str)]) -> App {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_osm_walker"))
+            .current_dir(dir)
+            .env_remove("OSM_WALKER_SMOKE_SCREENSHOT")
+            .env_remove("OSM_WALKER_BENCH")
+            .envs(env.iter().copied())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let lines = BufReader::new(child.stderr.take().unwrap()).lines();
+        let (sender, spawned) = channel();
+        std::thread::spawn(move || {
+            for line in lines.map_while(Result::ok) {
+                eprintln!("{line}");
+                if line == "player spawned" {
+                    let _ = sender.send(());
+                }
+            }
+        });
+        App { child, spawned }
+    }
+
+    /// Waits until the player has spawned and the panel and first map frames are drawn.
+    fn wait_spawned(&self) {
+        let spawned = self.spawned.recv_timeout(Duration::from_secs(60));
+        spawned.expect("the player did not spawn");
+        std::thread::sleep(Duration::from_secs(1));
+    }
+
+    fn assert_running(&mut self) {
+        let exited = self.child.try_wait().unwrap();
+        assert!(exited.is_none(), "app exited early with {exited:?}");
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Runs the app in `dir` until the player has spawned and 2 s more, then stops it.
+fn run_in(dir: &Path) {
+    let mut app = App::start(dir, &[]);
+    app.wait_spawned();
+    std::thread::sleep(Duration::from_secs(2));
+    app.assert_running();
 }
 
 #[test]
@@ -96,6 +170,14 @@ fn app_renders_streets_in_a_window() {
     // The view is centred on the player, whose marker is an accent blue dot (r7) in the middle.
     let player = player_pixels(&image, 6, 20);
     assert!(player >= 40, "only {player} player pixels at the centre");
+    // The goal's ring or edge marker; nothing else in plain smoke has its
+    // colour. About 100 pixels, but the window edge can cut off most of a ring.
+    let goal = image
+        .get_image_data()
+        .iter()
+        .filter(|pixel| close(pixel, osm_walker::style::TEXT, 8))
+        .count();
+    assert!(goal >= 15, "only {goal} goal mark pixels");
 }
 
 /// Debug builds only: with `OSM_WALKER_SMOKE_UI` naming a page, the hand-drawn debug window is in
@@ -172,7 +254,11 @@ fn smoke_spawns_the_player_at_a_random_node() {
         Image::from_file_with_format(&bytes, None).unwrap()
     };
 
-    let (a, b) = (shoot("a.png"), shoot("b.png"));
+    let (a, b) = std::thread::scope(|s| {
+        let a = s.spawn(|| shoot("a.png"));
+        let b = shoot("b.png");
+        (a.join().unwrap(), b)
+    });
     assert!(player_pixels(&a, 6, 20) >= 40 && player_pixels(&b, 6, 20) >= 40);
     assert!(
         a.get_image_data() != b.get_image_data(),
@@ -222,18 +308,10 @@ fn app_keeps_running_in_normal_mode() {
     if !window_tests_enabled() {
         return;
     }
-    let mut child = Command::new(env!("CARGO_BIN_EXE_osm_walker"))
-        .env_remove("OSM_WALKER_SMOKE_SCREENSHOT")
-        .env_remove("OSM_WALKER_BENCH")
-        .spawn()
-        .unwrap();
-
+    let mut app = App::start(&seeded_dir("normal"), &[]);
+    app.wait_spawned();
     std::thread::sleep(Duration::from_secs(5));
-    let exited = child.try_wait().unwrap();
-    let _ = child.kill();
-    let _ = child.wait();
-
-    assert!(exited.is_none(), "app exited early with {exited:?}");
+    app.assert_running();
 }
 
 /// Debug builds only: the debug window's `debug_config.json` (in the working directory) is read at
@@ -245,52 +323,39 @@ fn debug_config_is_written_only_on_change() {
     if !window_tests_enabled() {
         return;
     }
-    let run_in = |dir: &std::path::Path| {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_osm_walker"))
-            .current_dir(dir)
-            .env_remove("OSM_WALKER_SMOKE_SCREENSHOT")
-            .env_remove("OSM_WALKER_BENCH")
-            .spawn()
-            .unwrap();
-        std::thread::sleep(Duration::from_secs(5));
-        let exited = child.try_wait().unwrap();
-        let _ = child.kill();
-        let _ = child.wait();
-        assert!(exited.is_none(), "app exited early with {exited:?}");
-    };
-
-    let missing = fresh_dir("debug_config_missing");
-    run_in(&missing);
-    assert!(!missing.join("debug_config.json").exists());
-
-    let corrupt = fresh_dir("debug_config_corrupt");
-    let text = "{\"show_graph\": true, \"levels\": {\"Bridge\": ";
-    std::fs::write(corrupt.join("debug_config.json"), text).unwrap();
-    run_in(&corrupt);
-    assert_eq!(
-        std::fs::read_to_string(corrupt.join("debug_config.json")).unwrap(),
-        text
-    );
-
-    // The Pathfind page's saved settings load without counting as a change.
-    let pathfind = fresh_dir("debug_config_pathfind");
-    let text = "{\"page\": \"Pathfind\", \"pathfind\": {\"snap_m\": 12.5, \"classes\": {\"Steps\": false}}}";
-    std::fs::write(pathfind.join("debug_config.json"), text).unwrap();
-    run_in(&pathfind);
-    assert_eq!(
-        std::fs::read_to_string(pathfind.join("debug_config.json")).unwrap(),
-        text
-    );
-
-    // Same for the Tiles page with its overlay on (drawn every frame, so it must not panic).
-    let tiles = fresh_dir("debug_config_tiles");
-    let text = "{\"page\":\"Tiles\",\"show_tiles\":true}";
-    std::fs::write(tiles.join("debug_config.json"), text).unwrap();
-    run_in(&tiles);
-    assert_eq!(
-        std::fs::read_to_string(tiles.join("debug_config.json")).unwrap(),
-        text
-    );
+    // The seeded config (None: no file); each must be unchanged after a run.
+    let cases = [
+        ("debug_config_missing", None),
+        (
+            "debug_config_corrupt",
+            Some(r#"{"show_graph": true, "levels": {"Bridge": "#),
+        ),
+        // The Pathfind page's saved settings load without counting as a change.
+        (
+            "debug_config_pathfind",
+            Some(
+                r#"{"page": "Pathfind", "pathfind": {"snap_m": 12.5, "classes": {"Steps": false}}}"#,
+            ),
+        ),
+        // Same for the Tiles page with its overlay on (drawn every frame, so it must not panic).
+        (
+            "debug_config_tiles",
+            Some(r#"{"page":"Tiles","show_tiles":true}"#),
+        ),
+    ];
+    std::thread::scope(|s| {
+        for (name, text) in cases {
+            s.spawn(move || {
+                let config = seeded_dir(name).join("debug_config.json");
+                if let Some(text) = text {
+                    std::fs::write(&config, text).unwrap();
+                }
+                run_in(config.parent().unwrap());
+                let after = std::fs::read_to_string(&config).ok();
+                assert_eq!(after.as_deref(), text, "{name}");
+            });
+        }
+    });
 }
 
 /// The game panel's `settings.json` and the player's `save.json` (in the working directory, all
@@ -302,23 +367,8 @@ fn settings_and_save_are_written_only_on_change() {
     if !window_tests_enabled() {
         return;
     }
-    let run_in = |dir: &std::path::Path| {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_osm_walker"))
-            .current_dir(dir)
-            .env_remove("OSM_WALKER_SMOKE_SCREENSHOT")
-            .env_remove("OSM_WALKER_BENCH")
-            .spawn()
-            .unwrap();
-        // Long enough for the player to spawn and the panel to draw.
-        std::thread::sleep(Duration::from_secs(15));
-        let exited = child.try_wait().unwrap();
-        let _ = child.kill();
-        let _ = child.wait();
-        assert!(exited.is_none(), "app exited early with {exited:?}");
-    };
-
     // Each run's seeded settings and save (None: no file), and the money the save starts with.
-    for (name, settings, save, money) in [
+    let cases = [
         ("settings_missing", None, None, 0),
         (
             "settings_corrupt",
@@ -338,22 +388,27 @@ fn settings_and_save_are_written_only_on_change() {
             None,
             0,
         ),
-    ] {
-        let dir = fresh_dir(name);
-        for (file, text) in [("settings.json", settings), ("save.json", save)] {
-            if let Some(text) = text {
-                std::fs::write(dir.join(file), text).unwrap();
-            }
+    ];
+    std::thread::scope(|s| {
+        for (name, settings, save, money) in cases {
+            s.spawn(move || {
+                let dir = seeded_dir(name);
+                for (file, text) in [("settings.json", settings), ("save.json", save)] {
+                    if let Some(text) = text {
+                        std::fs::write(dir.join(file), text).unwrap();
+                    }
+                }
+                run_in(&dir);
+                let read = |file| std::fs::read_to_string(dir.join(file)).ok();
+                assert_eq!(read("settings.json").as_deref(), settings, "{name}");
+                let after = read("save.json");
+                assert!(
+                    after.as_deref() == save || after.as_deref().is_some_and(|t| earned(t, money)),
+                    "{name}: save.json is {after:?}"
+                );
+            });
         }
-        run_in(&dir);
-        let read = |file| std::fs::read_to_string(dir.join(file)).ok();
-        assert_eq!(read("settings.json").as_deref(), settings, "{name}");
-        let after = read("save.json");
-        assert!(
-            after.as_deref() == save || after.as_deref().is_some_and(|t| earned(t, money)),
-            "{name}: save.json is {after:?}"
-        );
-    }
+    });
 }
 
 /// Whether `text` is the pretty save of `from` € plus 10 € for each of one or more arrivals.
@@ -391,11 +446,14 @@ fn smoke_ui_shows_the_score_pill_and_never_writes_the_save() {
     if !window_tests_enabled() {
         return;
     }
-    // One dir for every run, so they share its tile cache.
-    let dir = fresh_dir("score_pill");
-    let save = dir.join("save.json");
-    let shot = |name: &str, env: &[(&str, &str)]| {
-        let path = dir.join(name);
+    // Each run has its own dir, so they can run at once; `seeded` is its save, if any.
+    let shot = |name: &str, seeded: Option<&str>, env: &[(&str, &str)]| {
+        let dir = seeded_dir(&format!("score_pill_{name}"));
+        let save = dir.join("save.json");
+        if let Some(text) = seeded {
+            std::fs::write(&save, text).unwrap();
+        }
+        let path = dir.join("screen.png");
         let mut app = Command::new(env!("CARGO_BIN_EXE_osm_walker"));
         app.current_dir(&dir)
             .env("OSM_WALKER_SMOKE_SCREENSHOT", &path)
@@ -407,28 +465,38 @@ fn smoke_ui_shows_the_score_pill_and_never_writes_the_save() {
         }
         let status = app.status().unwrap();
         assert!(status.success(), "{name}: app exited with {status}");
+        let after = std::fs::read_to_string(&save).ok();
+        assert_eq!(
+            after.as_deref(),
+            seeded,
+            "{name}: a smoke run wrote the save"
+        );
         let bytes = std::fs::read(&path).unwrap();
         Image::from_file_with_format(&bytes, None).unwrap()
     };
     use osm_walker::style::{ACCENT_STRONG, ACCENT_TINT, SURFACE};
 
+    let seeded = Some("{\"money\":12345}");
+    let panel = ("OSM_WALKER_SMOKE_UI", "panel");
+    let (a, b) = std::thread::scope(|s| {
+        let a = s.spawn(|| shot("a", None, &[panel]));
+        let b = s.spawn(|| shot("b", seeded, &[panel, ("OSM_WALKER_SMOKE_EARN", "1")]));
+        // Plain smoke: only the save matters.
+        shot("c", seeded, &[]);
+        (a.join().unwrap(), b.join().unwrap())
+    });
+
     // (A) No save: "0 €" in the 68 wide pill at x 366..434, y 12..44; its top padding is white.
-    let a = shot("a.png", &[("OSM_WALKER_SMOKE_UI", "panel")]);
     let white = share_close(&a, 374..426, 14..17, SURFACE, 16);
     assert!(white >= 0.8, "only {white} of the pill's top is white");
-    assert!(!save.exists(), "a smoke UI shot wrote the save");
+    // The game panel's card is 108 high: its top padding is white, the map above it is not.
+    let card = share_close(&a, 24..248, 482..490, SURFACE, 4);
+    assert!(card >= 0.95, "only {card} of the panel's top is white");
+    let above = share_close(&a, 24..248, 440..470, SURFACE, 4);
+    assert!(above < 0.9, "{above} of the map above the panel is white");
 
     // (B) 12345 € widens the pill to 87 (x 357..444); the arrival frozen at 0.6 s tints it, and
     // the chip over the player (centre 400, 300) is at y 237..261.
-    let seeded = "{\"money\":12345}";
-    std::fs::write(&save, seeded).unwrap();
-    let b = shot(
-        "b.png",
-        &[
-            ("OSM_WALKER_SMOKE_UI", "panel"),
-            ("OSM_WALKER_SMOKE_EARN", "1"),
-        ],
-    );
     for xs in [359..362, 439..442] {
         let tint = share_close(&b, xs.clone(), 20..36, ACCENT_TINT, 12);
         assert!(tint >= 0.8, "only {tint} of x {xs:?} is the arrival tint");
@@ -442,11 +510,6 @@ fn smoke_ui_shows_the_score_pill_and_never_writes_the_save() {
     );
     let chip = share_close(&b, 380..420, 239..242, ACCENT_TINT, 12);
     assert!(chip >= 0.8, "only {chip} of the chip's top is its fill");
-    assert_eq!(std::fs::read_to_string(&save).unwrap(), seeded);
-
-    // (C) Plain smoke.
-    shot("c.png", &[]);
-    assert_eq!(std::fs::read_to_string(&save).unwrap(), seeded);
 }
 
 /// Normal mode reads the money in `save.json` and, when the player first reaches a goal, writes it
@@ -456,28 +519,20 @@ fn normal_mode_saves_ten_euros_per_goal_reached() {
     if !window_tests_enabled() {
         return;
     }
-    let dir = fresh_dir("save_earn");
+    let dir = seeded_dir("save_earn");
     let save = dir.join("save.json");
     let seeded = "{\"money\":120}";
     std::fs::write(&save, seeded).unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_osm_walker"))
-        .current_dir(&dir)
-        .env_remove("OSM_WALKER_SMOKE_SCREENSHOT")
-        .env_remove("OSM_WALKER_BENCH")
-        .spawn()
-        .unwrap();
-    // Spawn plus a walk to a random goal up to a few km away at 10 m/s.
-    let deadline = std::time::Instant::now() + Duration::from_secs(600);
+    let mut app = App::start(&dir, &[("OSM_WALKER_NEAR_GOAL", "1")]);
+    // Spawn plus a walk to a goal within 50 m (a few times that by road) at 10 m/s.
+    let deadline = std::time::Instant::now() + Duration::from_secs(120);
     let mut text = seeded.to_string();
     while text == seeded && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(100));
-        if let Some(status) = child.try_wait().unwrap() {
-            panic!("app exited early with {status}");
-        }
+        app.assert_running();
         text = std::fs::read_to_string(&save).unwrap_or_default();
     }
-    let _ = child.kill();
-    let _ = child.wait();
+    drop(app);
     assert_eq!(
         text, "{\n  \"money\": 130\n}\n",
         "no arrival saved in time?"
@@ -511,44 +566,142 @@ fn type_chars(pid: u32, text: &str) {
 /// needs focus).
 #[cfg(windows)]
 fn post_to_window(pid: u32, messages: &[(u32, usize, i32)]) {
-    let posts: String = messages
-        .iter()
-        .map(|(m, w, l)| {
-            format!("[void][W]::PostMessage($h, {m}, [IntPtr]{w}, [IntPtr]{l})\nStart-Sleep -Milliseconds 200\n")
-        })
-        .collect();
-    let script = format!(
-        r#"Add-Type @'
-using System; using System.Runtime.InteropServices;
-public static class W {{
-  public delegate bool P(IntPtr h, IntPtr l);
-  [DllImport("user32.dll")] public static extern bool EnumWindows(P p, IntPtr l);
-  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
-  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-  public static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n);
-  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
-  public static IntPtr Find(uint pid) {{
-    IntPtr r = IntPtr.Zero;
-    EnumWindows((h, l) => {{ uint p; GetWindowThreadProcessId(h, out p);
-      var t = new System.Text.StringBuilder(64); GetWindowText(h, t, 64);
-      if (p == pid && t.ToString() == "OSM Walker") {{ r = h; return false; }} return true; }}, IntPtr.Zero);
-    return r;
-  }}
-}}
-'@
-$h = [W]::Find({pid})
-if ($h -eq [IntPtr]::Zero) {{ exit 2 }}
-{posts}Start-Sleep -Milliseconds 300
-"#
-    );
-    let status = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .status()
+    use std::ptr::{null, null_mut};
+    type Handle = *mut std::ffi::c_void;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn FindWindowExW(
+            parent: Handle,
+            after: Handle,
+            class: *const u16,
+            title: *const u16,
+        ) -> Handle;
+        fn GetWindowThreadProcessId(window: Handle, pid: *mut u32) -> u32;
+        fn PostMessageW(window: Handle, message: u32, w: usize, l: isize) -> i32;
+    }
+
+    let title: Vec<u16> = "OSM Walker\0".encode_utf16().collect();
+    let find = || {
+        let mut window = null_mut();
+        loop {
+            // SAFETY: `title` is NUL-terminated and outlives the call; null means any.
+            window = unsafe { FindWindowExW(null_mut(), window, null(), title.as_ptr()) };
+            let mut owner = 0;
+            // SAFETY: `owner` is a valid u32 to write to; a stale handle only fails the call.
+            unsafe { GetWindowThreadProcessId(window, &mut owner) };
+            if window.is_null() || owner == pid {
+                return window;
+            }
+        }
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let mut window = find();
+    while window.is_null() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+        window = find();
+    }
+    assert!(!window.is_null(), "the app opened no window");
+    for &(message, w, l) in messages {
+        // SAFETY: these mouse and key messages carry plain numbers, no pointers.
+        let posted = unsafe { PostMessageW(window, message, w, l as isize) };
+        assert!(posted != 0, "could not post to the app window");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+}
+
+/// Lets the app's HTTPS downloads through `listener` (its `HTTPS_PROXY`). Until this runs they
+/// wait in the backlog, so a smoke run can't finish before the test has moved the mouse.
+#[cfg(windows)]
+fn serve_proxy(listener: std::net::TcpListener) {
+    use std::io::{Read, Write, copy};
+    use std::net::TcpStream;
+
+    std::thread::spawn(move || {
+        for app in listener.incoming() {
+            std::thread::spawn(move || {
+                let mut app = app.unwrap();
+                // "CONNECT host:port HTTP/1.1" and headers, up to the blank line.
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0];
+                    app.read_exact(&mut byte).unwrap();
+                    head.push(byte[0]);
+                }
+                let head = String::from_utf8(head).unwrap();
+                let mut server = TcpStream::connect(head.split(' ').nth(1).unwrap()).unwrap();
+                app.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
+                let (mut from, mut to) = (app.try_clone().unwrap(), server.try_clone().unwrap());
+                std::thread::spawn(move || copy(&mut from, &mut to));
+                let _ = copy(&mut server, &mut app);
+            });
+        }
+    });
+}
+
+/// With the mouse on the camera control, its "Camera" tooltip is drawn just above the panel's
+/// card, not over the goal name. The same shot has Path off: no route, goal ring or edge marker.
+#[cfg(windows)]
+#[test]
+fn camera_tooltip_sits_above_the_panel_and_path_off_hides_the_guide() {
+    if !window_tests_enabled() {
+        return;
+    }
+    use osm_walker::style::{ACCENT, TEXT};
+
+    let dir = fresh_dir("camera_tooltip");
+    std::fs::write(dir.join("settings.json"), "{\"show_path\":false}").unwrap();
+    let screenshot = dir.join("screen.png");
+    let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_osm_walker"))
+        .current_dir(&dir)
+        .env("OSM_WALKER_SMOKE_SCREENSHOT", &screenshot)
+        .env("OSM_WALKER_SMOKE_UI", "panel")
+        .env(
+            "HTTPS_PROXY",
+            format!("http://{}", proxy.local_addr().unwrap()),
+        )
+        .env_remove("NO_PROXY")
+        .env_remove("OSM_WALKER_SMOKE_EARN")
+        .env_remove("OSM_WALKER_BENCH")
+        .spawn()
         .unwrap();
-    assert!(
-        status.success(),
-        "could not post to the app window: {status}"
-    );
+    let moved = std::panic::catch_unwind(|| {
+        post_to_window(child.id(), &[(0x200, 0, (560 << 16) | 88)]);
+    });
+    serve_proxy(proxy);
+    let status = child.wait().unwrap();
+    if let Err(panic) = moved {
+        std::panic::resume_unwind(panic);
+    }
+    assert!(status.success(), "app exited with {status}");
+
+    let bytes = std::fs::read(&screenshot).unwrap();
+    let image = Image::from_file_with_format(&bytes, None).unwrap();
+    // 62 wide around x 88, y 452..476; the card starts at 480. Its rows above and below the word.
+    for ys in [453..456, 472..475] {
+        let dark = share_close(&image, 63..113, ys.clone(), TEXT, 8);
+        assert!(dark >= 0.95, "only {dark} of y {ys:?} is the tooltip");
+    }
+    let gap = share_close(&image, 63..113, 477..479, TEXT, 8);
+    assert!(gap < 0.1, "{gap} of the gap over the card is tooltip");
+
+    // The map clear of the chrome (panel and tooltip, pills, attribution).
+    let on_map = |x: i32, y: i32| (45..450).contains(&y) || (270..480).contains(&x) && y >= 45;
+    let data = image.get_image_data();
+    let count = |rgb, off_player: i32| {
+        (0..data.len())
+            .filter(|&i| {
+                let (x, y) = ((i % image.width()) as i32, (i / image.width()) as i32);
+                on_map(x, y)
+                    && (x - 400).pow(2) + (y - 300).pow(2) >= off_player.pow(2)
+                    && close(&data[i], rgb, 8)
+            })
+            .count()
+    };
+    let (goal, route) = (count(TEXT, 0), count(ACCENT, 24));
+    assert!(goal < 10, "{goal} goal mark pixels with Path off");
+    assert!(route < 20, "{route} route pixels with Path off");
 }
 
 /// The debug window in the real app: the Debug pill opens it, a tab switches the page and saves
@@ -559,67 +712,54 @@ fn debug_window_tabs_and_number_field_keys() {
     if !window_tests_enabled() {
         return;
     }
-    let dir = fresh_dir("debug_window_keys");
+    let dir = seeded_dir("debug_window_keys");
     let config = dir.join("debug_config.json");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_osm_walker"))
-        .current_dir(&dir)
-        .env_remove("OSM_WALKER_SMOKE_SCREENSHOT")
-        .env_remove("OSM_WALKER_BENCH")
-        .spawn()
-        .unwrap();
-    std::thread::sleep(Duration::from_secs(8));
+    let mut app = App::start(&dir, &[]);
+    app.wait_spawned();
     let read = || std::fs::read_to_string(&config).ok();
     let snap = |text: &str| {
         let json: serde_json::Value = serde_json::from_str(text).unwrap();
         json["pathfind"]["snap_m"].as_f64()
     };
-    let pid = child.id();
+    let pid = app.child.id();
 
-    let result = std::panic::catch_unwind(|| {
-        // The Debug pill top right; opening is not a saved setting.
-        click_window(pid, (766, 16));
-        assert_eq!(read(), None, "opening the window wrote the config");
-        // The Pathfind tab.
-        click_window(pid, (638, 76));
-        let text = read().expect("a tab click saves the page");
-        assert!(text.contains("\"page\": \"Pathfind\""), "{text}");
-        assert_eq!(snap(&text), Some(25.0));
+    // The Debug pill top right; opening is not a saved setting.
+    click_window(pid, (766, 16));
+    assert_eq!(read(), None, "opening the window wrote the config");
+    // The Pathfind tab.
+    click_window(pid, (638, 76));
+    let text = read().expect("a tab click saves the page");
+    assert!(text.contains("\"page\": \"Pathfind\""), "{text}");
+    assert_eq!(snap(&text), Some(25.0));
 
-        // The Snap field: "Snap" then the 52 px field, on the "2 · Settings" row (y 208..236).
-        let field = (564, 222);
-        click_window(pid, field);
-        type_chars(pid, "7");
-        press_key(pid, 0x1b, 0x01);
-        assert_eq!(
-            read().as_deref(),
-            Some(text.as_str()),
-            "Esc saved the field"
-        );
-        // Esc left the field: a stray digit now goes nowhere.
-        type_chars(pid, "3");
-        click_window(pid, (300, 300));
-        assert_eq!(
-            read().as_deref(),
-            Some(text.as_str()),
-            "typing with no focus saved"
-        );
+    // The Snap field: "Snap" then the 52 px field, on the "2 · Settings" row (y 220..248).
+    let field = (564, 234);
+    click_window(pid, field);
+    type_chars(pid, "7");
+    press_key(pid, 0x1b, 0x01);
+    assert_eq!(
+        read().as_deref(),
+        Some(text.as_str()),
+        "Esc saved the field"
+    );
+    // Esc left the field: a stray digit now goes nowhere.
+    type_chars(pid, "3");
+    click_window(pid, (300, 300));
+    assert_eq!(
+        read().as_deref(),
+        Some(text.as_str()),
+        "typing with no focus saved"
+    );
 
-        click_window(pid, field);
-        type_chars(pid, "7");
-        press_key(pid, 0x0d, 0x1c);
-        assert_eq!(
-            snap(&read().unwrap()),
-            Some(257.0),
-            "Enter did not save 25 + 7"
-        );
-    });
-    let exited = child.try_wait().unwrap();
-    let _ = child.kill();
-    let _ = child.wait();
-    assert!(exited.is_none(), "app exited early with {exited:?}");
-    if let Err(panic) = result {
-        std::panic::resume_unwind(panic);
-    }
+    click_window(pid, field);
+    type_chars(pid, "7");
+    press_key(pid, 0x0d, 0x1c);
+    assert_eq!(
+        snap(&read().unwrap()),
+        Some(257.0),
+        "Enter did not save 25 + 7"
+    );
+    app.assert_running();
 }
 
 /// Clicks on the panel's last row (bottom left) save both settings: Free and Follow pick the
@@ -630,43 +770,29 @@ fn clicking_panel_controls_toggles_and_saves_them() {
     if !window_tests_enabled() {
         return;
     }
-    let dir = fresh_dir("settings_click");
+    let dir = seeded_dir("settings_click");
     let settings = dir.join("settings.json");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_osm_walker"))
-        .current_dir(&dir)
-        .env_remove("OSM_WALKER_SMOKE_SCREENSHOT")
-        .env_remove("OSM_WALKER_BENCH")
-        .spawn()
-        .unwrap();
-    // Long enough for the player to spawn and the panel to show.
-    std::thread::sleep(Duration::from_secs(20));
+    let mut app = App::start(&dir, &[]);
+    app.wait_spawned();
+    let pid = app.child.id();
     let read = || std::fs::read_to_string(&settings).ok();
 
-    // The panel is bottom-anchored, so its last row (y 544..576 at 800x600) stays put whether it
-    // shows a goal or not.
+    // The panel is bottom-anchored, so its last row is y 544..576 at 800x600.
     let (free, path, follow) = ((118, 560), (220, 560), (57, 560));
     let saved = |camera: &str, show_path: bool| {
         format!("{{\n  \"camera\": \"{camera}\",\n  \"show_path\": {show_path}\n}}\n")
     };
-    let result = std::panic::catch_unwind(|| {
-        click_window(child.id(), (400, 300));
-        assert_eq!(read(), None, "a map click wrote settings");
-        click_window(child.id(), (40, 472));
-        assert_eq!(read(), None, "a click on the goal text wrote settings");
-        click_window(child.id(), free);
-        assert_eq!(read(), Some(saved("free", true)));
-        click_window(child.id(), path);
-        assert_eq!(read(), Some(saved("free", false)));
-        click_window(child.id(), follow);
-        assert_eq!(read(), Some(saved("follow", false)));
-    });
-    let exited = child.try_wait().unwrap();
-    let _ = child.kill();
-    let _ = child.wait();
-    assert!(exited.is_none(), "app exited early with {exited:?}");
-    if let Err(panic) = result {
-        std::panic::resume_unwind(panic);
-    }
+    click_window(pid, (400, 300));
+    assert_eq!(read(), None, "a map click wrote settings");
+    click_window(pid, (40, 524));
+    assert_eq!(read(), None, "a click on the goal text wrote settings");
+    click_window(pid, free);
+    assert_eq!(read(), Some(saved("free", true)));
+    click_window(pid, path);
+    assert_eq!(read(), Some(saved("free", false)));
+    click_window(pid, follow);
+    assert_eq!(read(), Some(saved("follow", false)));
+    app.assert_running();
 }
 
 /// After spawn a left drag on the map pans only with the camera Free: the app runs on a fresh tile
@@ -684,14 +810,9 @@ fn a_drag_pans_after_spawn_only_with_the_camera_free() {
         if let Some(text) = settings {
             std::fs::write(dir.join("settings.json"), text).unwrap();
         }
-        let mut child = Command::new(env!("CARGO_BIN_EXE_osm_walker"))
-            .current_dir(&dir)
-            .env_remove("OSM_WALKER_SMOKE_SCREENSHOT")
-            .env_remove("OSM_WALKER_BENCH")
-            .spawn()
-            .unwrap();
-        // Long enough for the player to spawn, so the drag is the after-spawn kind.
-        std::thread::sleep(Duration::from_secs(20));
+        let mut app = App::start(&dir, &[]);
+        // So the drag is the after-spawn kind.
+        app.wait_spawned();
         let (from, to) = (700 | (300 << 16), 100 | (300 << 16));
         // 600 px left per stroke at z15 (512 px per z14 tile), with the button held (MK_LBUTTON).
         let strokes: Vec<_> = (0..12)
@@ -704,27 +825,26 @@ fn a_drag_pans_after_spawn_only_with_the_camera_free() {
                 ]
             })
             .collect();
-        let result = std::panic::catch_unwind(|| post_to_window(child.id(), &strokes));
+        post_to_window(app.child.id(), &strokes);
         std::thread::sleep(Duration::from_secs(5));
-        let exited = child.try_wait().unwrap();
-        let _ = child.kill();
-        let _ = child.wait();
-        assert!(exited.is_none(), "app exited early with {exited:?}");
-        if let Err(panic) = result {
-            std::panic::resume_unwind(panic);
-        }
+        app.assert_running();
+        drop(app);
         std::fs::read_dir(dir.join("cache/tiles/14"))
             .unwrap()
             .filter_map(|e| e.ok()?.file_name().to_str()?.parse::<u32>().ok())
             .max()
             .unwrap()
     };
-    let free = farthest_after_drags("drag_free", Some(r#"{"camera":"free"}"#));
+    let (free, follow) = std::thread::scope(|s| {
+        let free = Some(r#"{"camera":"free"}"#);
+        let free = s.spawn(move || farthest_after_drags("drag_free", free));
+        let follow = farthest_after_drags("drag_follow", None);
+        (free.join().unwrap(), follow)
+    });
     assert!(
         free >= 9263,
         "a drag in Free did not pan: east-most z14 x {free}"
     );
-    let follow = farthest_after_drags("drag_follow", None);
     assert!(
         follow < 9258,
         "a drag in Follow panned: east-most z14 x {follow}"

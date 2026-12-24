@@ -17,7 +17,7 @@ The app is one 800x600 macroquad window (resizable). Everything that is not the 
 - **Game panel**: bottom left. The game's only player-facing controls and status.
 - **Score pill**: top centre. The player's money, the one piece of game status outside the panel.
 - **Corner chrome**: FPS counter (top left) and the attribution (bottom right). Quiet, never competing with the panel.
-- **Map marks**: the player marker, the walk route and the goal ring, and the transient "+10 €" earn chip over the player on arrival. They sit on the map and must read on every Carto colour (roads, parks, water, buildings) at every zoom.
+- **Map marks**: the player marker, the walk route, the goal ring or its edge marker, and the transient "+10 €" earn chip over the player on arrival. They sit on the map and must read on every Carto colour (roads, parks, water, buildings) at every zoom.
 - **Debug window**: debug builds only, top right, behind the "Debug" button. A tool for the maintainer; dense is fine, but it follows the same system.
 
 Labels on the map keep clear of every chrome rect (`blocked` in `src/main.rs`). A new chrome element adds its rect there.

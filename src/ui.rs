@@ -1052,10 +1052,10 @@ pub mod tests {
 
     #[test]
     fn headings_are_uppercase_and_tracked() {
-        let (glyphs, w) = heading_glyphs("Walking to", &fake_measure);
+        let (glyphs, w) = heading_glyphs("Goal near", &fake_measure);
         let text: String = glyphs.iter().map(|g| g.0.as_str()).collect();
-        assert_eq!(text, "WALKING TO");
-        assert!(w > fake_measure("WALKING TO", CAPTION, Weight::SemiBold));
+        assert_eq!(text, "GOAL NEAR");
+        assert!(w > fake_measure("GOAL NEAR", CAPTION, Weight::SemiBold));
     }
 
     #[test]
@@ -1076,6 +1076,11 @@ pub mod tests {
             FPS_SAMPLE,
             DEBUG_LABEL,
             "Finding route…",
+            "GOAL",
+            "GOAL NEAR",
+            "GOAL IN",
+            "No goal",
+            "0123456789 <· min km",
             "Levels · Classes · Paths",
             "1 · Points",
             "0123456789.,- m km",

@@ -19,10 +19,10 @@ Preconditions:
 - Doctor passes. The run folder has no `settings.json` (a fresh `<run>`), so the path starts on and the camera on Follow.
 
 - **Map click is ignored.** Step `click:400,300;files`. `settings.json (absent)`.
-- **Text click is ignored.** Step `click:40,472;files`. Still absent.
+- **Text click is ignored.** Step `click:40,524;files`. Still absent.
 - **Turn it off.** Step `click:220,560;wait:1;files`. `settings.json` holds `"camera": "follow"` and `"show_path": false`.
 - **Turn it on.** Step `click:220,560;wait:1;files`. It holds `"show_path": true`.
-- **Whole journey:** session `-Steps "wait:20;click:400,300;files;click:40,472;files;click:220,560;wait:1;files;click:220,560;wait:1;files"`. The log shows absent, absent, false, true, then `app still running after all steps`.
+- **Whole journey:** session `-Steps "wait:20;click:400,300;files;click:40,524;files;click:220,560;wait:1;files;click:220,560;wait:1;files"`. The log shows absent, absent, false, true, then `app still running after all steps`.
 - **Camera:** `click:118,560` (Free) and `click:57,560` (Follow) write `"camera": "free"` and `"follow"`.
 
 ## Gotchas

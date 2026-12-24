@@ -5,7 +5,7 @@ This directory is the maintained source for verifying what a user sees and does 
 ## Baseline preconditions
 
 - Doctor passes: no `osm_walker` process you did not start, a fresh `target\debug\osm_walker.exe`, and tiles reachable or cached.
-- Every launch goes through `scripts\hidden.ps1`. Never show the window on the user's screen.
+- The app window may open on the user's screen. `scripts\hidden.ps1` is optional.
 - Each run gets its own `target\verify\<run>\`. Session runs use it as the working directory, so `settings.json` and `debug_config.json` start absent (defaults: Show path on, debug window closed, Graph page, overlay off).
 
 ## Driving conventions

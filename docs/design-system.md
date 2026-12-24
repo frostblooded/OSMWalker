@@ -13,12 +13,12 @@ All values are in pixels at the 800x600 window. All colours live in `src/style.r
 | `SURFACE_ATTRIBUTION` | `#ffffff` at 85% | Attribution box |
 | `TEXT` | `#1f2933` | Main text, values |
 | `TEXT_MUTED` | `#44505c` | Secondary values, FPS, unselected tabs |
-| `TEXT_SUBTLE` | `#5f6b77` | Captions, section headings, units (4.5:1 on white) |
+| `TEXT_SUBTLE` | `#5f6b77` | Section headings, units, time left (4.5:1 on white) |
 | `HAIRLINE` | `#e4e7eb` | Dividers, progress track |
 | `CONTROL_BORDER` | `#cfd5dc` | Button and field borders |
 | `SWITCH_OFF` | `#8a96a3` | Switch track when off (3:1 on white) |
 | `TRACK` | `#eef1f4` | Segmented control track |
-| `ACCENT` | `#1a73e8` | Walk route, player, switch on, primary button, progress fill, earn chip edge |
+| `ACCENT` | `#1a73e8` | Walk route, edge goal marker wedge, player, switch on, primary button, progress fill, earn chip edge |
 | `ACCENT_STRONG` | `#0b57d0` | Text on `ACCENT_TINT` (armed state, arrival tint, earn chip) |
 | `ACCENT_TINT` | `#e8f0fe` | Armed button fill (waiting for a map click), arrival tint, earn chip fill |
 | `SHADOW` | `#000000` | Faked shadow layers (see Elevation) |
@@ -35,9 +35,9 @@ Noto Sans, bundled in `assets/fonts/` in three weights: Regular, SemiBold and Bo
 
 | Style | Size | Weight | Use |
 |---|---|---|---|
-| Title | 17 | SemiBold (street name), Bold (distances, money) | Goal street name, route and straight distances, money |
-| Body | 13 | Regular; SemiBold for the window title and the selected tab | Controls, debug values, FPS, menu rows |
-| Caption | 11 | Regular; SemiBold uppercase with 0.06 em tracking for section headings | Captions under values, section headings, attribution |
+| Title | 17 | SemiBold (goal name), Bold (money) | Goal name, money |
+| Body | 13 | Regular; SemiBold for the window title, the selected tab and the route distance | Controls, route distance and time, debug values, FPS, menu rows |
+| Caption | 11 | Regular; SemiBold uppercase with 0.06 em tracking for section headings | Section headings, attribution |
 
 Numbers that change (distances, FPS, counts, coordinates) use the same advance for every digit where the font allows; at least their right edge stays put (except the centred score pill, see Components).
 
@@ -76,6 +76,8 @@ One helper draws a rounded rect and one draws a shadowed card; every surface use
 - Disabled: 40% opacity, no hover.
 - Hover: secondary darkens its fill to `TRACK`; primary darkens to `ACCENT_STRONG`.
 
+A button that would do nothing is hidden, not disabled. In a row, the button that comes and goes sits last, so the others never move sideways.
+
 **Icon button.** 28x28, no fill until hover (`TRACK`), radius 6. Close (X) and chevrons. Shows its name in a tooltip.
 
 **Segmented control.** `TRACK` fill, radius 8, padding 3, equal cells 26 high. Selected cell: `SURFACE` with a 1-layer pill shadow, SemiBold `TEXT`; others `TEXT_MUTED`, or `TEXT` while hovered. Used for the debug pages and the game panel camera.
@@ -84,7 +86,7 @@ One helper draws a rounded rect and one draws a shadowed card; every surface use
 
 **Progress bar.** 6 high, radius 3, `HAIRLINE` track, `ACCENT` fill. Text under it: message left (`TEXT_MUTED`), "N / L tiles" right.
 
-**Section heading.** Caption, SemiBold uppercase, `TEXT_SUBTLE`. Pathfind steps are "1 · Points", "2 · Settings", "3 · Run".
+**Section heading.** Caption, SemiBold uppercase, `TEXT_SUBTLE`. Pathfind steps are "1 · Points", "2 · Settings", "3 · Run". Column headings are 16 high; a control right under one starts 4 lower, text rows start at once.
 
 **Collapsible row.** Height 28: label left in Body `TEXT`, summary and a chevron right in Body `TEXT_SUBTLE` ("Levels · Classes · Paths ›"). Opens in place; the chevron turns down. Open or closed is saved in `debug_config.json`; closed by default.
 
@@ -98,11 +100,10 @@ One helper draws a rounded rect and one draws a shadowed card; every surface use
 
 ## Surfaces
 
-**Game panel** (bottom left, 12 in): a Card, 248 wide.
-1. "WALKING TO" section heading, then the goal street name (Title SemiBold) or its lat/lon.
-2. Two values side by side, 20 apart: route distance (Title Bold, `TEXT`) over caption "route", and straight distance (Title Bold, `TEXT_MUTED`) over "straight line". While searching, the route value is "Finding route…" in Body SemiBold `TEXT_MUTED`.
-3. Divider.
-4. One row: a Follow | Free segmented control (tooltip "Camera") left, the "Path" switch right.
+**Game panel** (bottom left, 12 in): a Card, 248x108 in every state, three rows.
+1. 16 high: a section heading left, "GOAL" (a street, a lat/lon or no goal), "GOAL NEAR" (the nearest street) or "GOAL IN" (the nearest place). Right-aligned on the same baseline: the route distance (Body SemiBold, `TEXT`) and the time left at 10 m/s (Body, `TEXT_SUBTLE`), "1.90 km · 3 min"; "<1 min" under a minute, else rounded to the nearest minute. While searching, "Finding route…" (Body, `TEXT_MUTED`) takes that place.
+2. 4 lower, 24 high: the goal name (Title SemiBold, cut with "…"), or "No goal" (Body, `TEXT_MUTED`).
+3. 8 lower, 32 high: a Follow | Free segmented control (tooltip "Camera", 4 above the card so it never covers the name) left, the "Path" switch right.
 
 **Score pill** (top centre, 12 in): the player's money, shown with the game panel once he has spawned.
 
@@ -115,6 +116,9 @@ All marks keep their pixel size at every zoom.
 - **Player:** halo circle r 18 `ACCENT` at 28%, white circle r 10, `ACCENT` circle r 7.
 - **Walk route:** white casing 9 wide under an `ACCENT` line 5 wide, round joins and caps.
 - **Goal:** white circle r 9, `TEXT` circle r 6, white centre r 2.5.
+- **Edge goal marker:** replaces the goal ring while any part of the goal ring is off screen or under chrome. White circle r 11, `TEXT` circle r 7, white centre r 3, and an `ACCENT` wedge (tip 21 from the centre, base 20 wide at 6) with a 1.5 white casing, pointing at the goal. It sits on the line from the window centre to the goal, as far out as its 56x56 box stays in the window, clear of all chrome and no farther than the goal. Hidden when that is under 48 from the centre, or when Path is off. Not clickable; labels don't avoid it.
 - **Earn chip:** the transient "+10 €" over the goal just reached (see Components). Drawn right after the player, under all chrome; labels don't avoid it and clicks go through it.
 - **Pathfind route:** white casing 7 under a 4 wide line, `PATH_ROUTE`, or `PATH_PARTIAL` while partial.
 - **Pathfind start and end:** white circle r 7 with a 3 wide ring in `PATH_START` or `PATH_END`; snap points are 3 r dots in the same colour with a white 1 px edge.
+
+**Order, bottom to top:** map, line labels (street names), walk route, point labels (places, water, parks, POIs), debug tile and graph overlays, goal ring or edge marker, debug pathfind, hover card, player, earn chip, chrome.

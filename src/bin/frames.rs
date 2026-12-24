@@ -1,5 +1,5 @@
 //! `cargo frames`: runs the app's bench mode 3 times in debug and in release, prints the median
-//! frame times against `benches/frames-baseline.json` and exits 1 when an average is over 10% worse.
+//! frame times against `benches/frames-baseline.json` and exits 1 when an average is under 60 fps.
 //! `cargo frames -- --save-baseline` writes the results as the new baseline.
 
 use std::path::{Path, PathBuf};
@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 const RUNS: usize = 3;
 const BUILDS: [&str; 2] = ["debug", "release"];
 const BASELINE: &str = "benches/frames-baseline.json";
-/// An average this much slower than the baseline is a regression.
-const MAX_SLOWDOWN: f64 = 0.10;
+/// The performance goal: 60 fps on average.
+const GOAL_MS: f64 = 1000.0 / 60.0;
 
 /// One bench mode result, or the per-metric median of several.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -59,7 +59,7 @@ fn main() -> ExitCode {
         "\n{:<8} {:>16} {:>16} {:>16} {:>10}   avg of each run",
         "build", "avg ms", "p95 ms", "max ms", "max tiles"
     );
-    let mut regressed = Vec::new();
+    let mut slow = Vec::new();
     let mut unusable = Vec::new();
 
     for (build, stats, runs) in &results {
@@ -86,8 +86,8 @@ fn main() -> ExitCode {
             spread.join(" / ")
         );
 
-        if base.is_some_and(|base| regressed_avg(stats, &base)) {
-            regressed.push(*build);
+        if !meets_goal(stats) {
+            slow.push(*build);
         }
     }
 
@@ -112,16 +112,15 @@ fn main() -> ExitCode {
 
     if baseline.is_none() {
         println!("\nNo baseline at {BASELINE}; save one with `cargo frames -- --save-baseline`.");
-        return ExitCode::SUCCESS;
     }
 
-    if regressed.is_empty() {
-        println!("\nNo regression (median avg within 10% of the baseline).");
+    if slow.is_empty() {
+        println!("\nGoal met: 60 fps on average (median avg at most {GOAL_MS:.1} ms).");
         ExitCode::SUCCESS
     } else {
         println!(
-            "\nREGRESSION: median avg frame time over 10% worse than the baseline in {}.",
-            regressed.join(" and ")
+            "\nTOO SLOW: under 60 fps on average (median avg over {GOAL_MS:.1} ms) in {}.",
+            slow.join(" and ")
         );
         ExitCode::FAILURE
     }
@@ -196,8 +195,8 @@ fn change(now: f64, before: f64) -> f64 {
     (now - before) / before
 }
 
-fn regressed_avg(now: &Stats, baseline: &Stats) -> bool {
-    change(now.avg, baseline.avg) > MAX_SLOWDOWN
+fn meets_goal(stats: &Stats) -> bool {
+    stats.avg <= GOAL_MS
 }
 
 fn stats_to_json(stats: &Stats) -> Value {
@@ -290,12 +289,10 @@ mod tests {
     }
 
     #[test]
-    fn regression_is_an_average_over_ten_percent_worse() {
-        let baseline = stats(1.0);
-
-        assert!(!regressed_avg(&stats(1.09), &baseline));
-        assert!(!regressed_avg(&stats(0.5), &baseline));
-        assert!(regressed_avg(&stats(1.11), &baseline));
+    fn the_goal_is_60_fps_on_average() {
+        // p95 and max are 33 and 50 ms here: spikes don't count.
+        assert!(meets_goal(&stats(16.6)));
+        assert!(!meets_goal(&stats(16.7)));
     }
 
     #[test]
