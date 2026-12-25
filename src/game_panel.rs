@@ -1,34 +1,41 @@
-//! The game panel, two cards shown once the player has spawned: the goal card, one row right of the
-//! score pill (ring, "near" or "in", the goal's name, the route's distance and time left), and the
-//! controls card bottom left, always the same size (the Follow | Free camera control and the "Path"
-//! switch). Drawn by hand with the label font (Cyrillic street names). The settings are saved to
-//! `settings.json` in the working directory whenever they change.
+//! The player's bar, top centre, shown once he has spawned: the money, the goal ("near" or "in", its
+//! name, the route's distance and time left, and a progress line), and the Follow and Path toggles.
+//! On an arrival it opens to 72 px for about a second and says what he earned. Drawn by hand with
+//! the label font (Cyrillic street names). The settings are saved to `settings.json` in the working
+//! directory whenever they change.
 
 use macroquad::prelude::*;
-use osm_walker::style::{self, hex};
+use osm_walker::style::{self, hex, rgba};
 use osm_walker::walker::{GoalKind, Walker, distance_text, time_text};
 use serde_json::Value;
 
 use crate::label_draw::{LabelFont, Weight};
-use crate::ui::{self, BODY, Look, MARGIN, Measure, PAD, PILL_H, SEGMENTED_H, TITLE};
+use crate::pixel;
+use crate::save::EARN;
+use crate::ui::{self, BODY, Icon, Look, MARGIN, Measure, TITLE, Tip, ease_out, lerp};
 
 const SETTINGS_PATH: &str = "settings.json";
-const WIDTH: f32 = 248.0;
-/// The camera control's track and the "Path" switch's hit area, on the controls card.
-const CAMERA_W: f32 = 128.0;
-const PATH_W: f32 = 88.0;
-const CAMERAS: [Camera; 2] = [Camera::Follow, Camera::Free];
-
-/// From the goal card's left edge to its text: the ring and the gaps around it.
-const GOAL_TEXT_X: f32 = 32.0;
-/// With less room than this beside the money, the goal card drops to a second row.
-const GOAL_MIN_W: f32 = 272.0;
-/// With less room than this on the second row, there is no goal card.
-const GOAL_HIDE_W: f32 = 100.0;
-/// A name cut shorter than this pushes the distance and time out.
-const NAME_MIN_W: f32 = 64.0;
+const MAX_W: f32 = 560.0;
+/// One row of text and the progress line; an arrival, and a bar under `TWO_ROWS_W`, has two.
+const REST_H: f32 = 48.0;
+const OPEN_H: f32 = 72.0;
+const TWO_ROWS_W: f32 = 480.0;
+/// With less room than this the goal hides.
+const GOAL_MIN_W: f32 = 128.0;
+/// The money's left edge.
+const MONEY_X: f32 = 16.0;
+/// The toggles, drawn and hit.
+const TOGGLE: f32 = 32.0;
 const NO_GOAL: &str = "No goal";
 const FINDING: &str = "Finding route…";
+const ARRIVED: &str = "Arrived";
+
+/// Seconds the bar takes to open, stays on the reached goal in all, and takes to close.
+const OPEN_S: f64 = 0.2;
+const HOLD_S: f64 = 1.2;
+const CLOSE_S: f64 = 0.15;
+/// Seconds the money's digits roll for.
+const ROLL_S: f64 = 0.7;
 
 /// What the camera does once the player has spawned.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -84,6 +91,8 @@ pub struct PanelText {
     pub goal: Option<String>,
     /// The distance and time left; `None` while searching (or with no goal).
     pub route: Option<(String, String)>,
+    /// The share of the way behind him, 0 to 1.
+    pub progress: f64,
 }
 
 pub fn text(walker: &Walker) -> PanelText {
@@ -98,17 +107,45 @@ pub fn text(walker: &Walker) -> PanelText {
         route: walker
             .remaining_m()
             .map(|m| (distance_text(m), format!(" · {}", time_text(m)))),
+        progress: walker.progress(),
     }
 }
 
-/// The goal card and what fits in it.
+/// The bar's place, open: top centre, left of the Debug `pill` when there is one. Nothing else
+/// moves or resizes it.
+pub fn bar_rect(screen: Vec2, pill: Option<Rect>) -> Rect {
+    let limit = pill.map_or(screen.x - MARGIN, |pill| pill.x - 8.0);
+    let w = MAX_W.min(limit - MARGIN);
+    let x = ((screen.x - w) / 2.0).min(limit - w).round();
+    Rect::new(x, MARGIN, w, OPEN_H)
+}
+
+/// Where the goal goes on the bar.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct GoalLayout {
-    card: Rect,
+struct GoalColumn {
+    left: f32,
+    right: f32,
     /// The width the goal's name is cut to.
     name_w: f32,
-    /// Whether the distance and time (or "Finding route…") show.
-    figures: bool,
+    /// Whether the name is longer than that.
+    cut: bool,
+}
+
+/// Where the bar's parts go.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct BarLayout {
+    /// The bar as drawn now, between resting and open.
+    bar: Rect,
+    /// Whether the distance and time have a second row.
+    two_rows: bool,
+    /// `None` without room for it.
+    goal: Option<GoalColumn>,
+    follow: Rect,
+    path: Rect,
+}
+
+fn money_text(money: u64) -> String {
+    format!("{money} €")
 }
 
 /// How far the word before the name pushes it right.
@@ -120,85 +157,67 @@ fn word_width(word: &str, measure: Measure) -> f32 {
     }
 }
 
-/// The goal card, right of `money` or, without room there, under it. It ends 8 before `top_right`
-/// (the Debug pill or window) when they share rows, else `MARGIN` from the window's edge. Its width
-/// changes only with the goal, not while he walks or searches. `None` when nothing useful fits.
-fn goal_layout(
-    screen: Vec2,
-    money: Rect,
-    top_right: Option<Rect>,
-    t: &PanelText,
-    measure: Measure,
-) -> Option<GoalLayout> {
-    let room_at = |x: f32, y: f32| {
-        let beside = top_right.filter(|r| r.bottom() + 8.0 > y);
-        beside.map_or(screen.x - MARGIN, |r| r.x - 8.0) - x
-    };
-    let (mut x, mut y) = (money.right() + 8.0, money.y);
-    let mut room = room_at(x, y);
-    if room < GOAL_MIN_W {
-        (x, y) = (money.x, money.bottom() + 8.0);
-        room = room_at(x, y);
-        if room < GOAL_HIDE_W {
-            return None;
+/// Lays the bar out at `rect` (`bar_rect`), `open` (0 to 1) of the way from resting to open.
+fn layout(rect: Rect, money: u64, t: &PanelText, open: f32, measure: Measure) -> BarLayout {
+    let two_rows = rect.w < TWO_ROWS_W;
+    let money_w = |s: &str| measure(s, TITLE, Weight::Bold);
+    let slot = money_w(ui::SCORE_SAMPLE)
+        .max(money_w(&money_text(money)))
+        .ceil();
+    let left = rect.x + MONEY_X + slot + 25.0;
+    let right = rect.right() - 92.0;
+    let goal = (right - left >= GOAL_MIN_W).then(|| {
+        let figures_w = |distance: &str, time: &str| {
+            measure(distance, BODY, Weight::SemiBold) + measure(time, BODY, Weight::Regular)
+        };
+        let actual = match &t.route {
+            Some((distance, time)) => figures_w(distance, time),
+            None => measure(FINDING, BODY, Weight::Regular),
+        };
+        let figures = 12.0 + figures_w("00.00 km", " · 00 min").max(actual).ceil();
+        let beside = if two_rows { 0.0 } else { figures };
+        let name_w = right - left - word_width(t.word, measure) - beside;
+        let full = t.goal.as_deref().unwrap_or_default();
+        GoalColumn {
+            left,
+            right,
+            name_w,
+            cut: measure(full, TITLE, Weight::SemiBold) > name_w,
         }
+    });
+    let h = match goal {
+        None => REST_H,
+        Some(_) if two_rows => OPEN_H,
+        Some(_) => REST_H + (OPEN_H - REST_H) * open,
+    };
+    let toggle = |x: f32| Rect::new(x, rect.y + 8.0, TOGGLE, TOGGLE);
+    BarLayout {
+        bar: Rect { h, ..rect },
+        two_rows,
+        goal,
+        follow: toggle(rect.right() - 80.0),
+        path: toggle(rect.right() - 40.0),
     }
-
-    let regular = |s: &str| measure(s, BODY, Weight::Regular);
-    let Some(name) = &t.goal else {
-        let w = (regular(NO_GOAL) + 2.0 * PAD).ceil();
-        return Some(GoalLayout {
-            card: Rect::new(x, y, w, PILL_H),
-            name_w: 0.0,
-            figures: false,
-        });
-    };
-    let figures_w =
-        |distance: &str, time: &str| measure(distance, BODY, Weight::SemiBold) + regular(time);
-    let actual = match &t.route {
-        Some((distance, time)) => figures_w(distance, time),
-        None => regular(FINDING),
-    };
-    let slot = PAD + figures_w("00.00 km", " · 00 min").max(actual).ceil();
-    let full = measure(name, TITLE, Weight::SemiBold);
-    let around = GOAL_TEXT_X + word_width(t.word, measure) + PAD;
-    let figures = room - around - slot >= full.min(NAME_MIN_W);
-    let around = if figures { around + slot } else { around };
-    let name_w = full.min(room - around);
-    Some(GoalLayout {
-        card: Rect::new(x, y, (around + name_w).ceil().min(room), PILL_H),
-        name_w,
-        figures,
-    })
 }
 
-/// Where the controls card's parts go.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct PanelLayout {
-    pub card: Rect,
-    /// The Follow | Free track, left.
-    pub camera: Rect,
-    /// The "Path" switch's hit area (label and switch), right.
-    pub path: Rect,
+/// The last time he reached a goal, by `get_time`.
+struct Arrival {
+    /// When the bar began to open; an arrival while it is still open keeps it.
+    opened: f64,
+    since: f64,
+    /// The goal he reached, as the bar last showed it.
+    text: PanelText,
 }
 
-/// The controls card bottom left, 12 in; when it shares columns with `attribution` (small windows)
-/// its bottom sits 8 above it instead.
-pub fn layout(screen: Vec2, attribution: Rect) -> PanelLayout {
-    let x = MARGIN;
-    let shares_x = attribution.x < x + WIDTH;
-    let bottom = if shares_x {
-        (attribution.y - 8.0).min(screen.y - MARGIN)
-    } else {
-        screen.y - MARGIN
-    };
-    let h = SEGMENTED_H + 2.0 * PAD;
-    let card = Rect::new(x, bottom - h, WIDTH, h);
-    let row = ui::inset(card, PAD);
-    PanelLayout {
-        card,
-        camera: Rect::new(row.x, row.y, CAMERA_W, row.h),
-        path: Rect::new(row.right() - PATH_W, row.y, PATH_W, row.h),
+impl Arrival {
+    /// How far open and tinted the bar is, 0 to 1.
+    fn open(&self, now: f64) -> f32 {
+        let age = now - self.since;
+        if age < HOLD_S {
+            ease_out(((now - self.opened) / OPEN_S) as f32)
+        } else {
+            1.0 - ease_out(((age - HOLD_S) / CLOSE_S) as f32)
+        }
     }
 }
 
@@ -206,10 +225,9 @@ pub struct GamePanel {
     pub settings: Settings,
     /// The settings last read from or written to the settings file.
     saved: Settings,
-    /// Where the controls were last laid out; `None` while hidden.
-    layout: Option<PanelLayout>,
-    /// Where the goal card was last laid out; `None` while hidden or without room.
-    goal: Option<GoalLayout>,
+    /// Where the bar was last laid out; `None` while hidden.
+    layout: Option<BarLayout>,
+    arrival: Option<Arrival>,
 }
 
 impl GamePanel {
@@ -217,32 +235,47 @@ impl GamePanel {
         let settings = std::fs::read_to_string(SETTINGS_PATH)
             .map(|text| parse_settings(&text))
             .unwrap_or_default();
+        GamePanel::new(settings)
+    }
+
+    fn new(settings: Settings) -> Self {
         GamePanel {
             settings,
             saved: settings,
             layout: None,
-            goal: None,
+            arrival: None,
         }
     }
 
-    /// The goal and controls cards as last laid out.
-    pub fn cards(&self) -> impl Iterator<Item = Rect> {
-        let controls = self.layout.map(|l| l.card);
-        self.goal.map(|g| g.card).into_iter().chain(controls)
+    /// He reached the goal that `text` (from before he did) shows.
+    pub fn arrive(&mut self, now: f64, text: PanelText) {
+        let still_open = self
+            .arrival
+            .as_ref()
+            .filter(|a| now - a.since < HOLD_S + CLOSE_S);
+        self.arrival = Some(Arrival {
+            opened: still_open.map_or(now, |a| a.opened),
+            since: now,
+            text,
+        });
     }
 
-    /// Over either card, so the map should ignore the mouse.
+    fn open(&self, now: f64) -> f32 {
+        self.arrival.as_ref().map_or(0.0, |a| a.open(now))
+    }
+
+    /// The reached goal's text, while the bar holds it.
+    fn held(&self, now: f64) -> Option<&PanelText> {
+        let arrival = self.arrival.as_ref()?;
+        (now - arrival.since < HOLD_S).then_some(&arrival.text)
+    }
+
+    /// Over the bar, so the map should ignore the mouse.
     pub fn is_mouse_over(&self, mouse: Vec2) -> bool {
-        self.cards().any(|card| card.contains(mouse))
+        self.layout.is_some_and(|l| l.bar.contains(mouse))
     }
 
-    /// The controls card as last laid out; `None` while hidden.
-    #[cfg(debug_assertions)]
-    pub fn card(&self) -> Option<Rect> {
-        self.layout.map(|l| l.card)
-    }
-
-    /// A left press on a camera cell selects it; one on the "Path" hit area toggles the path.
+    /// A left press on a toggle flips it.
     pub fn input(&mut self, press: Vec2) {
         let Some(l) = self.layout else {
             return;
@@ -250,110 +283,205 @@ impl GamePanel {
         if l.path.contains(press) {
             self.settings.show_path = !self.settings.show_path;
         }
-        if let Some(i) = cell_at(l.camera, press) {
-            self.settings.camera = CAMERAS[i];
+        if l.follow.contains(press) {
+            self.settings.camera = match self.settings.camera {
+                Camera::Follow => Camera::Free,
+                Camera::Free => Camera::Follow,
+            };
         }
     }
 
-    /// Lays both cards out, or hides them without a `player`: the score pill and his text.
+    /// Lays the bar out at `rect` (`bar_rect`), or hides it without a `player`: his money and text.
     pub fn layout(
         &mut self,
-        screen: Vec2,
-        player: Option<(Rect, &PanelText)>,
-        top_right: Option<Rect>,
-        attribution: Rect,
+        rect: Rect,
+        player: Option<(u64, &PanelText)>,
+        now: f64,
         measure: Measure,
     ) {
-        self.layout = player.map(|_| layout(screen, attribution));
-        self.goal = player.and_then(|(money, t)| goal_layout(screen, money, top_right, t, measure));
+        self.layout = player.map(|(money, text)| {
+            let text = self.held(now).unwrap_or(text);
+            layout(rect, money, text, self.open(now), measure)
+        });
     }
 
     /// Draws at the last layout (`mouse` for hover), then saves the settings if they changed.
-    pub fn draw(&mut self, text: &PanelText, font: &LabelFont, mouse: Vec2) {
-        if let Some(g) = self.goal {
-            draw_goal_card(g, text, font);
-        }
-        if let Some(l) = self.layout {
-            draw_controls(l, self.settings, font, mouse);
-        }
+    /// Returns the tooltip under the mouse.
+    pub fn draw(
+        &mut self,
+        money: u64,
+        text: &PanelText,
+        now: f64,
+        font: &LabelFont,
+        mouse: Vec2,
+    ) -> Option<Tip> {
+        let tip = self.layout.and_then(|l| {
+            let held = self.held(now);
+            let (text, open) = (held.unwrap_or(text), self.open(now));
+            ui::filled_card(
+                l.bar,
+                lerp(hex(style::SURFACE), hex(style::ACCENT_TINT), open),
+            );
+            let rolled = self.arrival.as_ref().map(|a| (now - a.since) / ROLL_S);
+            draw_money(font, l.bar, money, rolled.unwrap_or(1.0) as f32, open);
+            if let Some(goal) = l.goal {
+                draw_goal(font, &l, goal, text, held.is_some(), open);
+            }
+            let follow = self.settings.camera == Camera::Follow;
+            draw_toggle(l.follow, Icon::Follow, follow, mouse, open);
+            draw_toggle(l.path, Icon::Path, self.settings.show_path, mouse, open);
+            tip_at(&l, text, mouse)
+        });
         if self.settings != self.saved {
             self.saved = self.settings;
             if let Err(error) = std::fs::write(SETTINGS_PATH, settings_json(self.settings)) {
                 eprintln!("could not save {SETTINGS_PATH}: {error}");
             }
         }
+        tip
     }
 }
 
-/// The camera cell under `at`, if any.
-fn cell_at(track: Rect, at: Vec2) -> Option<usize> {
-    ui::segment_rects(track, CAMERAS.len())
-        .iter()
-        .position(|cell| cell.contains(at))
-}
-
-fn draw_goal_card(g: GoalLayout, t: &PanelText, font: &LabelFont) {
-    ui::pill(g.card);
-    let cy = g.card.center().y;
-    // One baseline for both text sizes.
-    let line = ui::baseline(cy, TITLE);
-    let Some(name) = &t.goal else {
-        let look = ui::body(style::TEXT_MUTED);
-        ui::text_on(font, NO_GOAL, g.card.x + PAD, line, look);
-        return;
+/// The tooltip for what is under `mouse`, 4 below the bar: a toggle's name, or a cut goal name.
+fn tip_at(l: &BarLayout, t: &PanelText, mouse: Vec2) -> Option<Tip> {
+    let tip = |x: f32, label: &str| Tip {
+        at: vec2(x, l.bar.bottom() - 16.0),
+        label: label.to_string(),
     };
-    // The goal's mark on the map.
-    let ring_x = g.card.x + 18.0;
-    draw_circle(ring_x, cy, 6.0, hex(style::TEXT));
-    draw_circle(ring_x, cy, 2.5, hex(style::SURFACE));
-
-    let x = g.card.x + GOAL_TEXT_X;
-    ui::text_on(font, t.word, x, line, ui::body(style::TEXT_SUBTLE));
-    let name_x = x + word_width(t.word, &font.measurer());
-    let measure = |s: &str| font.measure(s, TITLE, Weight::SemiBold);
-    let name = ui::ellipsize(name, g.name_w, &measure);
-    let look = Look(TITLE, Weight::SemiBold, hex(style::TEXT));
-    ui::text_on(font, &name, name_x, line, look);
-
-    if !g.figures {
-        return;
+    if l.follow.contains(mouse) {
+        return Some(tip(l.follow.center().x, "Follow"));
     }
+    if l.path.contains(mouse) {
+        return Some(tip(l.path.center().x, "Path"));
+    }
+    let g = l.goal.filter(|g| g.cut)?;
+    let column = Rect::new(g.left, l.bar.y, g.right - g.left, REST_H);
+    let name = t.goal.as_deref().filter(|_| column.contains(mouse))?;
+    Some(tip(column.center().x, name))
+}
+
+/// The digits of `money`, each with the one it replaces when that differs (a space for none).
+fn digits(money: u64) -> Vec<(char, Option<char>)> {
+    let new = money.to_string();
+    let old = format!("{:>1$}", money.saturating_sub(EARN), new.len());
+    new.chars()
+        .zip(old.chars())
+        .map(|(new, old)| (new, (new != old).then_some(old)))
+        .collect()
+}
+
+/// The money, its digits `rolled` (0 to 1 and on) of their time from the amount before `EARN`.
+fn draw_money(font: &LabelFont, bar: Rect, money: u64, rolled: f32, open: f32) {
+    let (x, line) = (bar.x + MONEY_X, bar.y + 30.0);
+    let ink = |rgb| lerp(hex(rgb), hex(style::ACCENT_STRONG), open);
+    let look = |color| Look(TITLE, Weight::Bold, color);
+    let amount = money.to_string();
+    let w = |s: &str| font.measure(s, TITLE, Weight::Bold);
+    if rolled < 1.0 {
+        let k = ease_out(rolled);
+        let mut x = x;
+        for (new, old) in digits(money) {
+            let new = new.to_string();
+            let faded = |a| {
+                look(Color {
+                    a,
+                    ..ink(style::TEXT)
+                })
+            };
+            if let Some(old) = old {
+                ui::text_on(font, &old.to_string(), x, line - 16.0 * k, faded(1.0 - k));
+                ui::text_on(font, &new, x, line + 16.0 * (1.0 - k), faded(k));
+            } else {
+                ui::text_on(font, &new, x, line, faded(1.0));
+            }
+            x += w(&new);
+        }
+    } else {
+        ui::text_on(font, &amount, x, line, look(ink(style::TEXT)));
+    }
+    let euro_x = x + w(&amount) + w(" ");
+    ui::text_on(font, "€", euro_x, line, look(ink(style::TEXT_SUBTLE)));
+}
+
+/// The divider, the goal's name, figures and progress, and `held`, on an arrival, the reward.
+fn draw_goal(font: &LabelFont, l: &BarLayout, g: GoalColumn, t: &PanelText, held: bool, open: f32) {
+    let (y, first, second) = (l.bar.y, l.bar.y + 25.0, l.bar.y + 61.0);
+    let line = pixel::round_rect(Rect::new(g.left - 13.0, y + 12.0, 1.0, 24.0));
+    let hairline = hex(style::HAIRLINE);
+    draw_rectangle(line.x, line.y, pixel::hairline(), line.h, hairline);
+
+    let done = if held { 1.0 } else { t.progress as f32 };
+    let parts = [(done, style::ACCENT), (1.0 - done, style::HAIRLINE)];
+    ui::progress(Rect::new(g.left, y + 34.0, g.right - g.left, 4.0), &parts);
+
     // Draws `s` ending at `right`; returns where it starts.
-    let figure = |s: &str, right: f32, look: Look| {
+    let ending = |s: &str, right: f32, line: f32, look: Look| {
         let x = right - font.measure(s, look.0, look.1);
         ui::text_on(font, s, x, line, look);
         x
     };
-    let right = g.card.right() - PAD;
+    let Some(name) = &t.goal else {
+        ui::text_on(font, NO_GOAL, g.left, first, ui::body(style::TEXT_MUTED));
+        return;
+    };
+    let subtle = ui::body(style::TEXT_SUBTLE);
+    ui::text_on(font, t.word, g.left, first, subtle);
+    let name_x = g.left + word_width(t.word, &font.measurer());
+    let measure = |s: &str| font.measure(s, TITLE, Weight::SemiBold);
+    let name = ui::ellipsize(name, g.name_w, &measure);
+    let look = Look(TITLE, Weight::SemiBold, hex(style::TEXT));
+    ui::text_on(font, &name, name_x, first, look);
+
+    // It comes in once the bar has room for it.
+    let reward = (2.0 * open - 1.0).max(0.0);
+    if reward > 0.0 {
+        let c = vec2(g.left + 8.0, y + 56.0);
+        draw_circle(c.x, c.y, 8.0, rgba(style::ACCENT, reward));
+        ui::icon(Icon::Check, c, rgba(style::SURFACE, reward));
+        let ink = rgba(style::ACCENT_STRONG, reward);
+        let look = Look(BODY, Weight::SemiBold, ink);
+        ui::text_on(font, ARRIVED, g.left + 24.0, second, look);
+        let look = Look(TITLE, Weight::Bold, ink);
+        ending(ui::EARN_LABEL, g.right, second, look);
+    }
+
+    if held || (l.two_rows && reward > 0.0) {
+        return;
+    }
+    let line = if l.two_rows { second } else { first };
     if let Some((distance, time)) = &t.route {
-        let time_x = figure(time, right, ui::body(style::TEXT_SUBTLE));
-        figure(distance, time_x, ui::strong(style::TEXT));
+        let time_x = ending(time, g.right, line, subtle);
+        ending(distance, time_x, line, ui::strong(style::TEXT));
     } else {
-        figure(FINDING, right, ui::body(style::TEXT_MUTED));
+        ending(FINDING, g.right, line, ui::body(style::TEXT_MUTED));
     }
 }
 
-fn draw_controls(l: PanelLayout, settings: Settings, font: &LabelFont, mouse: Vec2) {
-    ui::card(l.card);
-    let (selected, hovered) = (settings.camera as usize, cell_at(l.camera, mouse));
-    ui::segmented(font, l.camera, &["Follow", "Free"], selected, hovered);
-
-    let track = ui::switch_track(l.path);
-    let path_y = l.path.y + l.path.h / 2.0;
-    ui::text_right(font, "Path", track.x - 8.0, path_y, ui::body(style::TEXT));
-    ui::switch(track, settings.show_path);
-
-    // Above the card, so it never covers the controls.
-    if l.camera.contains(mouse) {
-        let at = vec2(l.camera.center().x, l.card.y - 48.0);
-        ui::tooltip(font, at, "Camera");
+fn draw_toggle(r: Rect, icon: Icon, on: bool, mouse: Vec2, open: f32) {
+    let hovered = r.contains(mouse);
+    if on {
+        // On a tinted bar the fill turns white, so it still shows.
+        let fill = lerp(hex(style::ACCENT_TINT), hex(style::SURFACE), open);
+        if hovered {
+            ui::bordered(r, ui::CONTROL_RADIUS, fill, style::ACCENT);
+        } else {
+            ui::rounded_rect(r, ui::CONTROL_RADIUS, fill);
+        }
+    } else if hovered {
+        ui::rounded_rect(r, ui::CONTROL_RADIUS, hex(style::TRACK));
     }
+    let ink = if on {
+        style::ACCENT_STRONG
+    } else {
+        style::TEXT_MUTED
+    };
+    ui::icon(icon, r.center(), hex(ink));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::{corners, score_pill, tests::noto_measure};
+    use crate::ui::{corners, tests::noto_measure};
     use osm_walker::cell::{Cell, RoadClass, Way, node_id};
     use osm_walker::graph::{StreetGraph, distance_m, node_world};
     use osm_walker::pathfind::CellState;
@@ -365,7 +493,7 @@ mod tests {
     #[test]
     fn settings_round_trip_with_both_keys() {
         for show_path in [true, false] {
-            for camera in CAMERAS {
+            for camera in [Camera::Follow, Camera::Free] {
                 let s = settings(show_path, camera);
                 assert_eq!(parse_settings(&settings_json(s)), s);
             }
@@ -407,215 +535,261 @@ mod tests {
         }
     }
 
-    const WIDE: Vec2 = vec2(800.0, 600.0);
-    const SMALL: Vec2 = vec2(480.0, 360.0);
-    const FPS: Option<&str> = Some("60 fps · z15.00");
+    const LONG: &str = "бул. Княгиня Мария Луиза и още нещо";
 
-    fn strip(screen: Vec2) -> Rect {
-        corners(screen, &noto_measure, FPS).attribution
-    }
-
-    /// The Debug pill or, when `open`, the debug window at its full height.
-    #[cfg(debug_assertions)]
-    fn debug_rect(screen: Vec2, open: bool) -> Rect {
-        let c = corners(screen, &noto_measure, FPS);
-        let chrome = crate::debug_ui::Chrome {
-            pill: c.debug,
-            panel: Some(layout(screen, c.attribution).card),
-            attribution: c.attribution,
-        };
-        if open {
-            crate::debug_ui::window_rect(screen, f32::MAX, &chrome)
-        } else {
-            c.debug
-        }
-    }
-
-    fn walking(word: &'static str, name: &str, distance: &str, time: &str) -> PanelText {
+    fn walking(word: &'static str, name: &str) -> PanelText {
         PanelText {
             word,
             goal: Some(name.to_string()),
-            route: Some((distance.to_string(), time.to_string())),
+            route: Some(("1.07 km".to_string(), " · 2 min".to_string())),
+            progress: 0.5,
         }
     }
 
-    const LONG: &str = "бул. Княгиня Мария Луиза и още нещо";
+    /// The Debug pill, 83 wide in the real font.
+    fn pill(screen: Vec2) -> Rect {
+        Rect::new(screen.x - 95.0, 12.0, 83.0, 32.0)
+    }
 
-    fn goal_at(screen: Vec2, top_right: Option<Rect>, money: u64, t: &PanelText) -> GoalLayout {
-        let money = score_pill(&noto_measure, money);
-        goal_layout(screen, money, top_right, t, &noto_measure).expect("a goal card")
+    /// The bar's place in debug builds.
+    fn place(screen: Vec2) -> Rect {
+        bar_rect(screen, Some(pill(screen)))
+    }
+
+    fn laid_out(width: f32, money: u64, open: f32) -> BarLayout {
+        let t = walking("near", LONG);
+        layout(place(vec2(width, 600.0)), money, &t, open, &noto_measure)
     }
 
     #[test]
-    fn goal_card_keeps_its_width_for_one_goal() {
-        let name = "Георги С. Раковски";
-        let want = goal_at(WIDE, None, 0, &walking("", name, "1.07 km", " · 2 min"));
-        assert_eq!(want.card.point(), vec2(88.0, 12.0));
-        assert_eq!(want.card.h, 32.0);
-        let name_w = noto_measure(name, TITLE, Weight::SemiBold);
-        assert_eq!(want.name_w, name_w);
-        for (distance, time) in [("9 m", " · <1 min"), ("88.88 km", " · 59 min")] {
-            let t = walking("", name, distance, time);
-            assert_eq!(goal_at(WIDE, None, 0, &t), want, "{distance}");
+    fn layouts_are_pinned() {
+        // Window width; the bar's x, width and resting height; the goal's left edge with up to
+        // 999 € and with 12345 €, and its right one; the toggles.
+        for (width, (x, w, h), lefts, right, follow, path) in [
+            (
+                800.0,
+                (120.0, 560.0, 48.0),
+                [205.0, 224.0],
+                588.0,
+                600.0,
+                640.0,
+            ),
+            (
+                700.0,
+                (37.0, 560.0, 48.0),
+                [122.0, 141.0],
+                505.0,
+                517.0,
+                557.0,
+            ),
+            (
+                595.0,
+                (12.0, 480.0, 48.0),
+                [97.0, 116.0],
+                400.0,
+                412.0,
+                452.0,
+            ),
+            (
+                594.0,
+                (12.0, 479.0, 72.0),
+                [97.0, 116.0],
+                399.0,
+                411.0,
+                451.0,
+            ),
+            (
+                480.0,
+                (12.0, 365.0, 72.0),
+                [97.0, 116.0],
+                285.0,
+                297.0,
+                337.0,
+            ),
+        ] {
+            for (money, left) in [(0, lefts[0]), (999, lefts[0]), (12345, lefts[1])] {
+                let case = format!("{width} wide, {money} €");
+                let l = laid_out(width, money, 0.0);
+                assert_eq!(l.bar, Rect::new(x, 12.0, w, h), "{case}");
+                let goal = l.goal.expect("a goal column");
+                assert_eq!((goal.left, goal.right), (left, right), "{case}");
+                assert_eq!(l.follow, Rect::new(follow, 20.0, 32.0, 32.0), "{case}");
+                assert_eq!(l.path, Rect::new(path, 20.0, 32.0, 32.0), "{case}");
+                assert_eq!(l.two_rows, h == 72.0, "{case}");
+                let open = laid_out(width, money, 1.0);
+                assert_eq!(open.bar, place(vec2(width, 600.0)), "{case}");
+                assert_eq!((open.goal, open.follow), (l.goal, l.follow), "{case}");
+            }
         }
-        let searching = PanelText {
-            route: None,
-            ..walking("", name, "", "")
-        };
-        assert_eq!(goal_at(WIDE, None, 0, &searching), want);
-
-        // The word before the name and its 8 px gap widen it.
-        let near = goal_at(WIDE, None, 0, &walking("near", name, "9 m", " · <1 min"));
-        let word = noto_measure("near", BODY, Weight::Regular) + 8.0;
-        assert!((near.card.w - want.card.w - word).abs() <= 1.0);
-        // More money only shifts it.
-        let rich = goal_at(WIDE, None, 12345, &walking("", name, "9 m", " · <1 min"));
-        assert_eq!((rich.card.x, rich.card.w), (107.0, want.card.w));
-        // Longer figures than the slot widen it instead of running into the name.
-        let far = walking("", name, "1234.56 km", " · 2058 min");
-        assert!(goal_at(WIDE, None, 0, &far).card.w > want.card.w);
-
-        let none = PanelText {
-            word: "",
-            goal: None,
-            route: None,
-        };
-        let none = goal_at(WIDE, None, 0, &none).card;
-        let text_w = noto_measure(NO_GOAL, BODY, Weight::Regular);
-        assert_eq!(none.w, (24.0 + text_w).ceil());
+        // Without a pill it is centred, down to the margins.
+        let bar = |w| bar_rect(vec2(w, 600.0), None);
+        assert_eq!(bar(800.0), Rect::new(120.0, 12.0, 560.0, 72.0));
+        assert_eq!(bar(480.0), Rect::new(12.0, 12.0, 456.0, 72.0));
     }
 
     #[test]
-    fn goal_card_gives_way_in_order() {
-        let t = walking("near", LONG, "1.07 km", " · 2 min");
-        let full = noto_measure(LONG, TITLE, Weight::SemiBold);
-        // The Debug pill's right end is fixed; the rows under y 44 are free.
-        let pill = |x: f32| Some(Rect::new(x, 12.0, 83.0, 32.0));
-        let at = |right: Option<Rect>| goal_at(WIDE, right, 0, &t);
-
-        // The name is cut, and the card ends 8 before the pill.
-        let cut = at(pill(500.0));
-        assert_eq!((cut.card.y, cut.card.right()), (12.0, 492.0));
-        assert!(cut.figures && cut.name_w < full);
-        // 272 px beside the money are enough, one less is not; the length of the name is no matter.
-        assert_eq!(at(pill(368.0)).card, Rect::new(88.0, 12.0, 272.0, 32.0));
-        assert_eq!(at(pill(367.0)).card.point(), vec2(12.0, 52.0));
-        let short = walking("", "ул. А", "9 m", " · <1 min");
-        assert_eq!(goal_at(WIDE, pill(367.0), 0, &short).card.y, 52.0);
-
-        // Beside a tall debug window the second row is narrow too: the figures go first.
-        let window = |x: f32| Some(Rect::new(x, 12.0, 300.0, 300.0));
-        let narrow = at(window(168.0));
-        assert_eq!(narrow.card, Rect::new(12.0, 52.0, 148.0, 32.0));
-        assert!(!narrow.figures && narrow.name_w > 0.0);
-        // A short name needs less room to keep them.
-        let room = goal_at(WIDE, window(240.0), 0, &short);
-        assert!(room.figures && !at(window(240.0)).figures);
-
-        // Under 100 px there is no card.
-        assert_eq!(at(window(120.0)).card.w, 100.0);
-        let money = score_pill(&noto_measure, 0);
-        let gone = goal_layout(WIDE, money, window(119.0), &t, &noto_measure);
-        assert_eq!(gone, None);
+    fn the_bar_keeps_its_place_at_every_width() {
+        for width in 480..=1300 {
+            let screen = vec2(width as f32, 600.0);
+            let rect = place(screen);
+            let clear = rect.right() + 8.0 <= pill(screen).x;
+            assert!(rect.x >= 12.0 && clear, "{width}");
+            let none = PanelText {
+                word: "",
+                goal: None,
+                route: None,
+                progress: 0.0,
+            };
+            for t in [walking("near", LONG), walking("", "ул. А"), none] {
+                for money in [0, 12345] {
+                    let l = layout(rect, money, &t, 0.0, &noto_measure);
+                    assert_eq!((l.bar.x, l.bar.w), (rect.x, rect.w), "{width}");
+                    let goal = l.goal.expect("a goal column");
+                    assert!(goal.right - goal.left >= 128.0, "{width}: {goal:?}");
+                    assert!(goal.right + 12.0 <= l.follow.x, "{width}");
+                    assert!(l.follow.right() + 8.0 <= l.path.x, "{width}");
+                }
+            }
+        }
+        // Far narrower there is no goal, and an arrival does not open the bar.
+        let narrow = laid_out(360.0, 0, 1.0);
+        assert_eq!((narrow.goal, narrow.bar.h), (None, 48.0));
     }
 
     #[test]
-    fn layout_at_800x600_is_pinned() {
-        let screen = WIDE;
-        let l = layout(screen, strip(screen));
-        assert_eq!(l.card, Rect::new(12.0, 532.0, 248.0, 56.0));
-        assert_eq!(l.camera, Rect::new(24.0, 544.0, 128.0, 32.0));
-        assert_eq!(l.path, Rect::new(160.0, 544.0, 88.0, 32.0));
-        assert_eq!(
-            ui::segment_rects(l.camera, 2),
-            [
-                Rect::new(27.0, 547.0, 61.0, 26.0),
-                Rect::new(88.0, 547.0, 61.0, 26.0)
-            ]
-        );
-        assert!(l.camera.right() + 8.0 <= l.path.x);
-        // The live click test's landmarks.
-        assert!(l.path.contains(vec2(220.0, 560.0)));
-        assert_eq!(cell_at(l.camera, vec2(118.0, 560.0)), Some(1));
-        assert_eq!(cell_at(l.camera, vec2(57.0, 560.0)), Some(0));
-        // At 480x360 it shares columns with the attribution and sits 8 above it.
-        let small = layout(SMALL, strip(SMALL));
-        assert_eq!(small.card, Rect::new(12.0, 278.0, 248.0, 56.0));
+    fn a_long_name_is_cut_and_has_a_tooltip() {
+        let screen = vec2(800.0, 600.0);
+        let at = |t: &PanelText, mouse| {
+            let l = layout(place(screen), 12345, t, 0.0, &noto_measure);
+            (l.goal.unwrap(), tip_at(&l, t, mouse))
+        };
+        let on_name = vec2(300.0, 28.0);
+        let (goal, tip) = at(&walking("near", LONG), on_name);
+        assert!(goal.cut && goal.name_w > 200.0, "{goal:?}");
+        let tip = tip.expect("the full name");
+        assert_eq!((tip.label.as_str(), tip.at.y), (LONG, 44.0));
+        let (goal, tip) = at(&walking("", "ул. А"), on_name);
+        assert!(!goal.cut && tip.is_none());
+
+        let label = |mouse| at(&walking("near", LONG), mouse).1.map(|tip| tip.label);
+        assert_eq!(label(vec2(616.0, 36.0)).as_deref(), Some("Follow"));
+        assert_eq!(label(vec2(656.0, 36.0)).as_deref(), Some("Path"));
+        for elsewhere in [vec2(140.0, 28.0), vec2(636.0, 36.0), vec2(300.0, 100.0)] {
+            assert_eq!(label(elsewhere), None, "{elsewhere}");
+        }
+        // Longer figures than their slot take the name's room instead of running into it.
+        let mut far = walking("near", LONG);
+        far.route = Some(("1234.56 km".to_string(), " · 2058 min".to_string()));
+        assert!(at(&far, on_name).0.name_w < at(&walking("near", LONG), on_name).0.name_w);
     }
 
     #[cfg(debug_assertions)]
     #[test]
     fn all_chrome_stays_on_screen_and_apart() {
-        let t = walking("near", LONG, "1.07 km", " · 2 min");
-        for (screen, open, money) in [WIDE, SMALL].into_iter().flat_map(|screen| {
-            [(false, 0), (false, 12345), (true, 0), (true, 12345)].map(|(o, m)| (screen, o, m))
-        }) {
-            let debug = debug_rect(screen, open);
-            let l = layout(screen, strip(screen));
-            let goal = goal_at(screen, Some(debug), money, &t).card;
-            let money = score_pill(&noto_measure, money);
-            let rects = [money, goal, debug, strip(screen), l.card];
-            for (i, a) in rects.iter().enumerate() {
-                assert!(
-                    a.x >= 0.0 && a.y >= 0.0 && a.right() <= screen.x && a.bottom() <= screen.y,
-                    "{a:?}"
-                );
-                for b in &rects[i + 1..] {
+        for screen in [vec2(800.0, 600.0), vec2(480.0, 360.0)] {
+            let c = corners(screen, &noto_measure, Some("60 fps · z15.00"));
+            let bar = place(screen);
+            let window = crate::debug_ui::window_rect(
+                screen,
+                f32::MAX,
+                &crate::debug_ui::Chrome {
+                    pill: pill(screen),
+                    bar,
+                    attribution: c.attribution,
+                },
+            );
+            for debug in [pill(screen), window] {
+                let rects = [bar, debug, c.attribution];
+                for (i, a) in rects.iter().enumerate() {
                     assert!(
-                        !ui::inset(*a, -7.9).overlaps(b),
-                        "{a:?} {b:?} at {screen}, open {open}"
+                        a.x >= 0.0 && a.y >= 0.0 && a.right() <= screen.x && a.bottom() <= screen.y,
+                        "{a:?}"
                     );
+                    for b in &rects[i + 1..] {
+                        let near = ui::inset(*a, -7.9).overlaps(b);
+                        assert!(!near, "{a:?} {b:?} at {screen}");
+                    }
                 }
-            }
-            for part in [l.camera, l.path] {
-                assert!(l.card.contains(part.point()) && part.right() <= l.card.right() - PAD);
-                assert!(part.x >= l.card.x + PAD && part.bottom() <= l.card.bottom() - PAD);
             }
         }
     }
 
     #[test]
     fn a_press_changes_only_its_own_setting() {
-        let (path, free, follow, goal) = (
-            vec2(220.0, 560.0),
-            vec2(118.0, 560.0),
-            vec2(57.0, 560.0),
-            vec2(150.0, 28.0),
-        );
-        let mut panel = GamePanel {
-            settings: Settings::default(),
-            saved: Settings::default(),
-            layout: None,
-            goal: None,
-        };
+        let (follow, path) = (vec2(616.0, 36.0), vec2(656.0, 36.0));
+        // The money, the name, the gap between the toggles, and beside and under the resting bar.
+        let nothing = [
+            vec2(140.0, 28.0),
+            vec2(300.0, 28.0),
+            vec2(636.0, 36.0),
+            vec2(110.0, 28.0),
+            vec2(616.0, 66.0),
+        ];
+        let mut panel = GamePanel::new(Settings::default());
         // Hidden: nothing to press.
-        for at in [path, free, follow, goal] {
+        for at in nothing.into_iter().chain([follow, path]) {
             panel.input(at);
             assert_eq!(panel.settings, Settings::default());
         }
-        let t = walking("", "бул. Витоша", "1.07 km", " · 2 min");
-        let player = Some((score_pill(&noto_measure, 0), &t));
-        panel.layout(WIDE, player, None, strip(WIDE), &noto_measure);
+        let rect = place(vec2(800.0, 600.0));
+        let t = walking("", "бул. Витоша");
+        panel.layout(rect, Some((0, &t)), 0.0, &noto_measure);
         let mut press = |at, want| {
             panel.input(at);
             assert_eq!(panel.settings, want, "{at}");
         };
-        press(free, settings(true, Camera::Free));
-        // Selecting the selected cell keeps it.
-        press(free, settings(true, Camera::Free));
+        press(follow, settings(true, Camera::Free));
         press(path, settings(false, Camera::Free));
         press(follow, settings(false, Camera::Follow));
         press(path, settings(true, Camera::Follow));
-        // The goal card, the gap between the controls and the track's inset do nothing.
-        for at in [goal, vec2(156.0, 560.0), vec2(25.0, 560.0)] {
+        for at in nothing {
             press(at, settings(true, Camera::Follow));
         }
         // The input never saves; only `draw` does.
         assert_eq!(panel.saved, Settings::default());
-        assert!(panel.is_mouse_over(goal) && panel.is_mouse_over(path));
-        assert!(!panel.is_mouse_over(vec2(40.0, 524.0)));
-        panel.layout(WIDE, None, None, strip(WIDE), &noto_measure);
-        assert!(!panel.is_mouse_over(goal) && !panel.is_mouse_over(path));
+        assert!(panel.is_mouse_over(follow) && panel.is_mouse_over(vec2(300.0, 28.0)));
+        assert!(!panel.is_mouse_over(vec2(300.0, 66.0)));
+        panel.layout(rect, None, 0.0, &noto_measure);
+        assert!(!panel.is_mouse_over(follow));
+    }
+
+    #[test]
+    fn an_arrival_opens_the_bar_and_holds_the_reached_goal() {
+        let mut panel = GamePanel::new(Settings::default());
+        assert_eq!((panel.open(3.0), panel.held(3.0)), (0.0, None));
+        let (first, second) = (walking("", "ул. А"), walking("near", "ул. Б"));
+        panel.arrive(10.0, first.clone());
+        assert_eq!(panel.open(10.0), 0.0);
+        let opening = [10.05, 10.1, 10.15].map(|now| panel.open(now));
+        assert!(opening.is_sorted() && opening[0] > 0.0, "{opening:?}");
+        assert_eq!(panel.open(10.6), 1.0);
+        assert_eq!(panel.held(11.19), Some(&first));
+        assert_eq!(panel.held(11.21), None);
+        let closing = panel.open(11.25);
+        assert!(closing > 0.0 && closing < 1.0, "{closing}");
+        assert_eq!((panel.open(11.36), panel.open(99.0)), (0.0, 0.0));
+
+        // The next arrival opens it again; one while it is open keeps it so for 1.2 s more.
+        panel.arrive(20.0, first);
+        assert_eq!(panel.open(20.0), 0.0);
+        panel.arrive(20.5, second.clone());
+        assert_eq!((panel.open(20.5), panel.open(21.6)), (1.0, 1.0));
+        assert_eq!(panel.held(21.6), Some(&second));
+        assert_eq!(panel.open(21.86), 0.0);
+    }
+
+    #[test]
+    fn only_the_digits_that_change_roll() {
+        assert_eq!(digits(130), [('1', None), ('3', Some('2')), ('0', None)]);
+        let carried = [
+            ('1', Some(' ')),
+            ('0', Some('9')),
+            ('0', Some('9')),
+            ('5', None),
+        ];
+        assert_eq!(digits(1005), carried);
+        assert_eq!(digits(10), [('1', Some(' ')), ('0', None)]);
+        assert_eq!(digits(0), [('0', None)]);
     }
 
     #[test]
@@ -652,6 +826,7 @@ mod tests {
             word: "",
             goal: None,
             route: None,
+            progress: 0.0,
         };
         assert_eq!(text(&walker), want);
 

@@ -14,11 +14,9 @@ How to place and style UI in OSM Walker. Every UI change follows these (CLAUDE.m
 
 The app is one 800x600 (logical pixels) macroquad window (resizable). Everything that is not the map is chrome:
 
-- **Goal card**: top left, right of the money. The goal, its distance and the time left.
-- **Controls card**: bottom left. The game's only player-facing controls: the camera and Path.
-- **Score pill**: top left corner. The player's money.
-- **Corner chrome**: one line bottom right with FPS, zoom and the attribution. Quiet, never competing with the cards.
-- **Map marks**: the player marker, the walk route, the goal ring or its edge marker, and the transient "+10 €" earn chip over the player on arrival. They sit on the map and must read on every Carto colour (roads, parks, water, buildings) at every zoom.
+- **The bar**: top centre. The money, the goal with its distance, time and progress, and the game's only player-facing controls: Follow and Path.
+- **Corner chrome**: one line bottom right with FPS, zoom and the attribution. Quiet, never competing with the bar.
+- **Map marks**: the player marker, the walk route, and the goal ring or its edge marker. They sit on the map and must read on every Carto colour (roads, parks, water, buildings) at every zoom.
 - **Debug window**: debug builds only, top right, behind the "Debug" button. A tool for the maintainer; dense is fine, but it follows the same system.
 - **Esc menu**: window centre, only while open. The one surface that may dim the map and cover the player, because the game is paused.
 
@@ -33,9 +31,9 @@ Map labels slide under the chrome, like roads and buildings; never hide a label 
 
 ## Grouping and placement
 
-- Put a control next to the thing it acts on. Walk status (money, goal, distance) sits together top left; the controls that change the map view (camera, Path) sit together in the controls card; debug controls go in the debug window (never loose on the map).
+- Put a control next to the thing it acts on. Walk status (money, goal, distance) and the controls that change the map view (Follow, Path) share the bar, status left, controls right; debug controls go in the debug window (never loose on the map).
 - Group with space first. Use a surface (card) only when space cannot separate a group from the map, which over a busy map is usually needed for text: a solid surface keeps text legible.
-- Corners have fixed jobs: top left money and goal, top right Debug, bottom left controls, bottom right FPS, zoom and attribution. Keep each element in the same place whatever state the game is in, so the eye learns it. Two exceptions: the goal card starts 8 after the money, so it shifts when the money gains a digit, and it drops to a second row when there is no room beside the money.
+- Places have fixed jobs: top centre the bar, top right Debug, bottom right FPS, zoom and attribution. The left side and the bottom left belong to the map. Keep each element in the same place whatever state the game is in, so the eye learns it. One exception: the goal's left edge shifts when the money gains a digit.
 - Within a row, the primary group starts at the left, utilities end at the right.
 
 ## Icons and labels
@@ -48,9 +46,9 @@ Map labels slide under the chrome, like roads and buildings; never hide a label 
 
 ## Density
 
-- Chrome fits on one row per corner. Only the goal card may take a second row, in a narrow window.
+- Chrome fits on one row per place. Only the bar may take a second row: for a moment on arrival, and always in a narrow window.
 - Never give a single control its own row or box when it can join a neighbour.
-- Show a control only when it applies. The controls card is the exception: camera and Path stay, so they never move under the mouse.
+- Show a control only when it applies. The bar's Follow and Path are the exception: they stay, so they never move under the mouse.
 - Shorten text: drop words the context gives.
 
 ## Spacing and size

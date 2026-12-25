@@ -1210,7 +1210,8 @@ fn a_resumed_walk_ends_as_the_saved_one_would() {
                             );
                             let mut graph = part_loaded(&world, loaded);
                             let whole = street_loaded(&graph, at);
-                            let Some(mut resumed) = Walker::resume(&graph, at, Some(goal)) else {
+                            let Some(mut resumed) = Walker::resume(&graph, at, Some(goal), 0.0)
+                            else {
                                 let mut cells = snap_cells(at, walker::SNAP_M).into_iter();
                                 assert!(cells.any(|t| !graph.has_cell(t)), "lost: {ctx}");
                                 off += 1;

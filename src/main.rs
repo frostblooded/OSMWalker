@@ -46,12 +46,12 @@ const CACHE_DIR: &str = "cache/tiles";
 /// tile in or near the window (`labels::TILE_MARGIN`) has loaded, then exits (code 1 on a failed tile or timeout).
 const SMOKE_ENV: &str = "OSM_WALKER_SMOKE_SCREENSHOT";
 const SMOKE_TIMEOUT: Duration = Duration::from_secs(60);
-/// With smoke mode, also draw the UI (money, goal, controls, FPS, Debug pill) and wait for a route,
+/// With smoke mode, also draw the UI (the bar, FPS, Debug pill) and wait for a route,
 /// for design screenshots. A debug page name (`graph`, `pathfind`, `tiles`) also opens the debug window on it,
 /// and `menu` the Esc menu.
 const SMOKE_UI_ENV: &str = "OSM_WALKER_SMOKE_UI";
-/// With a smoke UI shot, `1` freezes the arrival feedback (pill tint and "+10 €" chip over the
-/// player) at `REVIEW_AGE` seconds, for design review. It never credits money.
+/// With a smoke UI shot, `1` freezes the arrival feedback (the open, tinted bar) at `REVIEW_AGE`
+/// seconds, for design review. It never credits money.
 const SMOKE_EARN_ENV: &str = "OSM_WALKER_SMOKE_EARN";
 /// `1` picks goals within `NEAR_GOAL_M` of him, so a test needn't wait for a walk of kilometres.
 const NEAR_GOAL_ENV: &str = "OSM_WALKER_NEAR_GOAL";
@@ -61,6 +61,9 @@ const REVIEW_AGE: f64 = 0.6;
 const REVIEW_SAVE_AGE: f64 = 23.0;
 /// Seconds (`get_time`) between two saves at most.
 const AUTOSAVE_S: f64 = 60.0;
+
+/// Seconds the camera takes back to the player when Follow is pressed.
+const GLIDE_S: f64 = 0.3;
 
 /// A mouse position that hovers nothing.
 const OFF_WINDOW: Vec2 = vec2(-1.0, -1.0);
@@ -152,15 +155,15 @@ async fn main() {
         Some("menu") => Menu::OPENED,
         _ => Menu::Closed,
     };
-    // Where a saved player stood and was going.
+    // Where a saved player stood, was going, and how far he had got.
     let resume = save
         .as_ref()
-        .and_then(|file| Some((file.save.position?, file.save.goal)));
+        .and_then(|file| Some((file.save.position?, file.save.goal, file.save.progress)));
 
     // A new player spawns on a random node within this distance of the start, once every z14 cell
     // in reach has loaded (or failed); a saved one where he stood.
     const SPAWN_RADIUS_M: f64 = 1000.0;
-    let start = resume.map_or(world_fraction(START_LAT, START_LON), |(at, _)| at);
+    let start = resume.map_or(world_fraction(START_LAT, START_LON), |(at, ..)| at);
     // macroquad's default seed is fixed.
     let nanos = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -169,7 +172,7 @@ async fn main() {
     rand::srand(nanos as u64);
     // The cells to wait for before spawning; None once the player has spawned.
     let mut spawn_cells = Some(route::snap_cells(start, SPAWN_RADIUS_M));
-    if let (Some(cells), Some((_, Some(goal)))) = (&mut spawn_cells, resume) {
+    if let (Some(cells), Some((_, Some(goal), _))) = (&mut spawn_cells, resume) {
         // So the saved goal gets its street name at once.
         cells.extend(route::snap_cells(node_world(goal), walker::NAME_RADIUS_M));
     }
@@ -189,8 +192,9 @@ async fn main() {
     let map_pipeline = render::pipeline(false);
     let earn_review = smoke_ui.is_some() && std::env::var(SMOKE_EARN_ENV).is_ok_and(|v| v == "1");
     let near_goals = std::env::var(NEAR_GOAL_ENV).is_ok_and(|v| v == "1");
-    // When (`get_time`) and where (world) he last reached a goal: the arrival feedback's clock.
-    let mut earned: Option<(f64, (f64, f64))> = None;
+    // When (`get_time`) and how far from him (world) the camera last set off back to him.
+    let mut glide: Option<(f64, (f64, f64))> = None;
+    let mut tip_fade = ui::TipFade::default();
     let mut fps = FpsCounter::default();
     #[cfg(debug_assertions)]
     let mut debug_ui = show_fps.then(|| {
@@ -245,28 +249,24 @@ async fn main() {
         let now = get_time();
         let fps_text = show_fps.then(|| format!("{} fps · z{:.2}", fps.tick(now), view.zoom));
         let corners = ui::corners(screen_size, &measure, fps_text.as_deref());
-        // The Debug pill or the open window (last frame's).
-        #[cfg(debug_assertions)]
-        let top_right = debug_ui.as_ref().map(|ui| ui.rect);
-        #[cfg(not(debug_assertions))]
-        let top_right = None;
-        // Lays out the score pill and the panel, once the player has spawned; returns the pill, the
-        // money it shows and the panel's text.
+        let bar =
+            game_panel::bar_rect(screen_size, cfg!(debug_assertions).then_some(corners.debug));
+        // Lays out the bar, once the player has spawned; returns the money and text it shows.
         let lay_out_player = |panel: &mut Option<game_panel::GamePanel>,
                               save: &Option<save::SaveFile>,
                               walker: &Option<Walker>| {
-            let player = save.as_ref().zip(walker.as_ref()).map(|(save, walker)| {
-                let money = save.save.money;
-                let pill = ui::score_pill(&measure, money);
-                (pill, money, game_panel::text(walker))
-            });
+            let player = save
+                .as_ref()
+                .zip(walker.as_ref())
+                .map(|(save, walker)| (save.save.money, game_panel::text(walker)));
             if let Some(panel) = panel {
-                let shown = player.as_ref().map(|(pill, _, text)| (*pill, text));
-                panel.layout(screen_size, shown, top_right, corners.attribution, &measure);
+                let shown = player.as_ref().map(|(money, text)| (*money, text));
+                panel.layout(bar, shown, now, &measure);
             }
             player
         };
-        let score_pill = lay_out_player(&mut panel, &save, &walker).map(|(pill, ..)| pill);
+        // The text from before this frame's update: the bar holds it if he arrives.
+        let before = lay_out_player(&mut panel, &save, &walker);
 
         // The Esc menu's save line and rects.
         let menu_view = |menu: Menu, spawned: bool, saved_at: Option<f64>| {
@@ -309,10 +309,12 @@ async fn main() {
         let pointer = if masked { OFF_WINDOW } else { mouse.into() };
 
         // Every chrome rect (the debug window's from last frame): the map ignores the mouse over them.
-        let mut chrome = vec![corners.attribution];
-        chrome.extend(score_pill);
-        #[cfg(debug_assertions)]
-        chrome.extend(debug_ui.as_ref().map(|ui| ui.rect));
+        let chrome = [
+            Some(corners.attribution),
+            #[cfg(debug_assertions)]
+            debug_ui.as_ref().map(|ui| ui.rect),
+        ];
+        let chrome: Vec<_> = chrome.into_iter().flatten().collect();
         let over_panel = panel
             .as_ref()
             .is_some_and(|p| p.is_mouse_over(mouse.into()));
@@ -328,7 +330,14 @@ async fn main() {
         if pressed {
             dragging = !over_ui;
             if let Some(panel) = &mut panel {
+                let camera = panel.settings.camera;
                 panel.input(mouse.into());
+                if panel.settings.camera != camera && smoke_screenshot.is_none() {
+                    glide = walker
+                        .as_ref()
+                        .and_then(|w| glide_start(&view, w.position(), screen))
+                        .map(|offset| (now, offset));
+                }
             }
             #[cfg(debug_assertions)]
             {
@@ -407,10 +416,11 @@ async fn main() {
                 .all(|tile| graph.has_cell(*tile) || failed(tile))
         {
             spawn_cells = None;
-            walker = resume.and_then(|(at, goal)| Walker::resume(&graph, at, goal));
+            walker =
+                resume.and_then(|(at, goal, progress)| Walker::resume(&graph, at, goal, progress));
             // His streets could not load: a random spawn would then overwrite his place.
             let lost = walker.is_none()
-                && resume.is_some_and(|(at, _)| {
+                && resume.is_some_and(|(at, ..)| {
                     route::snap_cells(at, walker::SNAP_M).iter().any(failed)
                 });
             if walker.is_none() && !lost {
@@ -466,7 +476,9 @@ async fn main() {
                     && let Some(save) = &mut save
                 {
                     save.save.earn();
-                    earned = Some((now, walker.position()));
+                    if let (Some(panel), Some((_, text))) = (&mut panel, before) {
+                        panel.arrive(now, text);
+                    }
                 }
                 save_now |= walker.arrived || now - last_save >= AUTOSAVE_S;
             }
@@ -483,11 +495,13 @@ async fn main() {
                 }
             }
             if bench.is_none() && follow {
-                view.center = walker.position();
+                let (x, y) = walker.position();
+                let (dx, dy) = glide.map_or((0.0, 0.0), |(at, from)| glide_offset(from, now - at));
+                view.center = (x + dx, y + dy);
             }
         }
-        if earn_review && let Some(walker) = &walker {
-            earned = Some((now - REVIEW_AGE, walker.position()));
+        if earn_review && let (Some(panel), Some(walker)) = (&mut panel, &walker) {
+            panel.arrive(now - REVIEW_AGE, game_panel::text(walker));
         }
 
         let draw_view = as_drawn(&view);
@@ -556,12 +570,12 @@ async fn main() {
         let offset = transform(placement.reference()).origin;
         // 4 px past the window: letter tails and halos reach about 2 px out of a label's boxes.
         let label_area = Rect::new(-4.0, -4.0, screen_size.x + 8.0, screen_size.y + 8.0);
-        // He may have spawned, earned or got a new goal since the input layout: lay his chrome out
+        // He may have spawned, earned or got a new goal since the input layout: lay his bar out
         // again.
         let player = lay_out_player(&mut panel, &save, &walker);
         let mut blocked = chrome.clone();
-        blocked.extend(player.as_ref().map(|(pill, ..)| *pill));
-        blocked.extend(panel.iter().flat_map(|panel| panel.cards()));
+        // Open, so an arrival never moves the goal's marker.
+        blocked.extend(player.as_ref().map(|_| bar));
         let (line_labels, point_labels): (Vec<_>, Vec<_>) = placement
             .visible(offset, label_area)
             .into_iter()
@@ -650,16 +664,11 @@ async fn main() {
         if let Some(walker) = &walker {
             draw_player(draw_view.pixel(walker.position(), screen));
         }
-        if let Some((at, anchor)) = earned {
-            let anchor = draw_view.pixel(anchor, screen);
-            ui::draw_earn_chip(&font, anchor, (now - at) as f32);
-        }
         ui::draw_attribution(&font, corners.attribution, fps_text.as_deref());
-        if let (Some(panel), Some((pill, money, text))) = (&mut panel, &player) {
-            let tint = earned.map_or(0.0, |(at, _)| ui::earn_tint((now - at) as f32));
-            ui::draw_score_pill(&font, *pill, *money, tint);
-            panel.draw(text, &font, pointer);
-        }
+        let tip = panel
+            .as_mut()
+            .zip(player.as_ref())
+            .and_then(|(panel, (money, text))| panel.draw(*money, text, now, &font, pointer));
 
         #[cfg(debug_assertions)]
         if let Some(debug_ui) = &mut debug_ui {
@@ -670,7 +679,7 @@ async fn main() {
             };
             let chrome = debug_ui::Chrome {
                 pill: corners.debug,
-                panel: panel.as_ref().and_then(|p| p.card()),
+                bar,
                 attribution: corners.attribution,
             };
             let input = ui::Input {
@@ -678,6 +687,18 @@ async fn main() {
                 pressed,
             };
             debug_ui.draw(&graph, draw_view.zoom, &counts, &font, chrome, input, wheel);
+        }
+        #[cfg(debug_assertions)]
+        let tip = tip.or_else(|| debug_ui.as_ref()?.tip.clone());
+        let shown = tip_fade.step(tip.as_ref().map(|tip| tip.label.as_str()), now);
+        if let Some(tip) = &tip {
+            // A smoke shot must not catch it half way.
+            let alpha = if smoke_screenshot.is_some() {
+                1.0
+            } else {
+                shown
+            };
+            ui::tooltip(&font, tip, alpha);
         }
 
         if menu.is_open() {
@@ -765,6 +786,21 @@ fn draw_route(view: &View, screen: (f64, f64), remaining: &[(f64, f64)]) {
     let size = vec2(screen.0 as f32, screen.1 as f32);
     let pixels: Vec<Vec2> = remaining.iter().map(|&p| view.pixel(p, screen)).collect();
     route_line(&pixels, size, 9.0, 5.0, style::hex(style::ACCENT));
+}
+
+/// How far (world) the camera is from the `player` it now goes back to; None when he is more than
+/// a window away, too far to glide.
+fn glide_start(view: &View, player: (f64, f64), screen: (f64, f64)) -> Option<(f64, f64)> {
+    let offset = (view.center.0 - player.0, view.center.1 - player.1);
+    let scale = view.world_pixels();
+    let near = offset.0.abs() * scale <= screen.0 && offset.1.abs() * scale <= screen.1;
+    near.then_some(offset)
+}
+
+/// What is left of a glide's first offset after `age` seconds.
+fn glide_offset(from: (f64, f64), age: f64) -> (f64, f64) {
+    let left = 1.0 - ui::ease_in_out((age / GLIDE_S) as f32) as f64;
+    (from.0 * left, from.1 * left)
 }
 
 /// The edge goal marker's box, which includes its clearance from the window edges and chrome.
@@ -924,22 +960,51 @@ mod tests {
     const WIDE: Vec2 = vec2(800.0, 600.0);
     const SMALL: Vec2 = vec2(480.0, 360.0);
 
+    #[test]
+    fn the_camera_glides_back_to_a_walking_player() {
+        let screen = (800.0, 600.0);
+        let view = View {
+            center: world_fraction(START_LAT, START_LON),
+            zoom: START_ZOOM,
+        };
+        let px = 1.0 / view.world_pixels();
+        let player = (view.center.0 + 300.0 * px, view.center.1 - 200.0 * px);
+        let from = glide_start(&view, player, screen).expect("near enough");
+        // The camera, with him `walked` px further on.
+        let camera = |age, walked: f64| {
+            let (dx, dy) = glide_offset(from, age);
+            ((player.0 + walked * px + dx) / px, (player.1 + dy) / px)
+        };
+        let is_at = |(x, y): (f64, f64), want: (f64, f64)| {
+            (x - want.0 / px).abs() < 1e-3 && (y - want.1 / px).abs() < 1e-3
+        };
+        assert!(is_at(camera(0.0, 0.0), view.center));
+        assert!(is_at(
+            camera(0.15, 0.0),
+            (player.0 - 150.0 * px, player.1 + 100.0 * px)
+        ));
+        for age in [0.3, 5.0] {
+            assert!(is_at(camera(age, 7.0), (player.0 + 7.0 * px, player.1)));
+        }
+        // More than a window away it snaps.
+        for (x, y) in [(801.0, 0.0), (0.0, -601.0)] {
+            let far = (view.center.0 + x * px, view.center.1 + y * px);
+            assert_eq!(glide_start(&view, far, screen), None);
+        }
+    }
+
     /// The real app's chrome at `screen` (`WIDE` or `SMALL`), with the Debug pill or, at the
     /// window's usual place, the open debug window.
     fn chrome(screen: Vec2, debug_open: bool) -> Vec<Rect> {
-        // At 480x360 the open window pushes the goal card to a second row.
-        let (goal, debug) = match (screen == WIDE, debug_open) {
-            (true, false) => ((88.0, 12.0, 329.0), Rect::new(705.0, 12.0, 83.0, 32.0)),
-            (true, true) => ((88.0, 12.0, 329.0), Rect::new(488.0, 12.0, 300.0, 348.0)),
-            (false, false) => ((88.0, 12.0, 289.0), Rect::new(385.0, 12.0, 83.0, 32.0)),
-            (false, true) => ((12.0, 52.0, 148.0), Rect::new(168.0, 12.0, 300.0, 258.0)),
+        let (bar_x, bar_w, debug) = match (screen == WIDE, debug_open) {
+            (true, false) => (120.0, 560.0, Rect::new(705.0, 12.0, 83.0, 32.0)),
+            (true, true) => (120.0, 560.0, Rect::new(488.0, 92.0, 300.0, 348.0)),
+            (false, false) => (12.0, 365.0, Rect::new(385.0, 12.0, 83.0, 32.0)),
+            (false, true) => (12.0, 365.0, Rect::new(168.0, 92.0, 300.0, 242.0)),
         };
-        let controls_y = if screen == WIDE { 532.0 } else { 278.0 };
         vec![
-            Rect::new(12.0, 12.0, 68.0, 32.0),
-            Rect::new(goal.0, goal.1, goal.2, 32.0),
+            Rect::new(bar_x, 12.0, bar_w, 72.0),
             Rect::new(screen.x - 408.0, screen.y - 18.0, 408.0, 18.0),
-            Rect::new(12.0, controls_y, 248.0, 56.0),
             debug,
         ]
     }
@@ -949,17 +1014,17 @@ mod tests {
         for (screen, debug_open, goal, want) in [
             (WIDE, false, (2000.0, 300.0), Some((772.0, 300.0))),
             (WIDE, false, (400.0, 2000.0), Some((400.0, 554.0))),
-            (WIDE, false, (400.0, -1000.0), Some((400.0, 72.0))),
-            (WIDE, false, (-600.0, 1300.0), Some((196.0, 504.0))),
+            (WIDE, false, (400.0, -1000.0), Some((400.0, 113.0))),
+            (WIDE, false, (-600.0, 1300.0), Some((128.0, 572.0))),
             (WIDE, false, (1400.0, 1300.0), Some((654.0, 554.0))),
             (WIDE, true, (2000.0, 300.0), Some((460.0, 300.0))),
             // Under the debug window: the marker stays on the near side.
             (WIDE, true, (500.0, 340.0), Some((459.0, 324.0))),
-            // Under the goal card.
-            (WIDE, false, (200.0, 28.0), Some((232.0, 72.0))),
+            // Under the bar.
+            (WIDE, false, (200.0, 28.0), Some((262.0, 112.0))),
             (WIDE, false, (500.0, 200.0), None),
             (SMALL, false, (2000.0, 180.0), Some((452.0, 180.0))),
-            (SMALL, false, (240.0, 1000.0), Some((240.0, 250.0))),
+            (SMALL, false, (240.0, 1000.0), Some((240.0, 314.0))),
             (SMALL, true, (240.0, 1000.0), None),
         ] {
             let got = goal_marker(screen, goal.into(), &chrome(screen, debug_open));
@@ -970,8 +1035,8 @@ mod tests {
                 assert!(off.max_element() <= 1.01, "{case}");
             }
         }
-        // The goal's centre shows, but the controls card or the window edge would cut its ring.
-        for goal in [(69.0, 531.0), (2.0, 286.0)] {
+        // The goal's centre shows, but the bar or the window edge would cut its ring.
+        for goal in [(300.0, 90.0), (2.0, 286.0)] {
             let got = goal_marker(WIDE, goal.into(), &chrome(WIDE, false));
             assert!(got.is_some(), "a cut ring at {goal:?}");
         }

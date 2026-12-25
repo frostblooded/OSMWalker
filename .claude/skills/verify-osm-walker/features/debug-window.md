@@ -1,6 +1,6 @@
 # Debug window
 
-Debug builds show a "Debug" pill at the top right. It opens a 300 wide card in its place (x 488-788 from y 12, as tall as its content, scrolling when taller than the space), with a close button, Graph / Pathfind / Tiles tabs and each page's controls. The page, the show switches, the filters, whether Filters is open and the pathfind settings are saved to `debug_config.json` only when they change.
+Debug builds show a "Debug" pill at the top right. It opens a 300 wide card under the bar (x 488-788 from y 92, as tall as its content, scrolling when taller than the space), with a close button, Graph / Pathfind / Tiles tabs and each page's controls. The page, the show switches, the filters, whether Filters is open and the pathfind settings are saved to `debug_config.json` only when they change.
 
 ## Sub-features
 
@@ -20,13 +20,13 @@ Preconditions:
 - Doctor passes. The debug build is fresh. The run folder has no `debug_config.json`, so the window opens on the Graph page with the overlay off.
 
 - **Open.** Step `click:766,16;wait:1;files`. `debug_config.json (absent)`: opening the window is not a saved setting.
-- **Overlay on.** Step `click:638,118;files`. `debug_config.json` holds `"page": "Graph"` and `"show_graph": true`.
-- **Overlay off.** Step `click:638,118;files`. It holds `"show_graph": false`.
-- **Whole journey:** session `-Steps "wait:20;click:766,16;wait:1;files;click:638,118;files;click:638,118;files"`. The log shows absent, true, false, then `app still running after all steps`.
+- **Overlay on.** Step `click:638,198;files`. `debug_config.json` holds `"page": "Graph"` and `"show_graph": true`.
+- **Overlay off.** Step `click:638,198;files`. It holds `"show_graph": false`.
+- **Whole journey:** session `-Steps "wait:20;click:766,16;wait:1;files;click:638,198;files;click:638,198;files"`. The log shows absent, true, false, then `app still running after all steps`.
 
 ## Gotchas
 
-- (638,118) is the first body row (y 104-132) on the Graph and Tiles pages; the whole switch row toggles. Tabs sit at y 60-92 (Graph 546, Pathfind 638, Tiles 730), the close X at (762,38). Other controls: work out their place from `src/debug_ui.rs` or a smoke UI shot (`OSM_WALKER_SMOKE_UI=graph|pathfind|tiles`), then probe with `click` plus `files`.
+- (638,198) is the first body row (y 184-212) on the Graph and Tiles pages; the whole switch row toggles. Tabs sit at y 140-172 (Graph 546, Pathfind 638, Tiles 730), the close X at (762,118). Other controls: work out their place from `src/debug_ui.rs` or a smoke UI shot (`OSM_WALKER_SMOKE_UI=graph|pathfind|tiles`), then probe with `click` plus `files`.
 - The Filters row is closed by default (`filters_open`); opening it makes the body taller than 800x600 leaves room for, and the wheel over the window scrolls it.
 - The overlay draws only from z14 and up. The app starts at z15, so it shows right away, but you can't see it on the hidden desktop. To check the overlay's pixels, use the bench overlay run in [map-zoom](./map-zoom.md).
 - Bench mode ignores `debug_config.json`.

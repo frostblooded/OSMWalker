@@ -12,7 +12,7 @@ The `ui-designer` agent reads this before every review. `docs/design-guidelines.
 
 ## Compact chrome
 
-- Count chrome rows per corner. More than the guidelines allow is High.
+- Count chrome rows per corner and for the bar. More than the guidelines allow is High.
 - A box or row holding one control is a finding: merge it with a neighbour.
 - Status shown as a block instead of a compact line or chip is a finding.
 - "Label: value" text where an icon or the value alone would read is a Nit or Medium.
@@ -30,7 +30,7 @@ The `ui-designer` agent reads this before every review. `docs/design-guidelines.
 
 - At most three type sizes across the chrome; at most one prominent control.
 - Rank with colour and weight first. Quiet things (FPS, attribution) look quiet.
-- Long text (a long Cyrillic street name, a 5-decimal coordinate) is cut with "…" before it reaches a neighbour. A one-row card may grow up to 8 px from the top-right chrome; a taller card never passes half the window.
+- Long text (a long Cyrillic street name, a 5-decimal coordinate) is cut with "…" before it reaches a neighbour, and hovering it shows the full text. Numbers and money are never cut. The bar may grow up to 8 px from the top-right chrome, in one row or two; any other card taller than one row never passes half the window.
 
 ## Over the map
 
@@ -41,7 +41,7 @@ The `ui-designer` agent reads this before every review. `docs/design-guidelines.
 
 ## States
 
-- Before spawn (no money, goal or controls), searching ("finding route"), walking, no goal, a very long goal name, a coordinate goal, show path off.
+- Before spawn (no bar), searching ("finding route"), walking, no goal, a very long goal name, a coordinate goal, show path off, Free, arrival (also a second one during the first).
 - Hover and pressed states on every control: hover changes colour only, never size or layout.
 - A small window (resize to ~480x360): nothing overlaps, nothing goes off screen.
 

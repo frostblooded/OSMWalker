@@ -211,7 +211,7 @@ mod tests {
     #[test]
     fn latin_and_cyrillic_are_common_other_scripts_are_not() {
         assert!("Sofia София „ул. №1“ – 2 · Node…".chars().all(is_common));
-        // The score pill's unit.
+        // The money's unit.
         assert!(is_common('€'));
         assert!(!"Café".chars().all(is_common));
         assert!(!"Σ".chars().all(is_common));

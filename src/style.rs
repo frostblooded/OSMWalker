@@ -49,10 +49,11 @@ pub const CONTROL_BORDER: u32 = 0xcfd5dc;
 /// Switch track when off (3:1 on white).
 pub const SWITCH_OFF: u32 = 0x8a96a3;
 pub const TRACK: u32 = 0xeef1f4;
-/// Walk route, player, switch on, primary button, progress fill.
+/// Walk route, edge goal marker wedge, player, switch on, primary button, progress fill, arrival
+/// check, edge of a hovered icon toggle that is on.
 pub const ACCENT: u32 = 0x1a73e8;
 pub const ACCENT_STRONG: u32 = 0x0b57d0;
-/// Armed button fill (waiting for a map click).
+/// Armed button fill (waiting for a map click), icon toggles that are on, the bar on arrival.
 pub const ACCENT_TINT: u32 = 0xe8f0fe;
 /// Faked shadow layers, drawn at low alpha.
 pub const SHADOW: u32 = 0x000000;

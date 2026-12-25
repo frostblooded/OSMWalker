@@ -6,7 +6,7 @@ The first time the app starts, it loads the streets within 1 km of central Sofia
 
 - `spawn-node` puts the player on a street node within 1 km of the start (42.6977, 23.3219).
 - `spawn-random` puts him at a different node on each launch without a saved position (plain smoke and bench never read the save).
-- `spawn-resume` puts him back at the position in `save.json`, walking to the goal in it. The app writes the file at the spawn, on every arrival, every 60 s, on Save in the [Esc menu](./esc-menu.md) and when it is closed.
+- `spawn-resume` puts him back at the position in `save.json`, walking to the goal in it, with the share of the way already walked. The app writes the file at the spawn, on every arrival, every 60 s, on Save in the [Esc menu](./esc-menu.md) and when it is closed.
 - `camera-follow` keeps the view centred on him.
 - `spawn-fail` makes smoke and bench mode exit 1 when no street node is in reach.
 
@@ -28,6 +28,6 @@ Preconditions:
 
 ## Gotchas
 
-- The smoke screenshot has no FPS counter, money, goal or controls card, or debug button: smoke mode hides them.
+- The smoke screenshot has no FPS counter, bar or debug button: smoke mode hides them.
 - A cold tile cache can take most of the 60 s smoke timeout. A timeout exits 1 with `smoke: tiles did not load within 60s` in the log. Rerun with the cache warm before you call it a bug.
 - The player may start walking before the screenshot is taken. He is still at the centre, because the camera follows him.

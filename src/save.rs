@@ -21,6 +21,8 @@ pub struct Save {
     /// Where he is, as a world fraction; latitude and longitude in the file.
     pub position: Option<(f64, f64)>,
     pub goal: Option<NodeId>,
+    /// The share of the way to the goal behind him, 0 to 1.
+    pub progress: f64,
 }
 
 impl Save {
@@ -39,6 +41,10 @@ pub fn parse_save(text: &str) -> Save {
             let (x, y) = node_world(goal);
             x < 1.0 && y < 1.0
         }),
+        progress: json["progress"]
+            .as_f64()
+            .filter(|share| (0.0..=1.0).contains(share))
+            .unwrap_or(0.0),
     }
 }
 
@@ -60,6 +66,7 @@ pub fn save_json(save: &Save) -> String {
         "money": save.money,
         "position": position,
         "goal": save.goal,
+        "progress": save.progress,
     });
     serde_json::to_string_pretty(&json).expect("plain JSON") + "\n"
 }
@@ -88,13 +95,14 @@ impl SaveFile {
         }
     }
 
-    /// The only way to write the file: takes in where `walker` is and is going, and writes the
-    /// whole save if it changed since it was last read or written. The file is replaced in one
-    /// step, so a crash never leaves half of it; after a failed write the next call tries again.
-    /// False only when the write failed.
+    /// The only way to write the file: takes in where `walker` is, is going and how far he got, and
+    /// writes the whole save if it changed since it was last read or written. The file is replaced
+    /// in one step, so a crash never leaves half of it; after a failed write the next call tries
+    /// again. False only when the write failed.
     pub fn store(&mut self, walker: &Walker) -> bool {
         self.save.position = Some(walker.position());
         self.save.goal = walker.goal;
+        self.save.progress = walker.progress();
         if !self.writes || self.save == self.saved {
             return true;
         }
@@ -129,12 +137,14 @@ mod tests {
             money: 120,
             position: Some(world_fraction(42.6977, 23.3219)),
             goal: Some(GOAL),
+            progress: 0.375,
         }
     }
 
     /// Latitude and longitude lose the last bits of a world fraction (well under a millimetre).
     fn assert_same(got: &Save, want: &Save) {
         assert_eq!((got.money, got.goal), (want.money, want.goal));
+        assert_eq!(got.progress, want.progress);
         assert_eq!(got.position.is_some(), want.position.is_some());
         if let (Some(got), Some(want)) = (got.position, want.position) {
             let off = (got.0 - want.0).hypot(got.1 - want.1);
@@ -144,13 +154,15 @@ mod tests {
 
     #[test]
     fn save_round_trips_with_every_key() {
-        let empty = "{\n  \"goal\": null,\n  \"money\": 120,\n  \"position\": null\n}\n";
+        let empty = "{\n  \"goal\": null,\n  \"money\": 120,\n  \"position\": null,\n  \
+                     \"progress\": 0.0\n}\n";
         assert_eq!(save_json(&money(120)), empty);
         assert_eq!(parse_save(empty), money(120));
 
         let text = save_json(&sofia());
         let json: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(json["goal"], GOAL);
+        assert_eq!(json["progress"], 0.375);
         let degrees = |i: usize| json["position"][i].as_f64().unwrap();
         assert!((degrees(0) - 42.6977).abs() < 1e-9 && (degrees(1) - 23.3219).abs() < 1e-9);
         assert_same(&parse_save(&text), &sofia());
@@ -185,7 +197,8 @@ mod tests {
             "[85.1,23.3]",
             "[42.7,-180.1]",
         ] {
-            let text = format!(r#"{{"money":120,"goal":{GOAL},"position":{bad}}}"#);
+            let text =
+                format!(r#"{{"money":120,"goal":{GOAL},"position":{bad},"progress":0.375}}"#);
             let want = Save {
                 position: None,
                 ..good.clone()
@@ -193,12 +206,18 @@ mod tests {
             assert_eq!(parse_save(&text), want, "{bad}");
         }
         for bad in ["null", "-1", "1.5", "\"7\"", "18446744073709551615"] {
-            let text = format!(r#"{{"money":120,"goal":{bad},"position":[42.6977,23.3219]}}"#);
+            let text = format!(
+                r#"{{"money":120,"goal":{bad},"position":[42.6977,23.3219],"progress":0.375}}"#
+            );
             let want = Save {
                 goal: None,
                 ..good.clone()
             };
             assert_same(&parse_save(&text), &want);
+        }
+        for bad in ["null", "-0.1", "1.1", "\"0.5\""] {
+            let text = format!(r#"{{"money":120,"progress":{bad}}}"#);
+            assert_eq!(parse_save(&text), money(120), "{bad}");
         }
     }
 
@@ -225,6 +244,7 @@ mod tests {
             money,
             position: Some(node_world(node)),
             goal,
+            progress: 0.0,
         };
 
         let mut file = SaveFile::load(&path, true);

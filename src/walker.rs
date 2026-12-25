@@ -121,6 +121,9 @@ pub struct Walker {
     /// once all have loaded or failed.
     pub name_cells: Vec<TileId>,
     pub state: State,
+    /// The share of the way to the goal he had walked before this route: 0, or after `resume` the
+    /// saved one.
+    progress_from: f64,
     /// Most tiles one goal's search may request.
     pub tile_limit: usize,
     /// True on exactly the `update` that reached the goal.
@@ -136,20 +139,30 @@ impl Walker {
             goal_name: None,
             name_cells: Vec::new(),
             state: State::Idle,
+            progress_from: 0.0,
             tile_limit: TILE_LIMIT,
             arrived: false,
         }
     }
 
-    /// Goes on from a save: standing at `position`, on his way to `goal`. None when no walkable
-    /// edge is within `SNAP_M` of `position`. The route he had to `goal` may cross any number of
-    /// tiles loaded before, so its search has no tile limit.
-    pub fn resume(graph: &StreetGraph, position: (f64, f64), goal: Option<NodeId>) -> Option<Self> {
+    /// Goes on from a save: standing at `position`, on his way to `goal` with `progress` of it
+    /// behind him. None when no walkable edge is within `SNAP_M` of `position`.
+    /// The route he had to `goal` may cross any number of tiles loaded before, so its search has no
+    /// tile limit.
+    pub fn resume(
+        graph: &StreetGraph,
+        position: (f64, f64),
+        goal: Option<NodeId>,
+        progress: f64,
+    ) -> Option<Self> {
         let (a, b) = snap(graph, position, &filter(), SNAP_M)?.edge;
         let away = |n| distance_m(position, node_world(n));
         let mut walker = Walker::new(if away(b) < away(a) { b } else { a });
         walker.stands = position;
         walker.set_goal(graph, goal, usize::MAX);
+        if goal.is_some() {
+            walker.progress_from = progress;
+        }
         Some(walker)
     }
 
@@ -157,6 +170,7 @@ impl Walker {
     /// which may request `tile_limit` tiles.
     fn set_goal(&mut self, graph: &StreetGraph, goal: Option<NodeId>, tile_limit: usize) {
         self.goal = goal;
+        self.progress_from = 0.0;
         self.goal_name = goal.map(|g| goal_text(graph, g));
         self.name_cells = goal.map_or(Vec::new(), |g| {
             snap_cells(node_world(g), NAME_RADIUS_M)
@@ -269,6 +283,17 @@ impl Walker {
         match &self.state {
             State::Walking { path, walked_m } => Some((path.length_m - walked_m).max(0.0)),
             _ => None,
+        }
+    }
+
+    /// The share of the way to the goal behind him, 0 to 1; a reload goes on from it.
+    pub fn progress(&self) -> f64 {
+        let from = self.progress_from;
+        match &self.state {
+            State::Walking { path, walked_m } if path.length_m > 0.0 => {
+                from + (1.0 - from) * (walked_m / path.length_m).min(1.0)
+            }
+            _ => from,
         }
     }
 }
@@ -615,14 +640,20 @@ mod tests {
         saved.update(&graph, only_cell, 14.0, |_, _| None);
         assert!(saved.position().0 > between(a, b, 0.5).0);
 
-        let mut walker = Walker::resume(&graph, saved.position(), saved.goal).expect("on a street");
+        let mut walker = Walker::resume(&graph, saved.position(), saved.goal, saved.progress())
+            .expect("on a street");
         assert_eq!(walker.position(), saved.position());
         assert_eq!((walker.at, walker.goal), (b, Some(c)));
         assert_eq!(walker.goal_name, saved.goal_name);
         assert_eq!(walker.name_cells, saved.name_cells);
         assert!(matches!(walker.state, State::Searching { .. }));
+        // The same share of the way while searching and just after, then on to the goal.
+        let share = saved.progress();
+        assert!(share > 0.0 && share < 1.0, "{share}");
+        assert_eq!(walker.progress(), share);
 
         walker.update(&graph, only_cell, 1.0, |_, _| None);
+        assert_eq!(walker.progress(), share);
         let (left, want) = (walker.remaining_m(), saved.remaining_m());
         assert!((left.unwrap() - want.unwrap()).abs() < 1e-6);
         assert_eq!(walker.remaining().len(), 3);
@@ -630,9 +661,17 @@ mod tests {
             assert!(distance_m(p, q) < 1e-6, "{p:?} vs {q:?}");
         }
 
-        walker.update(&graph, only_cell, want.unwrap(), |_, _| None);
+        walker.update(
+            &graph,
+            only_cell,
+            want.unwrap() / SPEED_MPS / 2.0,
+            |_, _| None,
+        );
+        assert!((walker.progress() - (1.0 + share) / 2.0).abs() < 1e-6);
+        walker.update(&graph, only_cell, want.unwrap(), |_, _| Some(a));
         assert!(walker.arrived);
         assert_eq!((walker.at, walker.position()), (c, node_world(c)));
+        assert_eq!(walker.progress(), 0.0, "a new goal");
     }
 
     #[test]
@@ -648,7 +687,7 @@ mod tests {
         )]);
         let here = between(a, b, 0.3);
         for unreachable in [None, Some(d), Some(at(9, 9))] {
-            let mut walker = Walker::resume(&graph, here, unreachable).expect("on a street");
+            let mut walker = Walker::resume(&graph, here, unreachable, 0.4).expect("on a street");
             let mut picked = None;
             for _ in 0..3 {
                 assert_eq!(walker.position(), here, "{unreachable:?}");
@@ -670,6 +709,7 @@ mod tests {
             }
             assert_eq!(picked, Some(a), "from the nearer end: {unreachable:?}");
             assert!(!walker.arrived);
+            assert_eq!(walker.progress(), 0.0, "another goal: {unreachable:?}");
             walker.update(&graph, only_cell, 0.0, |_, _| None);
             let want = distance_m(here, node_world(b));
             assert!((walker.remaining_m().unwrap() - want).abs() < 1e-6);
@@ -687,10 +727,10 @@ mod tests {
                 way(RoadClass::Rail, "", vec![b, c]),
             ],
         )]);
-        assert!(Walker::resume(&graph, node_world(a), None).is_some());
-        assert!(Walker::resume(&graph, between(b, c, 0.5), None).is_none());
-        assert!(Walker::resume(&graph, node_world(at(300, 110)), None).is_none());
-        assert!(Walker::resume(&StreetGraph::default(), node_world(a), None).is_none());
+        assert!(Walker::resume(&graph, node_world(a), None, 0.0).is_some());
+        assert!(Walker::resume(&graph, between(b, c, 0.5), None, 0.0).is_none());
+        assert!(Walker::resume(&graph, node_world(at(300, 110)), None, 0.0).is_none());
+        assert!(Walker::resume(&StreetGraph::default(), node_world(a), None, 0.0).is_none());
     }
 
     #[test]
@@ -712,7 +752,7 @@ mod tests {
                 CellState::NotRequested
             }
         };
-        let mut walker = Walker::resume(&graph, between(a, cut, 0.5), Some(e)).unwrap();
+        let mut walker = Walker::resume(&graph, between(a, cut, 0.5), Some(e), 0.0).unwrap();
         walker.tile_limit = 0;
         let fetch = walker.update(&graph, state, 0.0, |_, _| None);
         assert_eq!(fetch, vec![east(1)]);

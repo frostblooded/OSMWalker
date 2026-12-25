@@ -68,17 +68,11 @@ pub fn rounded_points(r: Rect, radius: f32) -> Vec<Vec2> {
 pub fn rounded_rect(r: Rect, radius: f32, color: Color) {
     let r = pixel::round_rect(r);
     let outline = rounded_points(r, radius);
-    let vertices = [&[r.center()], &outline[..]].concat();
+    let vertex = |p: &Vec2| Vertex::new(p.x, p.y, 0.0, 0.0, 0.0, color);
     let n = outline.len() as u16;
-    let indices = (0..n).flat_map(|i| [0, i + 1, (i + 1) % n + 1]).collect();
-    fill(vertices, indices, color);
-}
-
-fn fill(points: Vec<Vec2>, indices: Vec<u16>, color: Color) {
-    let vertex = |p: Vec2| Vertex::new(p.x, p.y, 0.0, 0.0, 0.0, color);
     draw_mesh(&Mesh {
-        vertices: points.into_iter().map(vertex).collect(),
-        indices,
+        vertices: [r.center()].iter().chain(&outline).map(vertex).collect(),
+        indices: (0..n).flat_map(|i| [0, i + 1, (i + 1) % n + 1]).collect(),
         texture: None,
     });
 }
@@ -92,13 +86,18 @@ pub fn shadow(r: Rect, radius: f32, layers: u32, alpha: f32) {
     }
 }
 
-/// A card: the controls card, the debug window, the hover card.
+/// A card: the debug window, the hover card, the Esc menu.
 pub fn card(r: Rect) {
-    shadow(r, CARD_RADIUS, 4, 0.05);
-    rounded_rect(r, CARD_RADIUS, hex(style::SURFACE));
+    filled_card(r, hex(style::SURFACE));
 }
 
-/// A corner pill: the goal card and the Debug button.
+/// A card in `fill`: the bar, which an arrival tints.
+pub fn filled_card(r: Rect, fill: Color) {
+    shadow(r, CARD_RADIUS, 4, 0.05);
+    rounded_rect(r, CARD_RADIUS, fill);
+}
+
+/// A corner pill: the Debug button.
 pub fn pill(r: Rect) {
     shadow(r, PILL_RADIUS, 2, 0.06);
     rounded_rect(r, PILL_RADIUS, hex(style::SURFACE));
@@ -245,10 +244,10 @@ pub fn button_width(label: &str, kind: ButtonKind, measure: Measure) -> f32 {
 }
 
 /// A rounded rect with a 1 px border.
-fn bordered(r: Rect, radius: f32, fill: u32, border: u32) {
+pub fn bordered(r: Rect, radius: f32, fill: Color, border: u32) {
     let (r, line) = (pixel::round_rect(r), pixel::hairline());
     rounded_rect(r, radius, hex(border));
-    rounded_rect(inset(r, line), radius - line, hex(fill));
+    rounded_rect(inset(r, line), radius - line, fill);
 }
 
 pub fn button(font: &LabelFont, r: Rect, label: &str, kind: ButtonKind, hovered: bool) {
@@ -260,7 +259,7 @@ pub fn button(font: &LabelFont, r: Rect, label: &str, kind: ButtonKind, hovered:
         (ButtonKind::Primary, true) => (ACCENT_STRONG, ACCENT_STRONG, SURFACE),
         (ButtonKind::Armed, _) => (ACCENT_TINT, ACCENT, ACCENT_STRONG),
     };
-    bordered(r, CONTROL_RADIUS, fill, border);
+    bordered(r, CONTROL_RADIUS, hex(fill), border);
     text_centred(font, label, r, Look(BODY, kind.weight(), hex(ink)));
 }
 
@@ -311,7 +310,7 @@ pub fn number_field(font: &LabelFont, r: Rect, value: &str, focused: bool) {
     } else {
         style::CONTROL_BORDER
     };
-    bordered(r, CONTROL_RADIUS, style::SURFACE, border);
+    bordered(r, CONTROL_RADIUS, hex(style::SURFACE), border);
     let right = r.right() - 8.0;
     text_right(font, value, right, r.y + r.h / 2.0, body(style::TEXT));
     if focused {
@@ -320,7 +319,7 @@ pub fn number_field(font: &LabelFont, r: Rect, value: &str, focused: bool) {
     }
 }
 
-/// A 6 px bar split into `parts` (share, colour) over a `HAIRLINE` track.
+/// A bar split into `parts` (share, colour) over a `HAIRLINE` track.
 pub fn progress(r: Rect, parts: &[(f32, u32)]) {
     rounded_rect(r, r.h / 2.0, hex(style::HAIRLINE));
     let total: f32 = parts.iter().map(|p| p.0).sum();
@@ -345,10 +344,14 @@ pub enum Icon {
     ChevronRight,
     ChevronDown,
     Sliders,
+    Follow,
+    Path,
+    Check,
 }
 
 pub fn icon(icon: Icon, c: Vec2, color: Color) {
     let line = |ax, ay, bx, by| draw_line(c.x + ax, c.y + ay, c.x + bx, c.y + by, 1.5, color);
+    let dot = |x, y, r| draw_circle(c.x + x, c.y + y, r, color);
     match icon {
         Icon::Close => {
             line(-5.0, -5.0, 5.0, 5.0);
@@ -365,14 +368,78 @@ pub fn icon(icon: Icon, c: Vec2, color: Color) {
         Icon::Sliders => {
             for (dy, knob) in [(-4.0, 3.0), (0.0, -3.0), (4.0, 1.0)] {
                 line(-7.0, dy, 7.0, dy);
-                draw_circle(c.x + knob, c.y + dy, 2.0, color);
+                dot(knob, dy, 2.0);
             }
+        }
+        Icon::Follow => {
+            // The stroke grows outwards, so this ring's centre line is at radius 5.
+            draw_poly_lines(c.x, c.y, 32, 4.25, 0.0, 1.5, color);
+            dot(0.0, 0.0, 2.0);
+            for (x, y) in [(0.0, -1.0), (0.0, 1.0), (-1.0, 0.0), (1.0, 0.0)] {
+                line(5.0 * x, 5.0 * y, 8.0 * x, 8.0 * y);
+            }
+        }
+        Icon::Path => {
+            line(-5.0, 5.0, -1.0, 1.0);
+            line(-1.0, 1.0, -2.0, -3.0);
+            line(-2.0, -3.0, 5.0, -5.0);
+            dot(-5.0, 5.0, 2.5);
+            dot(5.0, -5.0, 2.5);
+        }
+        Icon::Check => {
+            line(-3.5, 0.0, -1.0, 2.5);
+            line(-1.0, 2.5, 3.5, -2.5);
         }
     }
 }
 
-/// A dark tip with `label` under `at`, kept on screen.
-pub fn tooltip(font: &LabelFont, at: Vec2, label: &str) {
+/// How far a movement is after the share `t` of its time: for things that appear or slide.
+pub fn ease_out(t: f32) -> f32 {
+    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(5)
+}
+
+/// As `ease_out`, for the camera.
+pub fn ease_in_out(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    if t < 0.5 {
+        8.0 * t.powi(4)
+    } else {
+        1.0 - 8.0 * (1.0 - t).powi(4)
+    }
+}
+
+pub fn lerp(a: Color, b: Color, t: f32) -> Color {
+    Color::from_vec(a.to_vec().lerp(b.to_vec(), t))
+}
+
+/// A tooltip a control wants shown: its text, under `at`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tip {
+    pub at: Vec2,
+    pub label: String,
+}
+
+/// The label of the tooltip on screen and when (`get_time`) it first showed.
+#[derive(Default)]
+pub struct TipFade(Option<(String, f64)>);
+
+impl TipFade {
+    const FADE_S: f64 = 0.15;
+
+    /// This frame's opacity of a tooltip that says `label`, or that none is wanted.
+    pub fn step(&mut self, label: Option<&str>, now: f64) -> f32 {
+        let same = self
+            .0
+            .take()
+            .filter(|(shown, _)| Some(shown.as_str()) == label);
+        self.0 = same.or_else(|| Some((label?.to_string(), now)));
+        let age = self.0.as_ref().map_or(0.0, |(_, since)| now - since);
+        ease_out((age / Self::FADE_S) as f32)
+    }
+}
+
+/// A dark box with the tip's label under its anchor, kept on screen, at opacity `alpha`.
+pub fn tooltip(font: &LabelFont, Tip { at, label }: &Tip, alpha: f32) {
     let w = font.measure(label, BODY, Weight::Regular) + 16.0;
     let h = 24.0;
     let x = (at.x - w / 2.0).clamp(4.0, (screen_width() - w - 4.0).max(4.0));
@@ -380,15 +447,17 @@ pub fn tooltip(font: &LabelFont, at: Vec2, label: &str) {
     let below = at.y + 20.0;
     let fits = below + h <= screen_height() - 4.0;
     let y = if fits { below } else { at.y - 20.0 - h };
-    rounded_rect(Rect::new(x, y, w, h), CONTROL_RADIUS, hex(style::TEXT));
-    text(font, label, x + 8.0, y + h / 2.0, body(style::SURFACE));
+    let fill = rgba(style::TEXT, alpha);
+    rounded_rect(Rect::new(x, y, w, h), CONTROL_RADIUS, fill);
+    let look = Look(BODY, Weight::Regular, rgba(style::SURFACE, alpha));
+    text(font, label, x + 8.0, y + h / 2.0, look);
 }
 
 /// The FPS text keeps this width: two digits, and always two zoom decimals.
 const FPS_SAMPLE: &str = "00 fps · z00.00";
 pub const DEBUG_LABEL: &str = "Debug";
 pub const ATTRIBUTION: &str = "© OpenFreeMap © OpenMapTiles · Data © OpenStreetMap";
-/// The score pill, the goal card and the Debug button.
+/// The Debug button.
 pub const PILL_H: f32 = 32.0;
 const PILL_PAD: f32 = 10.0;
 const ICON_W: f32 = 14.0;
@@ -453,39 +522,9 @@ pub fn draw_attribution(font: &LabelFont, r: Rect, fps: Option<&str>) {
     }
 }
 
-/// The score pill keeps this text's width from 0 € to 999 € (Noto Sans digits are tabular).
+/// The bar's money keeps this text's width from 0 € to 999 € (Noto Sans digits are tabular).
 pub const SCORE_SAMPLE: &str = "000 €";
-
-/// The score pill, top left.
-pub fn score_pill(measure: Measure, amount: u64) -> Rect {
-    let width = |s: &str| measure(s, TITLE, Weight::Bold);
-    let text_w = width(SCORE_SAMPLE).max(width(&format!("{amount} €")));
-    Rect::new(MARGIN, MARGIN, (text_w + 2.0 * PAD).ceil(), PILL_H)
-}
-
-fn lerp(a: Color, b: Color, t: f32) -> Color {
-    Color::from_vec(a.to_vec().lerp(b.to_vec(), t))
-}
-
-/// The score pill: "{amount} €" centred, the amount in `TEXT` and "€" in `TEXT_SUBTLE`; `tint`
-/// (0 to 1) blends the fill and both inks toward the arrival colours.
-pub fn draw_score_pill(font: &LabelFont, r: Rect, amount: u64, tint: f32) {
-    shadow(r, PILL_RADIUS, 2, 0.06);
-    let fill = lerp(hex(style::SURFACE), hex(style::ACCENT_TINT), tint);
-    rounded_rect(r, PILL_RADIUS, fill);
-    let look = |rgb| {
-        let ink = lerp(hex(rgb), hex(style::ACCENT_STRONG), tint);
-        Look(TITLE, Weight::Bold, ink)
-    };
-    let amount = amount.to_string();
-    let w = |s: &str| font.measure(s, TITLE, Weight::Bold);
-    let (amount_w, space_w) = (w(&amount), w(" "));
-    let x = (r.center().x - (amount_w + space_w + w("€")) / 2.0).round();
-    let cy = r.y + r.h / 2.0;
-    text(font, &amount, x, cy, look(style::TEXT));
-    let euro_x = (x + amount_w + space_w).round();
-    text(font, "€", euro_x, cy, look(style::TEXT_SUBTLE));
-}
+pub const EARN_LABEL: &str = "+10 €";
 
 /// How dark the Esc menu's scrim is.
 const SCRIM_ALPHA: f32 = 0.35;
@@ -550,70 +589,6 @@ pub fn draw_menu(
     text_centred(font, &line.0, menu.line, line.1);
 }
 
-/// How long the arrival feedback (pill tint, earn chip) lasts, in seconds.
-pub const EARN_S: f32 = 1.5;
-pub const EARN_LABEL: &str = "+10 €";
-const CHIP_H: f32 = 24.0;
-/// From the player marker's centre to the chip's bottom: his halo's radius 18 and an 8 gap.
-const CHIP_GAP: f32 = 26.0;
-
-/// The pill's arrival tint `age` seconds after arriving: full for 1 s, then gone by `EARN_S`.
-pub fn earn_tint(age: f32) -> f32 {
-    (1.0 - (age - 1.0) / 0.5).clamp(0.0, 1.0)
-}
-
-/// The earn chip's opacity: in over 0.15 s, out with the tint.
-pub fn earn_alpha(age: f32) -> f32 {
-    (age / 0.15).min(1.0).min(earn_tint(age)).max(0.0)
-}
-
-/// How far the earn chip has risen: ease-out cubic to 16 px at `EARN_S`.
-pub fn earn_rise(age: f32) -> f32 {
-    16.0 * (1.0 - (1.0 - (age / EARN_S).min(1.0)).powi(3))
-}
-
-/// The earn chip, centred over `anchor` (the player's screen point), risen by `earn_rise(age)`.
-pub fn earn_chip_rect(anchor: Vec2, age: f32, measure: Measure) -> Rect {
-    let w = (measure(EARN_LABEL, BODY, Weight::SemiBold) + 2.0 * BUTTON_PAD).ceil();
-    let y = anchor.y - CHIP_GAP - earn_rise(age) - CHIP_H;
-    Rect::new((anchor.x - w / 2.0).round(), y.round(), w, CHIP_H)
-}
-
-/// The "+10 €" chip that pops over the player on arrival; nothing once it has faded.
-pub fn draw_earn_chip(font: &LabelFont, anchor: Vec2, age: f32) {
-    let a = earn_alpha(age);
-    if a <= 0.0 {
-        return;
-    }
-    let r = earn_chip_rect(anchor, age, &font.measurer());
-    shadow(r, PILL_RADIUS, 2, 0.06 * a);
-    let (edge, line) = (pixel::round_rect(r), pixel::hairline());
-    rounded_ring(edge, PILL_RADIUS, line, rgba(style::ACCENT, a));
-    let fill = rgba(style::ACCENT_TINT, a);
-    rounded_rect(inset(edge, line), PILL_RADIUS - line, fill);
-    let look = Look(BODY, Weight::SemiBold, rgba(style::ACCENT_STRONG, a));
-    let w = font.measure(EARN_LABEL, BODY, Weight::SemiBold);
-    let x = (r.x + (r.w - w) / 2.0).round();
-    text(font, EARN_LABEL, x, r.y + r.h / 2.0, look);
-}
-
-/// A rounded rect's edge, `width` wide inside it, so a translucent edge never overlaps a fill
-/// drawn within it.
-pub fn rounded_ring(r: Rect, radius: f32, width: f32, color: Color) {
-    let outer = rounded_points(r, radius);
-    let inner = rounded_points(inset(r, width), radius - width);
-
-    // Both outlines have the same points, one inside the other: a quad between each pair.
-    let n = outer.len() as u16;
-    let indices = (0..n)
-        .flat_map(|i| {
-            let j = (i + 1) % n;
-            [i, j, n + i, j, n + j, n + i]
-        })
-        .collect();
-    fill([outer, inner].concat(), indices, color);
-}
-
 /// This frame's mouse, for `Column`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Input {
@@ -645,7 +620,7 @@ pub struct Column<'a> {
     pub measure: Measure<'a>,
     pub controls: Vec<(Rect, Control)>,
     /// An icon button's name and where to show it, when hovered.
-    pub tooltip: Option<(Vec2, &'static str)>,
+    pub tooltip: Option<Tip>,
 }
 
 impl<'a> Column<'a> {
@@ -787,7 +762,10 @@ impl<'a> Column<'a> {
         self.controls.push((r, Control::Button));
         let hovered = self.hovered(r);
         if hovered {
-            self.tooltip = Some((vec2(r.center().x, r.bottom() - 16.0), name));
+            self.tooltip = Some(Tip {
+                at: vec2(r.center().x, r.bottom() - 16.0),
+                label: name.to_string(),
+            });
         }
         if self.font.is_some() {
             if hovered {
@@ -986,6 +964,7 @@ pub mod tests {
             "near",
             "in",
             "No goal",
+            "Arrived",
             "0123456789 <· min km",
             "Levels · Classes · Paths",
             "1 · Points",
@@ -1007,14 +986,6 @@ pub mod tests {
     pub fn noto_measure(s: &str, size: u16, _: Weight) -> f32 {
         let ems: f32 = s.chars().map(|c| if c == ' ' { 0.26 } else { 0.572 }).sum();
         ems * size as f32
-    }
-
-    #[test]
-    fn score_pill_widens_only_past_three_digits() {
-        for (amount, w) in [(0, 68.0), (999, 68.0), (1000, 78.0), (12345, 87.0)] {
-            let r = score_pill(&noto_measure, amount);
-            assert_eq!(r, Rect::new(12.0, 12.0, w, 32.0), "{amount}");
-        }
     }
 
     #[test]
@@ -1055,31 +1026,29 @@ pub mod tests {
     }
 
     #[test]
-    fn earn_curves() {
-        let ages = [0.0, 0.15, 0.6, 1.0, 1.25, 1.5, 2.0];
-        let tint = [1.0, 1.0, 1.0, 1.0, 0.5, 0.0, 0.0];
-        let alpha = [0.0, 1.0, 1.0, 1.0, 0.5, 0.0, 0.0];
-        for (i, age) in ages.into_iter().enumerate() {
-            assert!((earn_tint(age) - tint[i]).abs() < 1e-6, "tint at {age}");
-            assert!((earn_alpha(age) - alpha[i]).abs() < 1e-6, "alpha at {age}");
+    fn easings_run_from_0_to_1() {
+        for ease in [ease_out, ease_in_out] {
+            assert_eq!([-1.0, 0.0, 1.0, 2.0].map(ease), [0.0, 0.0, 1.0, 1.0]);
+            assert!((0..100).all(|i| ease(i as f32 / 100.0) <= ease((i + 1) as f32 / 100.0)));
         }
-        assert_eq!(earn_rise(0.0), 0.0);
-        assert!((earn_rise(0.6) - 12.544).abs() < 1e-3, "{}", earn_rise(0.6));
-        assert_eq!(earn_rise(EARN_S), 16.0);
-        assert_eq!(earn_rise(2.0), 16.0);
+        assert_eq!(ease_in_out(0.5), 0.5);
+        assert!(ease_out(0.5) > 0.9);
     }
 
     #[test]
-    fn earn_chip_rises_over_the_anchor() {
-        let anchor = vec2(400.0, 300.0);
-        assert_eq!(
-            earn_chip_rect(anchor, 0.0, &noto_measure),
-            Rect::new(373.0, 250.0, 54.0, 24.0)
-        );
-        assert_eq!(
-            earn_chip_rect(anchor, EARN_S, &noto_measure),
-            Rect::new(373.0, 234.0, 54.0, 24.0)
-        );
+    fn a_tooltip_fades_in_and_goes_at_once() {
+        let mut fade = TipFade::default();
+        assert_eq!(fade.step(Some("Follow"), 5.0), 0.0);
+        let half = fade.step(Some("Follow"), 5.05);
+        assert!(half > 0.0 && half < 1.0, "{half}");
+        assert_eq!(fade.step(Some("Follow"), 5.15), 1.0);
+        assert_eq!(fade.step(Some("Follow"), 9.0), 1.0);
+        // Another control's starts again.
+        assert_eq!(fade.step(Some("Path"), 9.0), 0.0);
+        assert_eq!(fade.step(Some("Path"), 9.2), 1.0);
+        // So does the same one after the pointer left.
+        assert_eq!(fade.step(None, 9.3), 0.0);
+        assert_eq!(fade.step(Some("Path"), 9.4), 0.0);
     }
 
     #[test]

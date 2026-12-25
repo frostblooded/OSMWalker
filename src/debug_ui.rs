@@ -26,7 +26,7 @@ use std::collections::HashSet;
 use crate::label_draw::LabelFont;
 use crate::pixel;
 use crate::tile_overlay::{MAX_ON_SCREEN, TileCounts};
-use crate::ui::{self, ButtonKind, CONTROL_H, Column, Icon, Input, MARGIN, Measure, PAD};
+use crate::ui::{self, ButtonKind, CONTROL_H, Column, Icon, Input, MARGIN, Measure, PAD, Tip};
 use crate::ui::{body, button_width};
 
 /// The debug window's width.
@@ -310,25 +310,29 @@ fn field_text(field: Field, settings: &PathSettings) -> String {
     }
 }
 
-/// What the window keeps clear of: the Debug pill's place, the controls card and the attribution.
+/// What the window keeps clear of: the Debug pill's place, the bar when open and the attribution.
 #[derive(Clone, Copy, Debug)]
 pub struct Chrome {
     pub pill: Rect,
-    pub panel: Option<Rect>,
+    pub bar: Rect,
     pub attribution: Rect,
 }
 
 /// The open window: top right 12 in, 300 wide, as tall as its content up to the space there is;
-/// its bottom stays 8 above the controls card or the attribution when they share columns with it.
+/// 8 under the bar and 8 above the attribution when it shares columns with them.
 pub fn window_rect(screen: Vec2, content_h: f32, chrome: &Chrome) -> Rect {
     let x = screen.x - MARGIN - WIDTH;
-    let mut bottom = screen.y - MARGIN;
-    for other in chrome.panel.iter().chain([&chrome.attribution]) {
-        if other.x < x + WIDTH && other.right() > x {
-            bottom = bottom.min(other.y - 8.0);
-        }
-    }
-    Rect::new(x, MARGIN, WIDTH, content_h.min(bottom - MARGIN).max(0.0))
+    let top = if chrome.bar.right() + 8.0 > x {
+        chrome.bar.bottom() + 8.0
+    } else {
+        MARGIN
+    };
+    let bottom = if chrome.attribution.right() > x {
+        chrome.attribution.y - 8.0
+    } else {
+        screen.y - MARGIN
+    };
+    Rect::new(x, top, WIDTH, content_h.min(bottom - top).max(0.0))
 }
 
 pub struct DebugUi {
@@ -349,6 +353,8 @@ pub struct DebugUi {
     /// The Debug pill or, when open, the window, as last drawn: the map ignores the mouse over it
     /// and the hover card keeps clear of it.
     pub rect: Rect,
+    /// The tooltip under the mouse at the last draw.
+    pub tip: Option<Tip>,
 }
 
 impl DebugUi {
@@ -368,6 +374,7 @@ impl DebugUi {
             content_h: f32::MAX,
             focus: None,
             rect: Rect::default(),
+            tip: None,
         }
     }
 
@@ -452,6 +459,7 @@ impl DebugUi {
         wheel: f32,
     ) {
         self.type_into_field();
+        self.tip = None;
         let screen = vec2(screen_width(), screen_height());
 
         if !self.open {
@@ -551,12 +559,10 @@ impl DebugUi {
         }
         self.content_h = col.y - start.y + (body_top - rect.y) + PAD;
 
-        if let Some(font) = font {
+        if font.is_some() {
             unsafe { get_internal_gl() }.quad_gl.scissor(None);
-            if let Some((at, name)) = head.tooltip.or(col.tooltip) {
-                ui::tooltip(font, at, name);
-            }
         }
+        self.tip = head.tooltip.or(col.tooltip);
         let controls = head.controls.iter().chain(&col.controls);
         controls.map(|(r, _)| *r).collect()
     }
@@ -848,13 +854,12 @@ mod tests {
 
     use crate::ui::tests::fake_measure;
 
-    /// The chrome around the window at `screen`, with the controls card.
+    /// The chrome around the window at `screen`.
     fn chrome_at(screen: Vec2) -> Chrome {
         let corners = crate::ui::corners(screen, &fake_measure, Some("60 fps · z15.00"));
-        let panel = crate::game_panel::layout(screen, corners.attribution).card;
         Chrome {
             pill: corners.debug,
-            panel: Some(panel),
+            bar: crate::game_panel::bar_rect(screen, Some(corners.debug)),
             attribution: corners.attribution,
         }
     }
@@ -994,16 +999,16 @@ mod tests {
         assert_eq!(
             rows(0),
             (
-                Rect::new(488.0, 12.0, 300.0, 348.0),
-                vec![124.0, 160.0, 220.0, 220.0, 280.0, 320.0]
+                Rect::new(488.0, 92.0, 300.0, 348.0),
+                vec![204.0, 240.0, 300.0, 300.0, 360.0, 400.0]
             )
         );
         for points in [1, 2] {
             assert_eq!(
                 rows(points),
                 (
-                    Rect::new(488.0, 12.0, 300.0, 388.0),
-                    vec![124.0, 160.0, 220.0, 220.0, 280.0, 320.0, 360.0]
+                    Rect::new(488.0, 92.0, 300.0, 388.0),
+                    vec![204.0, 240.0, 300.0, 300.0, 360.0, 400.0, 440.0]
                 )
             );
         }
@@ -1040,7 +1045,7 @@ mod tests {
         assert_eq!(
             after[7],
             Rect {
-                y: 320.0,
+                y: 400.0,
                 ..clear_all
             }
         );
@@ -1064,33 +1069,32 @@ mod tests {
             (rect.bottom(), controls.len())
         };
         // Close, tabs and "Show tiles".
-        assert_eq!(tiles(Some(0)), (286.0, 3));
-        assert_eq!(tiles(Some(1)), (326.0, 4));
+        assert_eq!(tiles(Some(0)), (366.0, 3));
+        assert_eq!(tiles(Some(1)), (406.0, 4));
         let (bottom, controls) = tiles(None);
-        assert!(bottom > 286.0 && controls == 3, "{bottom}");
+        assert!(bottom > 366.0 && controls == 3, "{bottom}");
     }
 
     #[test]
-    fn window_stays_clear_of_the_controls_and_attribution() {
-        for screen in [vec2(800.0, 600.0), vec2(480.0, 360.0), vec2(1200.0, 900.0)] {
+    fn window_stays_clear_of_the_bar_and_attribution() {
+        for (screen, y) in [
+            (vec2(800.0, 600.0), 92.0),
+            (vec2(480.0, 360.0), 92.0),
+            (vec2(1200.0, 900.0), 12.0),
+        ] {
             let chrome = chrome_at(screen);
             for content_h in [100.0, 400.0, f32::MAX] {
                 let r = window_rect(screen, content_h, &chrome);
-                assert_eq!((r.y, r.right()), (MARGIN, screen.x - MARGIN), "{screen}");
+                assert_eq!((r.y, r.right()), (y, screen.x - MARGIN), "{screen}");
                 assert!(
                     r.h <= content_h && r.bottom() <= screen.y - MARGIN,
                     "{screen}"
                 );
-                for other in [chrome.panel.unwrap(), chrome.attribution] {
+                for other in [chrome.bar, chrome.attribution] {
                     assert!(apart(r, other), "{screen}: {r:?} {other:?}");
                 }
             }
         }
-        // At 480x360 the controls card shares columns with the window, which ends 8 above it.
-        let screen = vec2(480.0, 360.0);
-        let chrome = chrome_at(screen);
-        let r = window_rect(screen, f32::MAX, &chrome);
-        assert_eq!(r.bottom(), chrome.panel.unwrap().y - 8.0);
     }
 
     #[test]

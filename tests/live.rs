@@ -244,7 +244,7 @@ fn app_renders_streets_in_a_window() {
 }
 
 /// Debug builds only: with `OSM_WALKER_SMOKE_UI` naming a page, the hand-drawn debug window is in
-/// the smoke screenshot (macroquad's root_ui never was): its card fills the top right.
+/// the smoke screenshot (macroquad's root_ui never was): its card is top right, under the bar.
 #[cfg(debug_assertions)]
 #[test]
 fn smoke_ui_shows_the_debug_window() {
@@ -264,8 +264,8 @@ fn smoke_ui_shows_the_debug_window() {
 
     let bytes = std::fs::read(&screenshot).unwrap();
     let image = Image::from_file_with_format(&bytes, None).unwrap();
-    // The card's top padding, above its title row: the window spans x 488..788 from y 12.
-    let card = share_close(&image, 500..770, 14..22, osm_walker::style::SURFACE, 6);
+    // The card's top padding, above its title row: the window spans x 488..788 from y 92.
+    let card = share_close(&image, 500..770, 94..102, osm_walker::style::SURFACE, 6);
     assert!(card >= 0.8, "only {card} of the card's top is white");
 }
 
@@ -474,7 +474,7 @@ fn earned(text: &str, from: u64) -> bool {
 }
 
 /// The money, position (latitude, longitude) and goal in `text`, if it is a save as the app writes
-/// it: pretty, with exactly these keys, and a goal that is a node or null.
+/// it: pretty, with exactly these keys, a goal that is a node or null, and a progress of 0 to 1.
 fn whole_save(text: &str) -> Option<(u64, (f64, f64), Option<u64>)> {
     let json: serde_json::Value = serde_json::from_str(text).ok()?;
     let keys: Vec<_> = json.as_object()?.keys().collect();
@@ -482,8 +482,9 @@ fn whole_save(text: &str) -> Option<(u64, (f64, f64), Option<u64>)> {
         return None;
     };
     let goal = json["goal"].as_u64();
-    let whole = keys == ["goal", "money", "position"]
+    let whole = keys == ["goal", "money", "position", "progress"]
         && (goal.is_some() || json["goal"].is_null())
+        && (0.0..=1.0).contains(&json["progress"].as_f64()?)
         && text.starts_with("{\n  \"goal\": ")
         && text.ends_with("\n}\n");
     let position = (lat.as_f64()?, lon.as_f64()?);
@@ -515,17 +516,17 @@ fn share_close(
     near as f32 / band.len() as f32
 }
 
-/// Smoke UI shots show the score pill top left with the money in `save.json`, and never write
-/// it; `OSM_WALKER_SMOKE_EARN=1` adds the arrival tint and the "+10 €" chip over the player, and the
-/// `menu` page the Esc menu over the dimmed window. Plain smoke mode neither reads nor writes the save.
+/// Smoke UI shots show the bar with the money in `save.json`, and never write it;
+/// `OSM_WALKER_SMOKE_EARN=1` opens and tints the bar, and the `menu` page draws the Esc menu over
+/// the dimmed window. Plain smoke mode neither reads nor writes the save.
 #[test]
-fn smoke_ui_shows_the_score_pill_and_never_writes_the_save() {
+fn smoke_ui_shows_the_bar_and_never_writes_the_save() {
     if !window_tests_enabled() {
         return;
     }
     // Each run has its own dir, so they can run at once; `seeded` is its save, if any.
     let shot = |name: &str, seeded: Option<&str>, env: &[(&str, &str)]| {
-        let dir = seeded_dir(&format!("score_pill_{name}"));
+        let dir = seeded_dir(&format!("bar_{name}"));
         let save = dir.join("save.json");
         if let Some(text) = seeded {
             std::fs::write(&save, text).unwrap();
@@ -564,48 +565,30 @@ fn smoke_ui_shows_the_score_pill_and_never_writes_the_save() {
         (a.join().unwrap(), b.join().unwrap(), menu.join().unwrap())
     });
 
-    // (A) No save: "0 €" in the 68 wide pill at x 12..80, y 12..44; its top padding is white.
-    let white = share_close(&a, 20..72, 14..17, SURFACE, 16);
-    assert!(white >= 0.8, "only {white} of the pill's top is white");
-    // The goal card, 8 right of it: at least 72 wide, its top padding is white too.
-    let goal = share_close(&a, 96..152, 14..17, SURFACE, 16);
-    assert!(goal >= 0.8, "only {goal} of the goal card's top is white");
-    // The controls card is 56 high: its top padding is white, the map above it is not.
-    let card = share_close(&a, 24..248, 534..542, SURFACE, 4);
-    assert!(card >= 0.95, "only {card} of the controls' top is white");
-    let above = share_close(&a, 24..248, 492..522, SURFACE, 4);
-    assert!(
-        above < 0.9,
-        "{above} of the map above the controls is white"
-    );
+    // (A) The bar at rest, x 120..680 and y 12..60: its top padding is white. The row an arrival
+    // opens under it is map.
+    let white = share_close(&a, 130..590, 14..18, SURFACE, 4);
+    assert!(white >= 0.95, "only {white} of the bar's top is white");
+    let under = share_close(&a, 130..590, 76..82, ACCENT_TINT, 12);
+    assert!(under < 0.2, "{under} of the map under the bar is tinted");
 
-    // (B) 12345 € widens the pill to 87 (x 12..99); the arrival frozen at 0.6 s tints it, and
-    // the chip over the player (centre 400, 300) is at y 237..261.
-    for xs in [14..17, 94..97] {
-        let tint = share_close(&b, xs.clone(), 20..36, ACCENT_TINT, 12);
-        assert!(tint >= 0.8, "only {tint} of x {xs:?} is the arrival tint");
-    }
-    let outside = share_close(&b, 101..105, 20..36, ACCENT_TINT, 12);
-    assert!(outside < 0.2, "{outside} of x 101..105 is tinted");
-    let strong = share_close(&b, 12..99, 12..44, ACCENT_STRONG, 40) * (87.0 * 32.0);
+    // (B) The arrival frozen at 0.6 s: the bar is open to y 84 and tinted, the money strong blue.
+    let tint = share_close(&b, 130..590, 76..82, ACCENT_TINT, 12);
+    assert!(tint >= 0.95, "only {tint} of the open bar is tinted");
+    let strong = share_close(&b, 130..205, 26..46, ACCENT_STRONG, 40) * (75.0 * 20.0);
     assert!(
         strong >= 30.0,
-        "only {strong} ACCENT_STRONG pixels in the pill"
+        "only {strong} ACCENT_STRONG pixels of money"
     );
-    let chip = share_close(&b, 380..420, 239..242, ACCENT_TINT, 12);
-    assert!(chip >= 0.8, "only {chip} of the chip's top is its fill");
 
     // The Esc menu: the card's white top padding, Save's fill left of its label, and white dimmed
-    // to 65% in the controls card's top padding.
+    // to 65% in the bar's top padding.
     let card = share_close(&menu, 340..460, 266..274, SURFACE, 4);
     assert!(card >= 0.95, "only {card} of the menu's top is white");
     let save = share_close(&menu, 341..350, 280..300, ACCENT, 4);
     assert!(save >= 0.95, "only {save} of Save's left end is its fill");
-    let dimmed = share_close(&menu, 24..248, 534..542, 0xa6a6a6, 4);
-    assert!(
-        dimmed >= 0.95,
-        "only {dimmed} of the controls' top is dimmed"
-    );
+    let dimmed = share_close(&menu, 130..590, 14..18, 0xa6a6a6, 4);
+    assert!(dimmed >= 0.95, "only {dimmed} of the bar's top is dimmed");
 }
 
 /// Normal mode reads the money in `save.json` and, when the player first reaches a goal, writes the
@@ -968,17 +951,16 @@ fn serve_proxy(listener: std::net::TcpListener) {
     });
 }
 
-/// With the mouse on the camera control, its "Camera" tooltip is drawn just above the controls
-/// card. The same shot has Path off: no route, goal ring or edge marker.
+/// With the mouse on the Follow icon, its tooltip is drawn just under the bar. The same shot has Path off: no route, goal ring or edge marker.
 #[cfg(windows)]
 #[test]
-fn camera_tooltip_sits_above_the_controls_and_path_off_hides_the_guide() {
+fn follow_tooltip_sits_under_the_bar_and_path_off_hides_the_guide() {
     if !window_tests_enabled() {
         return;
     }
     use osm_walker::style::{ACCENT, TEXT};
 
-    let dir = fresh_dir("camera_tooltip");
+    let dir = fresh_dir("follow_tooltip");
     std::fs::write(dir.join("settings.json"), "{\"show_path\":false}").unwrap();
     let screenshot = dir.join("screen.png");
     let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -996,7 +978,7 @@ fn camera_tooltip_sits_above_the_controls_and_path_off_hides_the_guide() {
         .spawn()
         .unwrap();
     let moved = std::panic::catch_unwind(|| {
-        post_to_window(child.id(), &[(0x200, 0, (560 << 16) | 88)]);
+        post_to_window(child.id(), &[(0x200, 0, (36 << 16) | 616)]);
     });
     serve_proxy(proxy);
     let status = child.wait().unwrap();
@@ -1007,16 +989,15 @@ fn camera_tooltip_sits_above_the_controls_and_path_off_hides_the_guide() {
 
     let bytes = std::fs::read(&screenshot).unwrap();
     let image = Image::from_file_with_format(&bytes, None).unwrap();
-    // 62 wide around x 88, y 504..528; the card starts at 532. Its rows above and below the word.
-    for ys in [505..508, 524..527] {
-        let dark = share_close(&image, 63..113, ys.clone(), TEXT, 8);
+    // 56 wide around x 616, y 64..88; the bar ends at 60. Its rows above and below the word.
+    for ys in [65..68, 84..87] {
+        let dark = share_close(&image, 596..636, ys.clone(), TEXT, 8);
         assert!(dark >= 0.95, "only {dark} of y {ys:?} is the tooltip");
     }
-    let gap = share_close(&image, 63..113, 529..531, TEXT, 8);
-    assert!(gap < 0.1, "{gap} of the gap over the card is tooltip");
+    let gap = share_close(&image, 596..636, 61..63, TEXT, 8);
+    assert!(gap < 0.1, "{gap} of the gap under the bar is tooltip");
 
-    // The map clear of the chrome (top row, controls and tooltip, attribution).
-    let on_map = |x: i32, y: i32| (45..500).contains(&y) || x >= 270 && (45..580).contains(&y);
+    // The map clear of the chrome (bar and tooltip, attribution).
     let data = image.get_image_data();
     let scale = scale(&image);
     let logical = |real: usize| (real as f32 / scale) as i32;
@@ -1024,7 +1005,7 @@ fn camera_tooltip_sits_above_the_controls_and_path_off_hides_the_guide() {
         let real = (0..data.len())
             .filter(|&i| {
                 let (x, y) = (logical(i % image.width()), logical(i / image.width()));
-                on_map(x, y)
+                (90..580).contains(&y)
                     && (x - 400).pow(2) + (y - 300).pow(2) >= off_player.pow(2)
                     && close(&data[i], rgb, 8)
             })
@@ -1060,13 +1041,13 @@ fn debug_window_tabs_and_number_field_keys() {
     click_window(pid, (766, 16));
     assert_eq!(read(), None, "opening the window wrote the config");
     // The Pathfind tab.
-    click_window(pid, (638, 76));
+    click_window(pid, (638, 156));
     let text = read().expect("a tab click saves the page");
     assert!(text.contains("\"page\": \"Pathfind\""), "{text}");
     assert_eq!(snap(&text), Some(25.0));
 
-    // The Snap field: "Snap" then the 52 px field, on the "2 · Settings" row (y 220..248).
-    let field = (564, 234);
+    // The Snap field: "Snap" then the 52 px field, on the "2 · Settings" row (y 300..328).
+    let field = (564, 314);
     click_window(pid, field);
     type_chars(pid, "7");
     press_key(pid, 0x1b, 0x01);
@@ -1095,8 +1076,8 @@ fn debug_window_tabs_and_number_field_keys() {
 
     // Set start, then Esc: the pick is cancelled and no menu opens, so the Graph tab works at once.
     let on_page = |page: &str| read().unwrap().contains(&format!("\"page\": \"{page}\""));
-    let (graph_tab, pathfind_tab) = ((546, 76), (638, 76));
-    click_window(pid, (530, 138));
+    let (graph_tab, pathfind_tab) = ((546, 156), (638, 156));
+    click_window(pid, (530, 218));
     press_key(pid, ESC.0, ESC.1);
     click_window(pid, graph_tab);
     assert!(on_page("Graph"), "Esc opened the menu during a pick");
@@ -1109,12 +1090,11 @@ fn debug_window_tabs_and_number_field_keys() {
     app.assert_running();
 }
 
-/// Clicks on the controls card (bottom left) save both settings: Free and Follow pick the camera,
-/// Path toggles the route; clicks on the goal card, on the map or while the Esc menu is open save
-/// nothing.
+/// Clicks on the bar's icons save both settings: Follow toggles the camera, Path the route; clicks
+/// on the rest of the bar, on the map or while the Esc menu is open save nothing.
 #[cfg(windows)]
 #[test]
-fn clicking_panel_controls_toggles_and_saves_them() {
+fn clicking_the_bar_icons_toggles_and_saves_them() {
     if !window_tests_enabled() {
         return;
     }
@@ -1125,16 +1105,15 @@ fn clicking_panel_controls_toggles_and_saves_them() {
     let pid = app.child.id();
     let read = || std::fs::read_to_string(&settings).ok();
 
-    // The card is bottom-anchored, so its row is y 544..576 of 600 logical pixels.
-    let (free, path, follow) = ((118, 560), (220, 560), (57, 560));
+    let (follow, path) = ((616, 36), (656, 36));
     let saved = |camera: &str, show_path: bool| {
         format!("{{\n  \"camera\": \"{camera}\",\n  \"show_path\": {show_path}\n}}\n")
     };
     click_window(pid, (400, 300));
     assert_eq!(read(), None, "a map click wrote settings");
-    click_window(pid, (130, 28));
-    assert_eq!(read(), None, "a click on the goal card wrote settings");
-    click_window(pid, free);
+    click_window(pid, (300, 28));
+    assert_eq!(read(), None, "a click on the goal wrote settings");
+    click_window(pid, follow);
     assert_eq!(read(), Some(saved("free", true)));
     click_window(pid, path);
     assert_eq!(read(), Some(saved("free", false)));
