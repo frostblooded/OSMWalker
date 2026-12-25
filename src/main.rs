@@ -124,6 +124,8 @@ fn window_conf() -> Conf {
 async fn main() {
     // The loop saves first, then exits.
     prevent_quit();
+    // Parsed here, so it never costs a frame while playing.
+    std::sync::LazyLock::force(&osm_walker::neighbourhoods::AREAS);
     let fetcher = TileFetcher::start(PathBuf::from(CACHE_DIR));
     let smoke_screenshot = std::env::var(SMOKE_ENV).ok();
     let started = Instant::now();

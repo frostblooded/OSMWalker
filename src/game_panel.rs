@@ -794,9 +794,10 @@ mod tests {
 
     #[test]
     fn text_with_no_goal_while_searching_and_walking() {
+        // Outside Sofia municipality, where a goal can have no name.
         let tile = osm_walker::TileId {
             z: 14,
-            x: 9253,
+            x: 9353,
             y: 6039,
         };
         let at = |x: i64, y: i64| node_id(tile.x as i64 * 4096 + x, tile.y as i64 * 4096 + y);
@@ -851,7 +852,7 @@ mod tests {
             assert_eq!(text(&walker), want);
         }
 
-        // A goal with no street name within 100 m shows its coordinates.
+        // A goal with no street, area or place name shows its coordinates.
         let mut walker = Walker::new(b);
         walker.update(&graph, state, 0.0, |_, _| Some(c));
         let PanelText { word, goal, .. } = text(&walker);
