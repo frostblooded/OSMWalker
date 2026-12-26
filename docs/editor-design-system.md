@@ -1,6 +1,6 @@
 # Editor design system
 
-The look and parts of the editor (`cargo run editor`, `src/editor.rs`). Colours, type, shape, buttons, icons and tooltips come from [`design-system.md`](design-system.md); this file has what only the editor adds. Everything is drawn with `src/ui.rs`.
+The look and parts of the editor (`cargo run editor`, `src/editor.rs`; the panel is `src/editor_panel.rs`). Colours, type, shape, buttons, icons and tooltips come from [`design-system.md`](design-system.md); this file has what only the editor adds. Everything is drawn with `src/ui.rs`.
 
 ## Principles
 
@@ -15,33 +15,44 @@ The look and parts of the editor (`cargo run editor`, `src/editor.rs`). Colours,
 
 - **Panel width:** 300 at the start, at least 260, at most half the window. The map keeps 324. Under 584 px of window the panel stays at 260 and the map and its credits get cut.
 - **Splitter:** the panel's left edge, grabbed within 4 px. A 1 px `HAIRLINE` line and a 3x24 grip in `SWITCH_OFF`. Under the mouse or dragged: a 2 px `ACCENT` line, `ACCENT` grip and the resize cursor.
-- **Click or drag:** a press on the map that moves less than 4 px selects the area under it; more pans.
+- **Click or drag:** a press on the map that moves less than 4 px selects the area under it, and with Ctrl or Shift adds or removes it. More pans, and with Shift draws a selection box that adds the areas fully inside. Ctrl+A selects all.
 
 ## Panel
 
-12 padding. From the top: the Mode row, a divider at y 52, then the mode's own content. The save line is fixed at the bottom, 12 from the edge.
+12 padding. From the top: the Mode row, a divider at y 52, the Name row or the title, then the properties from y 100. Properties that don't fit scroll together, with a 4 px `SWITCH_OFF` thumb. The save line is fixed at the bottom, 12 from the edge.
 
 | State | Shows |
 |---|---|
 | Mode None | Only the Mode row |
-| Nothing selected | "Click a neighbourhood", Body `TEXT_SUBTLE` |
-| Selected | Its name (Title SemiBold, cut with "…" and a tooltip), 12 under it its properties |
+| Nothing selected | "Click an area", Body `TEXT_SUBTLE` |
+| One selected | Its Name row in the title's place, 8 under it its properties |
+| Several selected | "3 areas" (Title SemiBold) and a close icon button "Clear selection", then the properties of all of them |
 | After a save | "Saved", Caption `TEXT_SUBTLE` |
 | Save failed | "Could not save", Body SemiBold, and a Secondary Retry button on the right |
 
 ## Parts
 
-**Property row** (`property_row`). 28 high. The name on the left, Body `TEXT_MUTED`, in 30% of the width but at least 84; the value takes the rest. Every property uses it, so the values line up.
+**Property row** (`property_row`). 28 high. The name on the left, Body `TEXT_MUTED`, in 30% of the width but at least 84; the value takes the rest. Every property uses it, so the values line up. A value that differs from its built-in one ends in a reset icon button, "Reset to" and that value.
 
 **Value button** (`value_button`). A value that opens something. 28 high, `SURFACE`, 1 px `CONTROL_BORDER`, the control radius. The value on the left, 10 in, Body `TEXT`; a `TEXT_MUTED` icon on the right. Hovered: `TRACK`. Open dropdown: `ACCENT` border.
 
-**Dropdown.** A value button with a down chevron. Its list opens 4 under it, as wide, `SURFACE`, radius 8, a soft shadow, 4 padding, rows 28 high. The hovered row is `TRACK`; the chosen one is SemiBold with an `ACCENT` check. It lies over the panel, which ignores the mouse until the list closes. A press off the list or Esc only closes it.
+**Dropdown.** A value button with a down chevron. Its list opens 4 under it, as wide, `SURFACE`, radius 8, a soft shadow, 4 padding, rows 28 high. The hovered row is `TRACK`; the chosen one is SemiBold with an `ACCENT` check. It shows at most 8 rows, then scrolls. A cut name shows in full in a tooltip, on the button and in the list. It lies over the panel, which ignores the mouse until the list closes. A press off the list or Esc only closes it.
 
-**Array** (`ArrayProperty`). Holds any kind of element. A property row whose value button says "Size N", with a right chevron (folded) or a down chevron (open). Open, 4 under it: a frame (1 px `HAIRLINE`, radius 8, 8 padding) with one row per element, 4 apart, and an "Add element" Secondary button over the whole width.
+**Array.** Holds any kind of element. A property row whose value button says "Size N", with a right chevron (folded) or a down chevron (open). Open, 4 under it: a frame (1 px `HAIRLINE`, radius 8, 8 padding) with one row per element, 4 apart, and an "Add element" Secondary button over the whole width. A list filled elsewhere (Children) has no button, and its rows end in a split icon button.
 
-- Element row: the index from 0 (Caption `TEXT_SUBTLE`, 24 wide), the element's own content, a close icon button at the right with the tooltip "Remove element".
-- An empty array shows only the button. A new element goes last and is scrolled into view.
-- More rows than fit scroll with the wheel, one row a step, with a 4 px `SWITCH_OFF` thumb. The button never scrolls away.
+- Element row: the index from 0 (Caption `TEXT_SUBTLE`, 24 wide), the element's own content, a close icon button at the right with the tooltip "Remove element", or with several selected "Remove from all 3" or "Remove from 1 object".
+- An empty array shows only the button. A new element goes last, is scrolled into view and is ready to type in.
+
+**Several values.** With several areas selected, a property shows what all of them have, and an edit sets it for all of them.
+
+- A field whose values differ says "Mixed" (`TEXT_SUBTLE`). Under the row, a line per value, the most frequent first: `2 objects have value "5"`. From 6 values on, the first 4 and "2 more values", which unfolds the rest.
+- A row that only some have ends in a missing line: `2 objects don't have it`. Its value line shows even when there is only one value, so the lines add up to the selection.
+- The lines say "objects" and never name what is listed. They are 20 high, 4 apart; hovering one outlines those it counts on the map, and a press selects them.
+- "Add element" first fills the row that some lack; the number typed then is set for all.
+
+**Children.** The areas merged into this one: a property row "Children" with "Size N" and a frame with a row each. Always one level: merging a merged area brings its children along beside it. The split button makes a child an area of its own again, with the name and conditions it had.
+
+**Merge.** Under the properties of several areas: a "Merge into" dropdown, a line or two on what stays, and "Merge 3 areas" (Secondary). With merged areas among them also "Split 1 merged".
 
 **Condition** (an array element). The type's name (Body `TEXT`, cut with "…") and its values as number fields, 52 wide, right-aligned.
 
@@ -49,16 +60,20 @@ The look and parts of the editor (`cargo run editor`, `src/editor.rs`). Colours,
 
 - A click puts the cursor at the nearest place between digits. It is solid right after typing or moving, then blinks once a second.
 - Digits go in at the cursor. In a new field with 0, 1 typed left of the 0 gives 10. Left, Right, Home, End, Backspace and Delete work as in any text field. At most 4 digits.
-- Enter or a press anywhere else saves; Esc brings the old value back. Closing the window saves too. An empty field keeps the old value.
+- Enter or a press anywhere else saves; Esc or Ctrl+Z brings the old value back. Ctrl+A selects the text, and typing replaces it. Closing the window saves too. An empty field keeps the old value.
+
+**Text field.** The value of the Name row: 28 high, the text left-aligned 10 in, cut with "…" at rest. It has the keys of the number field, scrolls so that the cursor stays inside, and shows selected text on `ACCENT_TINT`. It takes at most 40 characters, only those the game's bar can draw. An empty name brings the built-in one back.
+
+**Undo.** Ctrl+Z takes back the last edit (a value, an element, a name, a merge, a split) and brings back the selection from before it. Every step until the editor closes; no redo and no visible control.
 
 **Buttons.** The panel uses only Secondary buttons and icon buttons: nothing in it is the one main action, and edits need no confirming.
 
 ## Areas on the map
 
-Drawn by `src/areas.rs`, in the editor and on the debug window's Areas page. They replace the map's own labels.
+Drawn by `src/area_map.rs`, in the editor and on the debug window's Areas page. They replace the map's own labels.
 
-- **Tone:** each area has one of `AREA_COLORS`, never a neighbour's, over the map. An area that is locked at the start is dark, an open one light. Every area has a thin border.
-- **Hovered and selected:** an `ACCENT` line on a white casing along the border; selected it is thicker, over an `ACCENT` tint.
+- **Tone:** each area has one of `AREA_COLORS`, never a neighbour's, over the map. A merged area is one area, in its parent's colour unless a neighbour has it; the others keep theirs. An area that is locked at the start is dark, an open one light. Every area has a thin border.
+- **Hovered and selected:** an `ACCENT` line on a white casing along the border; selected it is thicker, over an `ACCENT` tint. Several selected share one outline, and the borders between them stay thin.
 - **Name:** the largest that fits inside the area, on one line or two: Title Bold, Body SemiBold, then Caption SemiBold without its prefix ("ж.к.", "кв."). Open: `TEXT` on a white halo. Locked: white on a `TEXT` halo.
 - **Conditions under a locked area's name:** every one, never only the highest. With room: a heading "Unlock condition(s)" and a row each, "Goals completed 10". With less: a padlock and all numbers, "5 · 10 · 20", 6 to a line. With less still: the padlock alone. The hover card always has the list.
 - **No room for the name:** a padlock alone, inside its area, 2 px from locked labels and 16 px from open ones, or nothing.
@@ -66,7 +81,7 @@ Drawn by `src/areas.rs`, in the editor and on the debug window's Areas page. The
 
 ## Adding to it
 
-- **A property:** a `property_row` in `Editor::properties`, and its value in the class's `properties.json` (`assets/data/README.md`).
-- **A list:** an `ArrayProperty` with a closure that draws one element.
+- **A property:** a `property_row` in `Panel::properties`, and its value in the class's `properties.json` (`assets/data/README.md`).
+- **A list:** a `folding_row`, then a `frame` with one row per element.
 - **A condition type:** a variant of `Condition` in `src/conditions.rs` with its default, name and value.
 - **A mode:** a variant of `Mode`. The debug display it needs goes on the debug window, is turned on when the mode is picked, and mode None turns every debug display off.

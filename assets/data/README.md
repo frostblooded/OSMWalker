@@ -20,8 +20,8 @@ Rules for every data file, old and new:
 2. **`properties.json` maps a thing's id to its properties**, each under its own name:
    `{"Център": {"conditions": [{"type": "goals_completed", "goals": 5}]}}`. A thing with nothing set
    is left out.
-3. **A value lives inside the thing that owns it.** A neighbourhood's conditions are in the
-   neighbourhood. A value that several things share is a class of its own: it gets a folder, and the
+3. **A value lives inside the thing that owns it.** An area's conditions are in the
+   area. A value that several things share is a class of its own: it gets a folder, and the
    others name it by id.
 4. **A value that can be of several types is an object with a `type`**, which is a variant of a Rust
    enum. Lists are JSON arrays, also with one element.
@@ -36,21 +36,25 @@ Rules for every data file, old and new:
    per thing, `<class>/<id>.json`, with the thing's properties at the top level, instead of
    `properties.json`.
 
-## `neighbourhoods/properties.json`
+## `areas/properties.json`
 
 By area: its name, with " (2)" on the second area of the same name.
 
 - `conditions`: the area is closed to the player until all of them are met. `goals_completed`: he
   has reached at least `goals` goals.
+- `name`: shown in place of the built-in name. The id stays. Left out when it is not renamed.
+- `children`: the ids of the areas merged into this one. Together they are one area, with this one's
+  name and conditions. A child has no children and only one parent; its own name and conditions
+  stay in the file, unused until it is split off. Left out when there are none.
 
 `src/conditions.rs` reads and writes it; `cargo run editor` edits it.
 
-## `neighbourhoods/areas.topojson`
+## `areas/areas.topojson`
 
 312 areas that cover all of Sofia municipality with no gaps and no overlaps: neighbourhoods, housing
 estates, industrial zones, parks, villa zones, towns and villages with their land. Each has a `name`
 (Bulgarian) and a `kind`. Neighbours share their border lines, so they always meet exactly. Opens in
-QGIS or mapshaper.org. `src/neighbourhoods.rs` reads it.
+QGIS or mapshaper.org. `src/areas.rs` reads it.
 
 Some names occur twice, for areas in different districts.
 

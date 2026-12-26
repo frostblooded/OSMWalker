@@ -1,28 +1,30 @@
 //! The editor, `cargo run editor`: the game's map with a property panel on its right. In
-//! Neighbourhoods mode every area has a colour of its own, a click on one selects it, and the panel
-//! edits the conditions that open it for the player. Every edit is saved at once to
-//! `conditions::path()`, which the game reads.
+//! Areas mode every area has a colour of its own, clicks and a box select areas, and the panel
+//! (`editor_panel`) edits them. Every edit is saved at once to `conditions::path()`, which the game
+//! reads.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::time::Instant;
 
 use macroquad::prelude::*;
-use osm_walker::conditions::{self, Condition, Conditions};
+use osm_walker::areas::AREAS;
+use osm_walker::conditions;
 use osm_walker::fetch::TileFetcher;
 #[cfg(debug_assertions)]
 use osm_walker::graph::StreetGraph;
 #[cfg(debug_assertions)]
 use osm_walker::hover::hit_test;
 use osm_walker::labels::{self, Placement};
-use osm_walker::neighbourhoods::AREAS;
 use osm_walker::style::{self, hex};
 use osm_walker::{TILE_SIZE, TileId, View, world_fraction};
 
-use crate::areas::{self, AreaMap};
-use crate::label_draw::{self, LabelFont, Weight};
+use crate::area_edits::AreaEdits;
+use crate::area_map::{self, AreaMap};
+use crate::editor_panel::{Field, Keys, Mode, Panel};
+use crate::label_draw::{self, LabelFont};
 use crate::render::{self, ReadyTile, TileTransform};
-use crate::ui::{self, ButtonKind, Column, Icon, Look, Tip};
+use crate::ui;
 use crate::{
     CACHE_DIR, FpsCounter, MAX_ZOOM, MIN_ZOOM, OFF_WINDOW, SMOKE_ENV, SMOKE_TIMEOUT, START_LAT,
     START_LON, TileState, ZOOM_STEP, budget, fail, key_zoom_steps, request_tile,
@@ -31,10 +33,13 @@ use crate::{
 use crate::{cell_state, debug_ui, graph_overlay, load, tile_overlay};
 
 pub const WINDOW: (f32, f32) = (1280.0, 720.0);
-/// With `SMOKE_ENV`, what the shot shows: `neighbourhoods`, `dropdown` (open) or the key of the
-/// area to select, then any of `;folded`, `;w=<panel width>`, `;scroll=<px>`, `;mouse=<x>,<y>`,
-/// `;z=<zoom>`, `;at=<lat>,<lon>`, `;type=<element>`, `;debug=<debug page>`; `none` or nothing for
-/// mode None.
+/// With `SMOKE_ENV`, what the shot shows: `areas`, `dropdown` (the open Mode list), `all` areas
+/// selected, or the keys of the areas to select with `+` between them (a child's selects its
+/// parent), then any of `;into` (the open list of Merge into), `;folded` (Conditions), `;unfolded`
+/// (every value of every row), `;type=<element>` or `;type=name` (typing there), `;select=` the same (with its text selected),
+/// `;box=<x>,<y>` (a selection box from there to the mouse), `;mouse=<x>,<y>`, `;scroll=<px>`,
+/// `;w=<panel width>`, `;z=<zoom>`, `;at=<lat>,<lon>`, `;debug=<debug page>`; `none` or nothing
+/// for mode None.
 const SHOT_ENV: &str = "OSM_WALKER_EDITOR_SHOT";
 const START_ZOOM: f64 = 12.0;
 const PANEL_W: f32 = 300.0;
@@ -43,424 +48,26 @@ const MIN_PANEL_W: f32 = 260.0;
 const MIN_MAP_W: f32 = 324.0;
 /// A press that moves less than this is a click, not a drag.
 const CLICK_PX: f32 = 4.0;
-const MAX_DIGITS: usize = 4;
 
 /// Whether the app was started as `osm_walker editor`.
 pub fn is_wanted() -> bool {
     std::env::args().nth(1).is_some_and(|arg| arg == "editor")
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Mode {
-    None,
-    Neighbourhoods,
+/// A left press on the map that is still down.
+struct Press {
+    from: Vec2,
+    /// The same place in the world.
+    world: (f64, f64),
+    /// Shift was down: it draws a selection box instead of panning.
+    boxes: bool,
+    /// Too far for a click.
+    moved: bool,
 }
 
-impl Mode {
-    const ALL: [Mode; 2] = [Mode::None, Mode::Neighbourhoods];
-
-    fn name(self) -> &'static str {
-        match self {
-            Mode::None => "None",
-            Mode::Neighbourhoods => "Neighbourhoods",
-        }
-    }
-}
-
-/// The list element being typed in.
-struct Typing {
-    index: usize,
-    /// Digits only.
-    text: String,
-    /// How many digits are left of the text cursor.
-    caret: usize,
-    /// When the cursor last moved: it blinks from there, so it shows while typing.
-    moved: f64,
-}
-
-impl Typing {
-    fn insert(&mut self, digit: char) {
-        if self.text.len() < MAX_DIGITS {
-            self.text.insert(self.caret, digit);
-            self.caret += 1;
-        }
-    }
-
-    fn key(&mut self, key: KeyCode) {
-        match key {
-            KeyCode::Left => self.caret = self.caret.saturating_sub(1),
-            KeyCode::Right => self.caret = (self.caret + 1).min(self.text.len()),
-            KeyCode::Home => self.caret = 0,
-            KeyCode::End => self.caret = self.text.len(),
-            KeyCode::Backspace if self.caret > 0 => {
-                self.caret -= 1;
-                self.text.remove(self.caret);
-            }
-            KeyCode::Delete if self.caret < self.text.len() => {
-                self.text.remove(self.caret);
-            }
-            _ => {}
-        }
-    }
-}
-
-/// The place between the characters of `text`, right-aligned at `right`, nearest to `x`.
-fn caret_at(text: &str, right: f32, x: f32, width: &dyn Fn(&str) -> f32) -> usize {
-    let distance = |&at: &usize| (right - width(&text[at..]) - x).abs();
-    (0..=text.len())
-        .min_by(|a, b| distance(a).total_cmp(&distance(b)))
-        .unwrap_or(0)
-}
-
-struct Editor {
-    conditions: Conditions,
-    mode: Mode,
-    /// The mode picked in this frame.
-    picked: Option<Mode>,
-    dropdown: bool,
-    /// Index into `AREAS`.
-    selected: Option<usize>,
-    typing: Option<Typing>,
-    /// How the panel shows the conditions of any area.
-    list: ArrayProperty,
-    /// Whether the last save worked; None before the first edit.
-    saved: Option<bool>,
-}
-
-impl Editor {
-    fn save(&mut self) {
-        let result = conditions::save(&conditions::path(), &self.conditions);
-        if let Err(error) = &result {
-            eprintln!("could not save the conditions: {error}");
-        }
-        self.saved = Some(result.is_ok());
-    }
-
-    /// Changes the selected area's conditions with `change` and saves them if they differ.
-    fn edit(&mut self, change: impl FnOnce(&mut Vec<Condition>)) {
-        let Some(i) = self.selected else { return };
-        let key = &AREAS[i].key;
-        let old = self.conditions.get(key).cloned().unwrap_or_default();
-        let mut new = old.clone();
-        change(&mut new);
-        if new == old {
-            return;
-        }
-        if new.is_empty() {
-            self.conditions.remove(key);
-        } else {
-            self.conditions.insert(key.clone(), new);
-        }
-        self.save();
-    }
-
-    /// Ends typing; an empty field keeps the old count.
-    fn commit(&mut self) {
-        let Some(Typing { index, text, .. }) = self.typing.take() else {
-            return;
-        };
-        if let Ok(goals) = text.parse() {
-            self.edit(|list| list[index] = Condition::GoalsCompleted(goals));
-        }
-    }
-
-    fn select(&mut self, area: Option<usize>) {
-        self.typing = None;
-        self.list.scroll = 0.0;
-        self.selected = area;
-    }
-
-    fn keys(&mut self) {
-        // Drained every frame, so keys typed while the field is not focused never arrive later.
-        let typed: Vec<char> = std::iter::from_fn(get_char_pressed)
-            .filter(char::is_ascii_digit)
-            .collect();
-        if let Some(typing) = &mut self.typing {
-            let keys = get_keys_pressed();
-            if !typed.is_empty() || !keys.is_empty() {
-                typing.moved = get_time();
-            }
-            typed.into_iter().for_each(|digit| typing.insert(digit));
-            keys.into_iter().for_each(|key| typing.key(key));
-        }
-        if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter) {
-            self.commit();
-        }
-        if is_key_pressed(KeyCode::Escape) {
-            if self.dropdown {
-                self.dropdown = false;
-            } else if self.typing.take().is_none() {
-                self.selected = None;
-            }
-        }
-    }
-
-    /// Draws the panel and takes its clicks; returns the tooltip it wants.
-    fn panel(
-        &mut self,
-        panel: Rect,
-        font: &LabelFont,
-        mouse: Vec2,
-        pressed: bool,
-        wheel: f32,
-    ) -> Option<Tip> {
-        draw_rectangle(panel.x, panel.y, panel.w, panel.h, hex(style::SURFACE));
-
-        let measure = font.measurer();
-        let content = Rect::new(panel.x + 12.0, 12.0, panel.w - 24.0, panel.h - 24.0);
-        // The open list covers the panel under it.
-        let covered = self.dropdown;
-        let input = ui::Input {
-            mouse: if covered { OFF_WINDOW } else { mouse },
-            pressed: pressed && !covered,
-        };
-        let mut column = Column::new(content, panel, input, Some(font), &measure);
-        let select = property_row(&mut column, "Mode");
-
-        let mut tip = None;
-        if self.mode == Mode::Neighbourhoods {
-            ui::divider(content.x, 52.0, content.w);
-            column.gap(24.0);
-            let wheel = if panel.contains(input.mouse) {
-                wheel
-            } else {
-                0.0
-            };
-            tip = self.properties(&mut column, font, panel.h - 48.0, wheel);
-            if let Some(saved) = self.saved {
-                let row = Rect::new(content.x, panel.h - 40.0, content.w, ui::CONTROL_H);
-                let cy = row.center().y;
-                if saved {
-                    column.text("Saved", row.x, cy, ui::caption(style::TEXT_SUBTLE));
-                } else {
-                    column.text("Could not save", row.x, cy, ui::strong(style::TEXT));
-                    let w = ui::button_width("Retry", ButtonKind::Secondary, &measure);
-                    let retry = Rect::new(row.right() - w, row.y, w, row.h);
-                    if column.button(retry, "Retry", ButtonKind::Secondary) {
-                        self.save();
-                    }
-                }
-            }
-        }
-
-        let tip = tip.or(column.tooltip);
-        self.draw_dropdown(select, font, mouse, pressed);
-        tip
-    }
-
-    /// The selected area's name and properties, down to `bottom` at most.
-    fn properties(
-        &mut self,
-        column: &mut Column,
-        font: &LabelFont,
-        bottom: f32,
-        wheel: f32,
-    ) -> Option<Tip> {
-        let Some(area) = self.selected.map(|i| &AREAS[i]) else {
-            let row = column.take(20.0);
-            let look = ui::body(style::TEXT_SUBTLE);
-            column.text("Click a neighbourhood", row.x, row.center().y, look);
-            return None;
-        };
-        let look = Look(ui::TITLE, Weight::SemiBold, hex(style::TEXT));
-        let row = column.take(24.0);
-        let width = |s: &str| font.measure(s, look.0, look.1);
-        let name = ui::ellipsize(&area.name, row.w, &width);
-        column.text(&name, row.x, row.center().y, look);
-        let hovered = row.contains(column.input.mouse);
-        let tip = (name != area.name && hovered).then(|| Tip {
-            at: row.center(),
-            label: area.name.clone(),
-        });
-
-        column.gap(12.0);
-        let list = self.conditions.get(&area.key).cloned().unwrap_or_default();
-        let typing = &mut self.typing;
-        let element = |column: &mut Column, i: usize, r: Rect| {
-            let Condition::GoalsCompleted(goals) = list[i];
-            let field = Rect::new(r.right() - 52.0, r.y, 52.0, r.h);
-            let label = ui::ellipsize(list[i].name(), field.x - 8.0 - r.x, &|s| column.width(s));
-            column.text(&label, r.x, r.center().y, ui::body(style::TEXT));
-            let typed = typing.as_ref().filter(|t| t.index == i);
-            let shown = typed.map_or(goals.to_string(), |t| t.text.clone());
-            let caret = typed.map(|t| ui::Caret {
-                at: t.caret,
-                shown: (get_time() - t.moved) % 1.0 < 0.5,
-            });
-            if column.field(field, &shown, caret) {
-                let (right, x) = (field.right() - 8.0, column.input.mouse.x);
-                *typing = Some(Typing {
-                    index: i,
-                    caret: caret_at(&shown, right, x, &|s| column.width(s)),
-                    text: shown,
-                    moved: get_time(),
-                });
-            }
-        };
-        let edit = self
-            .list
-            .show(column, "Conditions", list.len(), bottom, wheel, element);
-        match edit {
-            Some(ArrayEdit::Add) => self.edit(|list| list.push(Condition::default())),
-            Some(ArrayEdit::Remove(i)) => self.edit(|list| {
-                list.remove(i);
-            }),
-            None => {}
-        }
-        tip
-    }
-
-    /// The mode dropdown, drawn last: open, its list covers what is under it.
-    fn draw_dropdown(&mut self, r: Rect, font: &LabelFont, mouse: Vec2, pressed: bool) {
-        let hovered = r.contains(mouse);
-        let plain = ui::body(style::TEXT);
-        let name = self.mode.name();
-        value_button(font, r, name, Icon::ChevronDown, self.dropdown, hovered);
-        if !self.dropdown {
-            self.dropdown = pressed && hovered;
-            return;
-        }
-
-        let h = Mode::ALL.len() as f32 * ui::CONTROL_H + 8.0;
-        let list = Rect::new(r.x, r.bottom() + 4.0, r.w, h);
-        ui::shadow(list, 8.0, 2, 0.06);
-        ui::rounded_rect(list, 8.0, hex(style::SURFACE));
-        for (i, mode) in Mode::ALL.into_iter().enumerate() {
-            let y = list.y + 4.0 + i as f32 * ui::CONTROL_H;
-            let row = Rect::new(list.x + 4.0, y, list.w - 8.0, ui::CONTROL_H);
-            let cy = row.center().y;
-            if row.contains(mouse) {
-                ui::rounded_rect(row, 6.0, hex(style::TRACK));
-            }
-            if mode == self.mode {
-                ui::text(font, mode.name(), row.x + 10.0, cy, ui::strong(style::TEXT));
-                let at = vec2(row.right() - 14.0, cy);
-                ui::icon(Icon::Check, at, hex(style::ACCENT));
-            } else {
-                ui::text(font, mode.name(), row.x + 10.0, cy, plain);
-            }
-            if pressed && row.contains(mouse) {
-                self.mode = mode;
-                self.picked = Some(mode);
-                if mode == Mode::None {
-                    self.select(None);
-                }
-            }
-        }
-        // A press off the list only closes it.
-        self.dropdown = !pressed;
-    }
-}
-
-/// A property's name; returns the place of its value.
-fn property_row(column: &mut Column, name: &str) -> Rect {
-    let row = column.take(ui::CONTROL_H);
-    column.text(name, row.x, row.center().y, ui::body(style::TEXT_MUTED));
-    let label_w = (row.w * 0.3).max(84.0);
-    Rect::new(row.x + label_w, row.y, row.w - label_w, row.h)
-}
-
-/// A property's value as a button that opens something.
-fn value_button(font: &LabelFont, r: Rect, label: &str, icon: Icon, active: bool, hovered: bool) {
-    let (fill, border) = match (active, hovered) {
-        (true, _) => (style::SURFACE, style::ACCENT),
-        (_, true) => (style::TRACK, style::CONTROL_BORDER),
-        _ => (style::SURFACE, style::CONTROL_BORDER),
-    };
-    ui::bordered(r, ui::CONTROL_RADIUS, hex(fill), border);
-    let cy = r.center().y;
-    ui::text(font, label, r.x + 10.0, cy, ui::body(style::TEXT));
-    ui::icon(icon, vec2(r.right() - 14.0, cy), hex(style::TEXT_MUTED));
-}
-
-enum ArrayEdit {
-    Add,
-    Remove(usize),
-}
-
-/// A property that is a list of anything: its size, which folds the elements in a box under it.
-struct ArrayProperty {
-    open: bool,
-    scroll: f32,
-}
-
-impl ArrayProperty {
-    /// `element` draws element `i` in the rect it gets. The box ends at `bottom` at most; more
-    /// elements than fit scroll.
-    fn show(
-        &mut self,
-        column: &mut Column,
-        name: &str,
-        size: usize,
-        bottom: f32,
-        wheel: f32,
-        mut element: impl FnMut(&mut Column, usize, Rect),
-    ) -> Option<ArrayEdit> {
-        const PAD: f32 = 8.0;
-        const STEP: f32 = ui::CONTROL_H + 4.0;
-
-        let value = property_row(column, name);
-        let hovered = column.hovered(value);
-        let icon = if self.open {
-            Icon::ChevronDown
-        } else {
-            Icon::ChevronRight
-        };
-        if let Some(font) = column.font {
-            value_button(font, value, &format!("Size {size}"), icon, false, hovered);
-        }
-        if column.input.pressed && hovered {
-            self.open = !self.open;
-        }
-        if !self.open {
-            return None;
-        }
-
-        column.gap(4.0);
-        let top = column.y + PAD;
-        let full = (size as f32 * STEP - 4.0).max(0.0);
-        let below = PAD + ui::CONTROL_H + PAD;
-        let rows_h = full.min((bottom - below - top).max(0.0));
-        self.scroll = (self.scroll - wheel.clamp(-1.0, 1.0) * STEP).clamp(0.0, full - rows_h);
-        let add_y = if size == 0 { top } else { top + rows_h + PAD };
-        let frame = column.take(add_y + ui::CONTROL_H + PAD - column.y);
-        ui::bordered(frame, 8.0, hex(style::SURFACE), style::HAIRLINE);
-        let inner = Rect::new(frame.x + PAD, top, frame.w - 2.0 * PAD, rows_h);
-
-        let mut edit = None;
-        if size > 0 {
-            let clip = std::mem::replace(&mut column.clip, inner);
-            ui::scissor(Some(inner));
-            for i in 0..size {
-                let y = top - self.scroll + i as f32 * STEP;
-                if y + ui::CONTROL_H <= inner.y || y >= inner.bottom() {
-                    continue;
-                }
-                let r = Rect::new(inner.x, y, inner.w, ui::CONTROL_H);
-                let index = ui::caption(style::TEXT_SUBTLE);
-                column.text(&i.to_string(), r.x, r.center().y, index);
-                element(column, i, Rect::new(r.x + 24.0, y, r.w - 56.0, r.h));
-                let remove = Rect::new(r.right() - 28.0, y, 28.0, r.h);
-                if column.icon_button(remove, Icon::Close, "Remove element") {
-                    edit = Some(ArrayEdit::Remove(i));
-                }
-            }
-            ui::scissor(None);
-            column.clip = clip;
-        }
-        if full > rows_h {
-            let y = top + rows_h * self.scroll / full;
-            let thumb = Rect::new(frame.right() - 6.0, y, 4.0, rows_h * rows_h / full);
-            ui::rounded_rect(thumb, 2.0, hex(style::SWITCH_OFF));
-        }
-        let add = Rect::new(inner.x, add_y, inner.w, ui::CONTROL_H);
-        if column.button(add, "Add element", ButtonKind::Secondary) {
-            // To the new element: clamped to the end next frame.
-            self.scroll = f32::MAX;
-            edit = Some(ArrayEdit::Add);
-        }
-        edit
-    }
+/// Whether one of these keys is down.
+fn is_down(keys: &[KeyCode]) -> bool {
+    keys.iter().any(|&key| is_key_down(key))
 }
 
 /// The panel's left edge, which drags to resize it.
@@ -518,43 +125,34 @@ pub async fn run() {
     prevent_quit();
     let path = conditions::path();
     // Going on with a broken file would overwrite it with the next edit.
-    let conditions = conditions::load(&path)
+    let properties = conditions::load(&path)
         .unwrap_or_else(|error| fail(&format!("{}: {error}", path.display())));
-    let mut editor = Editor {
-        conditions,
-        mode: Mode::None,
-        picked: None,
-        dropdown: false,
-        selected: None,
-        typing: None,
-        list: ArrayProperty {
-            open: true,
-            scroll: 0.0,
-        },
-        saved: None,
-    };
+    let mut panel = Panel::new(properties, path);
     let mut splitter = Splitter {
         panel_w: PANEL_W,
         grab: None,
         active: false,
     };
     let mut shot_mouse = OFF_WINDOW;
+    let mut shot_box = None;
     let mut start_zoom = START_ZOOM;
     let mut start = (START_LAT, START_LON);
     #[cfg(debug_assertions)]
     let mut page = None;
     let smoke = std::env::var(SMOKE_ENV).ok();
     if let Some(shot) = std::env::var(SHOT_ENV).ok().filter(|_| smoke.is_some()) {
-        editor.mode = Mode::Neighbourhoods;
+        panel.mode = Mode::Areas;
         for (i, part) in shot.split(';').enumerate() {
             let number = |s: &str| s.parse::<f32>().expect("a number");
+            let point = |s: &str| {
+                let (x, y) = s.split_once(',').expect("two numbers");
+                vec2(number(x), number(y))
+            };
             match part.split_once('=') {
                 Some(("w", w)) => splitter.panel_w = number(w),
-                Some(("scroll", px)) => editor.list.scroll = number(px),
-                Some(("mouse", at)) => {
-                    let (x, y) = at.split_once(',').expect("x,y");
-                    shot_mouse = vec2(number(x), number(y));
-                }
+                Some(("scroll", px)) => panel.scroll = number(px),
+                Some(("mouse", at)) => shot_mouse = point(at),
+                Some(("box", from)) => shot_box = Some(point(from)),
                 #[cfg(debug_assertions)]
                 Some(("debug", name)) => page = debug_ui::Page::parse(name),
                 Some(("at", at)) => {
@@ -562,23 +160,31 @@ pub async fn run() {
                     start = (number(lat) as f64, number(lon) as f64);
                 }
                 Some(("z", zoom)) => start_zoom = number(zoom) as f64,
-                Some(("type", index)) => {
-                    let index = number(index) as usize;
-                    let i = editor.selected.expect("an area");
-                    let Condition::GoalsCompleted(goals) = editor.conditions[&AREAS[i].key][index];
-                    let text = goals.to_string();
-                    editor.typing = Some(Typing {
-                        index,
-                        caret: text.len(),
-                        text,
-                        // Never blinks off in the shot.
-                        moved: 1e9,
-                    });
+                Some((how @ ("type" | "select"), field)) => {
+                    let field = match field {
+                        "name" => Field::Name,
+                        row => Field::Row(number(row) as usize),
+                    };
+                    // Never blinks off in the shot.
+                    let text = panel.focus(field, 1e9);
+                    if how == "select" {
+                        text.select_all();
+                    }
                 }
-                _ if part == "none" => editor.mode = Mode::None,
-                _ if part == "folded" => editor.list.open = false,
-                _ if part == "dropdown" => editor.dropdown = true,
-                _ if i == 0 => editor.selected = AREAS.iter().position(|a| a.key == part),
+                _ if part == "none" => panel.mode = Mode::None,
+                _ if part == "areas" => {}
+                _ if part == "dropdown" => panel.list_modes(),
+                _ if part == "into" => panel.list_into(),
+                _ if part == "folded" => panel.conditions_folded = true,
+                _ if part == "unfolded" => panel.unfold_all(),
+                _ if part == "all" => panel.select(AreaEdits::select_all),
+                _ if i == 0 => panel.select(|edits| {
+                    for key in part.split('+') {
+                        let area = AREAS.iter().position(|area| area.key == key);
+                        let area = area.unwrap_or_else(|| fail(&format!("no area {key}")));
+                        edits.add(&[edits.properties().top(area)]);
+                    }
+                }),
                 _ => fail(&format!("{SHOT_ENV}: unknown {part}")),
             }
         }
@@ -591,13 +197,13 @@ pub async fn run() {
     let font = LabelFont::load();
     let icons = label_draw::Icons::load();
     let map_pipeline = render::pipeline(false);
-    let mut area_map = AreaMap::new();
+    let mut area_map = AreaMap::new(panel.edits.properties());
     let mut fps = FpsCounter::default();
     // As in the game, but with no player and with settings of its own.
     #[cfg(debug_assertions)]
     let (mut graph, mut overlay, mut debug_ui) = {
         let mut ui = debug_ui::DebugUi::for_editor();
-        ui.settings.show_areas = editor.mode == Mode::Neighbourhoods;
+        ui.settings.show_areas = panel.mode == Mode::Areas;
         if let Some(page) = page {
             ui.open_on(page);
             ui.settings.show_graph = page == debug_ui::Page::Graph;
@@ -618,14 +224,12 @@ pub async fn run() {
     };
     let mut last_mouse = Vec2::ZERO;
     let mut last_map_w: Option<f32> = None;
-    // Where the left press on the map was, while it is down.
-    let mut press_at: Option<Vec2> = None;
-    let mut panning = false;
+    let mut press: Option<Press> = None;
     let mut opened = false;
 
     loop {
         if is_quit_requested() {
-            editor.commit();
+            panel.commit();
             std::process::exit(0);
         }
         let mouse: Vec2 = if smoke.is_some() {
@@ -638,15 +242,27 @@ pub async fn run() {
         let debug_keys = debug_ui.wants_esc();
         #[cfg(not(debug_assertions))]
         let debug_keys = false;
-        // A number field of the debug window or a pick there takes the keys itself.
-        if !debug_keys {
-            editor.keys();
+        // The debug window reads the characters itself. Else they are taken every frame, so those
+        // typed with no field focused never arrive later.
+        let typed = if debug_keys {
+            Vec::new()
+        } else {
+            std::iter::from_fn(get_char_pressed).collect()
+        };
+        let erasing = [KeyCode::Backspace, KeyCode::Delete];
+        let ctrl = is_down(&[KeyCode::LeftControl, KeyCode::RightControl]);
+        let shift = is_down(&[KeyCode::LeftShift, KeyCode::RightShift]);
+        let keys = Keys {
+            typed,
+            pressed: get_keys_pressed().into_iter().collect(),
+            erasing: erasing.into_iter().find(|&key| is_key_down(key)),
+            ctrl,
+        };
+        let boxing = press.as_ref().is_some_and(|press| press.boxes);
+        if panel.keys(&keys, debug_keys, boxing, get_time()) {
+            press = None;
         }
-        if pressed {
-            // Before the press does anything, so it can't move the element being typed in.
-            editor.commit();
-        }
-        let free = press_at.is_none() && !editor.dropdown;
+        let free = press.is_none() && !panel.covers();
         let panel_w = splitter.step(mouse, pressed, free);
         // The splitter keeps the mouse from everything else.
         let mouse = if splitter.active { OFF_WINDOW } else { mouse };
@@ -664,38 +280,65 @@ pub async fn run() {
         #[cfg(not(debug_assertions))]
         let over_debug = false;
         let over_ui = over_debug || corners.attribution.contains(mouse);
-        let on_map = window.contains(mouse) && !editor.dropdown && !over_ui;
+        let on_map = window.contains(mouse) && !panel.covers() && !over_ui;
         #[cfg(debug_assertions)]
         let mut map_click = None;
 
-        if pressed && on_map {
-            (press_at, panning) = (Some(mouse), false);
+        // A click that sets a pathfind point does nothing else.
+        #[cfg(debug_assertions)]
+        let picks = debug_ui.pathfind.picking.is_some();
+        #[cfg(not(debug_assertions))]
+        let picks = false;
+        let selects = panel.mode == Mode::Areas && !picks;
+        let press_from = if pressed && on_map {
+            Some(mouse)
+        } else {
+            shot_box
+        };
+        if let Some(from) = press_from {
+            press = Some(Press {
+                from,
+                world: view.screen_to_world((from.x as f64, from.y as f64), screen),
+                boxes: selects && (shift || shot_box.is_some()),
+                moved: false,
+            });
         }
-        if let Some(from) = press_at {
-            panning |= from.distance(mouse) >= CLICK_PX;
-            if panning {
+        // The box being dragged on screen, and the areas it takes.
+        let mut boxed = None;
+        if let Some(down) = &mut press {
+            down.moved |= down.from.distance(mouse) >= CLICK_PX;
+            let world = view.screen_to_world(pixel, screen);
+            if down.moved && down.boxes {
+                let (a, b) = (down.world, world);
+                let (min, max) = ((a.0.min(b.0), a.1.min(b.1)), (a.0.max(b.0), a.1.max(b.1)));
+                let (left, top) = view.world_to_screen(min, screen);
+                let (right, bottom) = view.world_to_screen(max, screen);
+                let [x, y, w, h] = [left, top, right - left, bottom - top].map(|v| v as f32);
+                boxed = Some((Rect::new(x, y, w, h), panel.edits.inside(min, max)));
+            } else if down.moved {
                 let scale = view.world_pixels();
                 view.center.0 -= (mouse.x - last_mouse.x) as f64 / scale;
                 view.center.1 -= (mouse.y - last_mouse.y) as f64 / scale;
             }
-            if !is_mouse_button_down(MouseButton::Left) {
-                press_at = None;
-                let world = view.screen_to_world(pixel, screen);
-                // A click that sets a pathfind point does nothing else.
+            if !is_mouse_button_down(MouseButton::Left) && shot_box.is_none() {
                 #[cfg(debug_assertions)]
-                let picks = debug_ui.pathfind.picking.is_some();
-                #[cfg(not(debug_assertions))]
-                let picks = false;
-                #[cfg(debug_assertions)]
-                if !panning {
+                if !down.moved {
                     map_click = Some(world);
                 }
-                if !panning && !picks && editor.mode == Mode::Neighbourhoods {
-                    editor.select(areas::area_at(world));
+                if let Some((_, areas)) = boxed.take() {
+                    panel.select(|edits| edits.add(&areas));
+                } else if !down.moved && selects {
+                    let area = panel.edits.properties().area_at(world);
+                    if !(ctrl || shift) {
+                        panel.select(|edits| edits.select(area));
+                    } else if let Some(area) = area {
+                        panel.select(|edits| edits.toggle(area));
+                    }
                 }
-                panning = false;
+                press = None;
             }
         }
+        let dragging = press.as_ref().is_some_and(|press| press.moved);
         last_mouse = mouse;
         let zoomed = |by: f64| (view.zoom + ZOOM_STEP * by).clamp(MIN_ZOOM, MAX_ZOOM);
         let keys = key_zoom_steps(is_key_down, is_key_pressed);
@@ -791,19 +434,24 @@ pub async fn run() {
         #[cfg(debug_assertions)]
         let show_areas = debug_ui.settings.show_areas;
         #[cfg(not(debug_assertions))]
-        let show_areas = editor.mode == Mode::Neighbourhoods;
-        let hovered = (on_map && !panning)
-            .then(|| areas::area_at(drawn.screen_to_world(pixel, screen)))
+        let show_areas = panel.mode == Mode::Areas;
+        let properties = panel.edits.properties();
+        let hovered = (on_map && !dragging)
+            .then(|| properties.area_at(drawn.screen_to_world(pixel, screen)))
             .flatten();
+        area_map.update(properties);
         if show_areas {
-            area_map.draw_fills(&editor.conditions, 0, &drawn, screen);
+            area_map.draw_fills(0, &drawn, screen);
         }
-        let selects = editor.mode == Mode::Neighbourhoods;
-        if let Some(area) = hovered.filter(|_| selects && hovered != editor.selected) {
-            area_map.draw_hovered(area, &drawn, screen);
+        let selected = panel.edits.selected();
+        area_map.draw_selected(selected, &drawn, screen);
+        match hovered.filter(|area| selects && !selected.contains(area)) {
+            Some(area) => area_map.draw_hovered(&[area], &drawn, screen),
+            // Of the last frame: the panel comes after the map.
+            None => area_map.draw_hovered(&panel.hovered, &drawn, screen),
         }
-        if let Some(area) = editor.selected {
-            area_map.draw_selected(area, &drawn, screen);
+        if let Some((rect, areas)) = &boxed {
+            area_map.draw_box(*rect, areas, &drawn, screen);
         }
         if !show_areas {
             label_draw::draw_labels(&placed, offset, &font, &icons);
@@ -825,14 +473,14 @@ pub async fn run() {
                     .map(|&tile| (tile, transform(tile)))
                     .collect();
                 loaded &= overlay.draw(&graph, &cells, &mut budget);
-                if on_map && !panning {
+                if on_map && !dragging {
                     hover_card = hit_test(&graph, &filter, &drawn, screen, pixel);
                 }
             }
         }
         // Over the graph, whose dots would cut through the names.
         if show_areas {
-            area_map.draw_labels(&editor.conditions, 0, &drawn, screen, &font);
+            area_map.draw_labels(0, &drawn, screen, &font);
         }
         #[cfg(debug_assertions)]
         {
@@ -854,14 +502,15 @@ pub async fn run() {
         );
         #[cfg(not(debug_assertions))]
         let (busy, avoid) = (false, Rect::default());
-        if let Some(area) = hovered.filter(|_| show_areas && !busy && press_at.is_none()) {
-            areas::draw_card(area, &editor.conditions, mouse, map, avoid, &font);
+        if let Some(area) = hovered.filter(|_| show_areas && !busy && press.is_none()) {
+            area_map::draw_card(area, properties, mouse, map, avoid, &font);
         }
 
         ui::draw_attribution(&font, corners.attribution, Some(&fps_text));
         #[cfg(debug_assertions)]
         {
-            debug_ui.closed_areas = areas::closed_count(&editor.conditions);
+            debug_ui.closed_areas = area_map::closed_count(properties);
+            debug_ui.areas = properties.tops().len();
             let counts = if debug_ui.wants_tile_counts() {
                 tile_overlay::counts(&tiles, &graph, &drawn, screen)
             } else {
@@ -873,7 +522,7 @@ pub async fn run() {
                 attribution: corners.attribution,
             };
             let input = ui::Input {
-                mouse: if editor.dropdown { OFF_WINDOW } else { mouse },
+                mouse: if panel.covers() { OFF_WINDOW } else { mouse },
                 pressed,
             };
             let wheel = wheel as f32;
@@ -881,14 +530,16 @@ pub async fn run() {
                 &graph, drawn.zoom, &counts, &font, chrome, map, input, wheel,
             );
         }
-        let panel = Rect::new(map.x, 0.0, panel_w, map.y);
-        let tip = editor.panel(panel, &font, mouse, pressed, wheel as f32);
+        let area = Rect::new(map.x, 0.0, panel_w, map.y);
+        let input = ui::Input { mouse, pressed };
+        let measure = &font.measurer();
+        let tip = panel.show(area, Some(&font), measure, input, wheel as f32, get_time());
         #[cfg(debug_assertions)]
         let tip = tip.or_else(|| debug_ui.tip.clone());
         #[cfg(debug_assertions)]
-        match editor.picked.take() {
+        match panel.picked.take() {
             Some(Mode::None) => debug_ui.hide_all(),
-            Some(Mode::Neighbourhoods) => debug_ui.settings.show_areas = true,
+            Some(Mode::Areas) => debug_ui.settings.show_areas = true,
             None => {}
         }
         splitter.draw(map.x);
@@ -912,39 +563,5 @@ pub async fn run() {
             eprintln!("editor opened");
         }
         next_frame().await;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn typing_goes_in_at_the_cursor() {
-        let mut typing = Typing {
-            index: 0,
-            text: "0".into(),
-            caret: 0,
-            moved: 0.0,
-        };
-        let mut step = |keys: &[KeyCode], digits: &str| {
-            keys.iter().for_each(|&key| typing.key(key));
-            digits.chars().for_each(|digit| typing.insert(digit));
-            (typing.text.clone(), typing.caret)
-        };
-        assert_eq!(step(&[], "1"), ("10".into(), 1));
-        assert_eq!(step(&[KeyCode::Right], "25"), ("1025".into(), 4));
-        assert_eq!(step(&[], "9"), ("1025".into(), 4));
-        assert_eq!(step(&[KeyCode::Right, KeyCode::Delete], "").1, 4);
-        assert_eq!(
-            step(&[KeyCode::Left, KeyCode::Backspace], ""),
-            ("105".into(), 2)
-        );
-        assert_eq!(step(&[KeyCode::Home, KeyCode::Backspace], "").1, 0);
-        assert_eq!(step(&[KeyCode::Delete, KeyCode::End], ""), ("05".into(), 2));
-
-        // Digits 7 wide, right edge at 100.
-        let at = |x| caret_at("10", 100.0, x, &|s| s.len() as f32 * 7.0);
-        assert_eq!([at(50.0), at(92.0), at(99.0)], [0, 1, 2]);
     }
 }

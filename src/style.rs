@@ -65,7 +65,7 @@ pub const PATH_END: u32 = 0xc62828;
 pub const PATH_ROUTE: u32 = 0x00796b;
 pub const PATH_PARTIAL: u32 = 0xef6c00;
 
-/// The editor's neighbourhood fills, so that no two neighbours match. No blue: that is selected.
+/// The editor's area fills, so that no two neighbours match. No blue: that is selected.
 pub const AREA_COLORS: [u32; 6] = [0xe8590c, 0xf2b705, 0x2b9a3e, 0x00a3a3, 0x7048e8, 0xd6246e];
 
 /// Fill colour of an area feature, `None` when Carto leaves it unfilled.

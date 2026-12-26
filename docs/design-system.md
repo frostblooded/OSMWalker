@@ -18,7 +18,7 @@ All values are in logical pixels at the 800x600 window; Windows' display scale m
 | `TRACK` | `#eef1f4` | Segmented control track |
 | `ACCENT` | `#1a73e8` | Walk route, edge goal marker wedge, player, switch on, primary button, progress fill, arrival check, edge of a hovered icon toggle that is on, the way walked on the loading screen |
 | `ACCENT_STRONG` | `#0b57d0` | Text and icons on `ACCENT_TINT` (armed state, icon toggles that are on, arrival) |
-| `ACCENT_TINT` | `#e8f0fe` | Armed button fill (waiting for a map click), icon toggles that are on, the bar on arrival |
+| `ACCENT_TINT` | `#e8f0fe` | Armed button fill (waiting for a map click), icon toggles that are on, the bar on arrival, selected text in a field |
 | `SHADOW` | `#000000` | Faked shadow layers (see Elevation) |
 | `SCRIM` | `#000000` | Dim behind the Esc menu, at 35% |
 | `PATH_START` | `#2e7d32` | Pathfind start marker and its status dot |
@@ -93,7 +93,7 @@ Keyboard actions and values that change all the time (distance, FPS) never anima
 
 A button that would do nothing is hidden, not disabled. In a row, the button that comes and goes sits last, so the others never move sideways.
 
-**Icon button.** 28x28, no fill until hover (`TRACK`), radius 6. Close (X) and chevrons. Shows its name in a tooltip.
+**Icon button.** 28x28, no fill until hover (`TRACK`), radius 6. Close (X), chevrons, split (one line that parts in two) and reset (a turning arrow). Shows its name in a tooltip.
 
 **Icon toggle.** 32x32, radius 6, an icon in the middle. Off: no fill, `TEXT_MUTED`; hover fills it with `TRACK`. On: `ACCENT_TINT` fill, `ACCENT_STRONG` icon; hover adds a 1 px `ACCENT` edge. Its name shows in a tooltip. Used in the bar.
 

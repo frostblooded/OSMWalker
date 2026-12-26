@@ -23,7 +23,7 @@ pub struct Save {
     pub goal: Option<NodeId>,
     /// The share of the way to the goal behind him, 0 to 1.
     pub progress: f64,
-    /// Goals reached so far; they open neighbourhoods.
+    /// Goals reached so far; they open areas.
     pub goals: u64,
 }
 

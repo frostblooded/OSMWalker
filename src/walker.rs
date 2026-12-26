@@ -9,7 +9,6 @@ use crate::cell::{NodeId, RoadClass};
 use crate::conditions::Locks;
 use crate::graph::{StreetGraph, closest_point, distance_m, node_world};
 use crate::mesh::GraphFilter;
-use crate::neighbourhoods::area_name;
 use crate::pathfind::{CellState, Loader, PathSettings, Run, Step};
 use crate::route::{Path, Stop, snap, snap_cells};
 use crate::{TileId, world_lat_lon};
@@ -171,13 +170,15 @@ impl Walker {
         }
     }
 
-    /// Takes `locks`, right after `new` or `resume`; a goal in a closed area is dropped.
+    /// Takes `locks`, right after `new` or `resume`; a goal in a closed area is dropped,
+    /// another named again: `locks` has the areas' shown names.
     pub fn set_locks(&mut self, graph: &StreetGraph, locks: Rc<Locks>) {
         if self.goal.is_some_and(|goal| locks.is_closed(goal)) {
             self.set_goal(graph, None, self.tile_limit);
             self.state = State::Idle;
         }
         self.locks = locks;
+        self.goal_name = self.goal.map(|goal| goal_text(graph, goal, &self.locks));
     }
 
     /// Goes on from a save: standing at `position`, on his way to `goal` with `progress` of it
@@ -206,7 +207,7 @@ impl Walker {
     fn set_goal(&mut self, graph: &StreetGraph, goal: Option<NodeId>, tile_limit: usize) {
         self.goal = goal;
         self.progress_from = 0.0;
-        self.goal_name = goal.map(|g| goal_text(graph, g));
+        self.goal_name = goal.map(|g| goal_text(graph, g, &self.locks));
         self.name_cells = goal.map_or(Vec::new(), |g| {
             snap_cells(node_world(g), NAME_RADIUS_M)
                 .into_iter()
@@ -289,7 +290,7 @@ impl Walker {
                 }
             }
             if !waiting {
-                self.goal_name = Some(goal_text(graph, goal));
+                self.goal_name = Some(goal_text(graph, goal, &self.locks));
                 self.name_cells.clear();
             }
         }
@@ -367,9 +368,9 @@ pub const PLACE_RADIUS_M: f64 = 2000.0;
 
 /// A walkable street name at `goal`, else the first one its unnamed paths reach within
 /// `NAME_RADIUS_M` (both `At`), else the nearest named street that close (`Near`), else the
-/// neighbourhood that contains it, or outside Sofia municipality the nearest place within
+/// area that contains it as `locks` shows it, or outside Sofia municipality the nearest place within
 /// `PLACE_RADIUS_M` (both `In`), else its latitude and longitude (`At`).
-pub fn goal_text(graph: &StreetGraph, goal: NodeId) -> GoalName {
+pub fn goal_text(graph: &StreetGraph, goal: NodeId, locks: &Locks) -> GoalName {
     let named = |kind, name: &str| GoalName {
         kind,
         name: name.to_string(),
@@ -381,7 +382,8 @@ pub fn goal_text(graph: &StreetGraph, goal: NodeId) -> GoalName {
         return named(GoalKind::Near, name);
     }
     let world = node_world(goal);
-    if let Some(place) = area_name(world).or_else(|| graph.nearest_place(world, PLACE_RADIUS_M)) {
+    let area = locks.area_name(world);
+    if let Some(place) = area.or_else(|| graph.nearest_place(world, PLACE_RADIUS_M)) {
         return named(GoalKind::In, place);
     }
     let (lat, lon) = world_lat_lon(world);
@@ -459,7 +461,7 @@ pub fn time_text(m: f64) -> String {
 mod tests {
     use super::*;
     use crate::cell::{Cell, Place, Way, node_id};
-    use crate::conditions::Condition;
+    use crate::conditions::{AreaProperties, Condition};
 
     const CELL: TileId = TileId {
         z: 14,
@@ -559,13 +561,12 @@ mod tests {
             CELL,
             vec![way(RoadClass::Minor, "", street.clone())],
         )]);
-        let area = |n: NodeId| {
-            let mut areas = crate::neighbourhoods::AREAS.iter();
-            areas.find(|area| area.contains(node_world(n))).unwrap()
-        };
         let (first, last) = (street[0], street[street.len() - 1]);
-        let conditions = [(area(last).key.clone(), vec![Condition::GoalsCompleted(1)])];
-        let locks = Rc::new(Locks::new(&conditions.into(), 0));
+        let mut properties = AreaProperties::default();
+        let end = properties.area_at(node_world(last)).unwrap();
+        properties.set_conditions(end, vec![Condition::GoalsCompleted(1)]);
+        properties.set_name(properties.area_at(node_world(street[1])).unwrap(), "Нов");
+        let locks = Rc::new(Locks::new(&properties, 0));
         let closed = street.iter().position(|&n| locks.is_closed(n)).unwrap();
         assert!(closed > 1 && locks.is_closed(last) && locks.any_closed());
         assert_eq!(open_nodes(&graph, first, &locks), street[..closed]);
@@ -581,7 +582,10 @@ mod tests {
         let mut walker = resumed(last);
         assert_eq!(walker.goal, None);
         assert!(matches!(walker.state, State::Idle));
-        assert_eq!(resumed(street[1]).goal, Some(street[1]));
+        let kept = resumed(street[1]);
+        assert_eq!(kept.goal, Some(street[1]));
+        // Under the name the area was given.
+        assert_eq!(kept.goal_name, Some(goal_name(GoalKind::In, "Нов")));
 
         // Picked anyway, it has no route.
         walker.update(&graph, only_cell, 0.0, |_, _| Some(last));
@@ -904,9 +908,9 @@ mod tests {
             ],
         )]);
         let want = goal_name(GoalKind::At, "ул. Граф Игнатиев");
-        assert_eq!(goal_text(&graph, b), want);
+        assert_eq!(goal_text(&graph, b, &Locks::default()), want);
         // Unnamed, but its path reaches the named footway.
-        assert_eq!(goal_text(&graph, d), want);
+        assert_eq!(goal_text(&graph, d, &Locks::default()), want);
     }
 
     #[test]
@@ -933,9 +937,12 @@ mod tests {
         )]);
         assert!(m(p0, p2) < NAME_RADIUS_M && m(q0, q1) > NAME_RADIUS_M);
         assert!(m(q0, r0) < NAME_RADIUS_M && m(q0, t0) < m(q0, r0));
-        assert_eq!(goal_text(&graph, p0), goal_name(GoalKind::At, "ул. Шипка"));
         assert_eq!(
-            goal_text(&graph, q0),
+            goal_text(&graph, p0, &Locks::default()),
+            goal_name(GoalKind::At, "ул. Шипка")
+        );
+        assert_eq!(
+            goal_text(&graph, q0, &Locks::default()),
             goal_name(GoalKind::Near, "ул. Близка")
         );
     }
@@ -953,7 +960,10 @@ mod tests {
                 at: goal,
             }],
         });
-        assert_eq!(goal_text(&graph, goal), goal_name(GoalKind::In, "Център"));
+        assert_eq!(
+            goal_text(&graph, goal, &Locks::default()),
+            goal_name(GoalKind::In, "Център")
+        );
     }
 
     #[test]
@@ -974,7 +984,7 @@ mod tests {
         )]);
         assert!(distance_m(node_world(a), node_world(c)) > NAME_RADIUS_M);
         let (lat, lon) = world_lat_lon(node_world(a));
-        let GoalName { kind, name: text } = goal_text(&graph, a);
+        let GoalName { kind, name: text } = goal_text(&graph, a, &Locks::default());
         assert_eq!(kind, GoalKind::At);
         assert_eq!(text, format!("{lat:.5}, {lon:.5}"));
         assert!(text.starts_with("42.") && text.contains(", 25."), "{text}");
@@ -1004,7 +1014,7 @@ mod tests {
         let m = |p| distance_m(node_world(a), node_world(p));
         assert!(m(near) < PLACE_RADIUS_M && m(far) > PLACE_RADIUS_M);
         assert_eq!(
-            goal_text(&graph, a),
+            goal_text(&graph, a, &Locks::default()),
             goal_name(GoalKind::In, "ж.к. Лозенец")
         );
         graph.add_cell(Cell {
@@ -1016,7 +1026,7 @@ mod tests {
             places: vec![place("кв. Иван Вазов", nearer)],
         });
         assert_eq!(
-            goal_text(&graph, a),
+            goal_text(&graph, a, &Locks::default()),
             goal_name(GoalKind::In, "кв. Иван Вазов")
         );
     }

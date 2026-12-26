@@ -23,7 +23,6 @@ use osm_walker::style::{self, hex};
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 
-use crate::areas;
 use crate::label_draw::LabelFont;
 use crate::pixel;
 use crate::tile_overlay::{MAX_ON_SCREEN, TileCounts};
@@ -83,7 +82,7 @@ pub struct Settings {
     pub pathfind: PathSettings,
     /// Whether the z14 tile state overlay is on.
     pub show_tiles: bool,
-    /// Whether the neighbourhoods are shown in place of the map's labels.
+    /// Whether the areas are shown in place of the map's labels.
     pub show_areas: bool,
     /// Whether the Filters row is open (on both pages).
     pub filters_open: bool,
@@ -349,8 +348,10 @@ pub struct DebugUi {
     saved: Settings,
     /// Whether changed settings go to the config file: not in the editor.
     saves: bool,
-    /// How many neighbourhoods a new player finds closed, for the Areas page.
+    /// How many areas a new player finds closed, for the Areas page.
     pub closed_areas: usize,
+    /// How many areas there are, merged ones as one.
+    pub areas: usize,
     /// Start and end as clicked, and the last pathfind result, for drawing on the map.
     pub pathfind: Pathfind,
     /// "Load visible z14" was pressed and not yet taken.
@@ -380,6 +381,7 @@ impl DebugUi {
             saved: settings,
             saves: true,
             closed_areas: 0,
+            areas: 0,
             pathfind: Pathfind::default(),
             load_visible: false,
             scroll: 0.0,
@@ -583,7 +585,7 @@ impl DebugUi {
                 let by_pathfind = pathfind.requested.len();
                 self.load_visible |= tiles_page(&mut col, settings, tiles, by_pathfind);
             }
-            Page::Areas => areas_page(&mut col, settings, self.closed_areas),
+            Page::Areas => areas_page(&mut col, settings, self.areas, self.closed_areas),
         }
         self.content_h = col.y - start.y + (body_top - rect.y) + PAD;
 
@@ -749,6 +751,7 @@ fn pathfind_page(
         let caret = typed.map(|(_, text)| ui::Caret {
             at: text.len(),
             shown: true,
+            all: false,
         });
         if col.field(r, shown, caret) {
             *focus = Some((field, saved));
@@ -878,10 +881,10 @@ fn tiles_page(
     }
 }
 
-fn areas_page(col: &mut Column, settings: &mut Settings, closed: usize) {
-    col.switch_row("Show neighbourhoods", &mut settings.show_areas);
+fn areas_page(col: &mut Column, settings: &mut Settings, areas: usize, closed: usize) {
+    col.switch_row("Show areas", &mut settings.show_areas);
     col.gap(12.0);
-    let open = (areas::count() - closed).to_string();
+    let open = (areas - closed).to_string();
     dot_line(col, style::TEXT_SUBTLE, true, "Open from the start", &open);
     let r = col.take(20.0);
     let cy = r.y + r.h / 2.0;

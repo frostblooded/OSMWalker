@@ -1,9 +1,11 @@
-mod areas;
+mod area_edits;
+mod area_map;
 mod bench;
 mod budget;
 #[cfg(debug_assertions)]
 mod debug_ui;
 mod editor;
+mod editor_panel;
 mod game_panel;
 #[cfg(debug_assertions)]
 mod graph_overlay;
@@ -13,6 +15,7 @@ mod menu;
 mod pixel;
 mod render;
 mod save;
+mod text_field;
 #[cfg(debug_assertions)]
 mod tile_overlay;
 mod ui;
@@ -136,7 +139,7 @@ async fn main() {
     // The loop saves first, then exits.
     prevent_quit();
     // Parsed here, so it never costs a frame while playing.
-    std::sync::LazyLock::force(&osm_walker::neighbourhoods::AREAS);
+    std::sync::LazyLock::force(&osm_walker::areas::AREAS);
     if editor::is_wanted() {
         editor::run().await;
         return;
@@ -185,13 +188,13 @@ async fn main() {
         Some("menu") => Menu::OPENED,
         _ => Menu::Closed,
     };
-    // The neighbourhoods still closed to him, set in the editor.
-    let conditions = conditions::load(&conditions::path()).unwrap_or_else(|error| {
-        eprintln!("neighbourhood conditions ignored: {error}");
+    // The areas still closed to him, set in the editor.
+    let properties = conditions::load(&conditions::path()).unwrap_or_else(|error| {
+        eprintln!("area properties ignored: {error}");
         Default::default()
     });
     let locks = Rc::new(Locks::new(
-        &conditions,
+        &properties,
         save.as_ref().map_or(0, |file| file.save.goals),
     ));
     // Where a saved player stood, was going, and how far he had got.
@@ -243,7 +246,8 @@ async fn main() {
         if let Some(page) = smoke_ui.as_deref().and_then(debug_ui::Page::parse) {
             ui.open_on(page);
         }
-        ui.closed_areas = areas::closed_count(&conditions);
+        ui.closed_areas = area_map::closed_count(&properties);
+        ui.areas = properties.tops().len();
         ui
     });
     #[cfg(debug_assertions)]
@@ -252,7 +256,7 @@ async fn main() {
     let mut overlay = (show_fps || force_overlay).then(graph_overlay::GraphOverlay::new);
     // Made when they first show.
     #[cfg(debug_assertions)]
-    let mut area_map: Option<areas::AreaMap> = None;
+    let mut area_map: Option<area_map::AreaMap> = None;
     // Whether the current left-button drag started on the map, so it may pan.
     let mut dragging = false;
     // Where that press was, to tell a click (debug pathfind picking) from a drag.
@@ -713,18 +717,18 @@ async fn main() {
         let show_areas = debug_ui.as_ref().is_some_and(|ui| ui.settings.show_areas);
         #[cfg(not(debug_assertions))]
         let show_areas = false;
-        // The neighbourhoods, which take the place of the map's labels, and the one at the mouse.
+        // The areas, which take the place of the map's labels, and the one at the mouse.
         #[cfg(debug_assertions)]
         let mut hovered_area = None;
         #[cfg(debug_assertions)]
         if show_areas {
-            let areas = area_map.get_or_insert_with(areas::AreaMap::new);
-            areas.draw_fills(&conditions, locks.goals(), &draw_view, screen);
+            let areas = area_map.get_or_insert_with(|| area_map::AreaMap::new(&properties));
+            areas.draw_fills(locks.goals(), &draw_view, screen);
             let picking = debug_ui
                 .as_ref()
                 .is_some_and(|ui| ui.pathfind.picking.is_some());
             if !over_ui && !masked && !picking && !is_mouse_button_down(MouseButton::Left) {
-                hovered_area = areas::area_at(draw_view.screen_to_world(mouse_pixel, screen));
+                hovered_area = properties.area_at(draw_view.screen_to_world(mouse_pixel, screen));
             }
         }
         if !show_areas {
@@ -778,7 +782,7 @@ async fn main() {
 
         #[cfg(debug_assertions)]
         if let Some(areas) = area_map.as_mut().filter(|_| show_areas) {
-            areas.draw_labels(&conditions, locks.goals(), &draw_view, screen, &font);
+            areas.draw_labels(locks.goals(), &draw_view, screen, &font);
         }
 
         // Over the overlays, so a node dot never lands on it; under the debug pathfind and the player.
@@ -804,7 +808,7 @@ async fn main() {
             let at = mouse.into();
             graph_overlay::draw_hover(&graph, &filter, &hover, &draw_view, screen, at, &font, rect);
         } else if let Some((area, ui)) = hovered_area.zip(debug_ui.as_ref()) {
-            areas::draw_card(area, &conditions, mouse.into(), screen_size, ui.rect, &font);
+            area_map::draw_card(area, &properties, mouse.into(), screen_size, ui.rect, &font);
         }
 
         // Above the whole map, under the chrome.

@@ -1199,7 +1199,7 @@ fn debug_window_tabs_and_number_field_keys() {
     app.assert_running();
 }
 
-/// The editor at work: Neighbourhoods mode, a click on an area, a new condition, a number typed at
+/// The editor at work: Areas mode, a click on an area, a new condition, a number typed at
 /// the text cursor, all saved at once to the conditions file and to no other.
 #[cfg(windows)]
 #[test]
@@ -1239,10 +1239,13 @@ fn the_editor_saves_the_conditions_of_the_clicked_area() {
     click_window(pid, add);
     assert_eq!(goals(), centre(&[0]), "a new condition starts at 0");
 
+    // The new value is selected, so typing replaces it.
+    type_chars(pid, "0");
+    press_key(pid, ENTER.0, ENTER.1);
     // Left of the 0, so typing 1 gives 10.
     click_window(pid, field);
     type_chars(pid, "1");
-    press_key(pid, 0x0d, 0x1c);
+    press_key(pid, ENTER.0, ENTER.1);
     assert_eq!(goals(), centre(&[10]));
     // Esc takes typing back; an area stays selected.
     click_window(pid, field);
@@ -1251,8 +1254,7 @@ fn the_editor_saves_the_conditions_of_the_clicked_area() {
     assert_eq!(goals(), centre(&[10]));
     // "Add element" moved down by the first one; closing the window keeps what is typed.
     click_window(pid, (add.0, add.1 + 36));
-    click_window(pid, (field.0, field.1 + 32));
-    type_chars(pid, "2");
+    type_chars(pid, "20");
     assert!(app.close().success());
     assert_eq!(goals(), centre(&[10, 20]));
 
@@ -1278,6 +1280,136 @@ fn the_editor_saves_the_conditions_of_the_clicked_area() {
     click_window(pid, (1246, 154));
     assert!(goals().is_empty());
     assert!(app.close().success());
+}
+
+/// The editor in Areas mode with a new conditions file, and that file.
+#[cfg(windows)]
+fn editing_areas(name: &str) -> (App, PathBuf) {
+    let dir = fresh_dir(name);
+    let file = dir.join("conditions.json");
+    let env = [("OSM_WALKER_CONDITIONS", file.to_str().unwrap())];
+    let app = App::start_with(&["editor"], &dir, &env);
+    app.wait_for("editor opened");
+    click_window(app.child.id(), (1170, 26));
+    click_window(app.child.id(), (1170, 90));
+    (app, file)
+}
+
+#[cfg(windows)]
+fn read_json(file: &Path) -> serde_json::Value {
+    serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
+}
+
+/// Posts what `messages` is with Ctrl held down.
+#[cfg(windows)]
+fn with_ctrl(pid: u32, messages: &[(u32, usize, i32)]) {
+    let ctrl = 1 | (0x1d << 16);
+    let down = [(0x100, 0x11, ctrl)];
+    let up = [(0x101, 0x11, ctrl)];
+    post_to_window(pid, &[&down, messages, &up].concat());
+}
+
+/// Ctrl+`vk`.
+#[cfg(windows)]
+fn press_ctrl(pid: u32, vk: usize, scan: i32) {
+    let l = 1 | (scan << 16);
+    with_ctrl(pid, &[(0x100, vk, l), (0x101, vk, l)]);
+}
+
+#[cfg(windows)]
+const A: (usize, i32) = (0x41, 0x1e);
+#[cfg(windows)]
+const Z: (usize, i32) = (0x5a, 0x2c);
+/// The game's own file, which no test may change.
+#[cfg(windows)]
+const PROPERTIES: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/assets/data/areas/properties.json"
+);
+
+/// Ctrl+A, a new condition and its value: every area in the file has it, and undo takes both back.
+#[cfg(windows)]
+#[test]
+fn the_editor_edits_all_areas_at_once() {
+    if !window_tests_enabled() {
+        return;
+    }
+    let ours = std::fs::read(PROPERTIES).unwrap();
+    let (app, file) = editing_areas("editor_all");
+    let pid = app.child.id();
+    let assert_all = |goals: u64| {
+        let json = read_json(&file);
+        let areas = json.as_object().unwrap();
+        assert_eq!(areas.len(), 312);
+        let expected = serde_json::json!({
+            "conditions": [{"type": "goals_completed", "goals": goals}]
+        });
+        assert!(areas.values().all(|area| *area == expected), "not {goals}");
+    };
+    press_ctrl(pid, A.0, A.1);
+    click_window(pid, (1130, 154));
+    assert_all(0);
+    type_chars(pid, "25");
+    press_key(pid, ENTER.0, ENTER.1);
+    assert_all(25);
+    press_ctrl(pid, Z.0, Z.1);
+    assert_all(0);
+    press_ctrl(pid, Z.0, Z.1);
+    assert_eq!(read_json(&file), serde_json::json!({}));
+    assert!(app.close().success());
+    assert_eq!(std::fs::read(PROPERTIES).unwrap(), ours);
+}
+
+/// Ctrl+click on a second area, Merge, the split button of the child, and Ctrl+Z twice.
+#[cfg(windows)]
+#[test]
+fn the_editor_merges_splits_and_undoes() {
+    if !window_tests_enabled() {
+        return;
+    }
+    let ours = std::fs::read(PROPERTIES).unwrap();
+    let (app, file) = editing_areas("editor_merge");
+    let pid = app.child.id();
+    let merged = serde_json::json!({"Център": {"children": ["кв. Бенковски"], "conditions": []}});
+    let nothing = serde_json::json!({});
+    click_window(pid, (490, 360));
+    let l = (181 << 16) | 598;
+    with_ctrl(pid, &[(0x200, 0, l), (0x201, 1, l), (0x202, 0, l)]);
+    click_window(pid, (1130, 270));
+    assert_eq!(read_json(&file), merged);
+    click_window(pid, (1246, 250));
+    assert_eq!(read_json(&file), nothing);
+    press_ctrl(pid, Z.0, Z.1);
+    assert_eq!(read_json(&file), merged);
+    press_ctrl(pid, Z.0, Z.1);
+    assert_eq!(read_json(&file), nothing);
+    assert!(app.close().success());
+    assert_eq!(std::fs::read(PROPERTIES).unwrap(), ours);
+}
+
+/// Typing in the Name field renames the clicked area, and its reset button takes that back.
+#[cfg(windows)]
+#[test]
+fn the_editor_renames_an_area() {
+    if !window_tests_enabled() {
+        return;
+    }
+    let ours = std::fs::read(PROPERTIES).unwrap();
+    let (app, file) = editing_areas("editor_rename");
+    let pid = app.child.id();
+    click_window(pid, (490, 360));
+    click_window(pid, (1170, 78));
+    press_ctrl(pid, A.0, A.1);
+    // Windows doesn't know Ctrl is down, so the A may be typed too.
+    press_key(pid, 0x08, 0x0e);
+    type_chars(pid, "Сърцето");
+    press_key(pid, ENTER.0, ENTER.1);
+    let renamed = serde_json::json!({"Център": {"conditions": [], "name": "Сърцето"}});
+    assert_eq!(read_json(&file), renamed);
+    click_window(pid, (1254, 78));
+    assert_eq!(read_json(&file), serde_json::json!({}));
+    assert!(app.close().success());
+    assert_eq!(std::fs::read(PROPERTIES).unwrap(), ours);
 }
 
 /// Clicks on the bar's icons save both settings: Follow toggles the camera, Path the route; clicks

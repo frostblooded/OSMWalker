@@ -310,6 +310,52 @@ pub struct Caret {
     pub at: usize,
     /// False in the off half of a blink.
     pub shown: bool,
+    /// The whole text is selected.
+    pub all: bool,
+}
+
+/// The tint behind a field's selected text, which starts at `x`.
+fn selected_text(r: Rect, x: f32, w: f32) {
+    let behind = Rect::new(x - 1.0, r.y + 5.0, w + 2.0, 18.0);
+    rounded_rect(behind, 2.0, hex(style::ACCENT_TINT));
+}
+
+/// Where the text of `text_field` starts, for a caret `caret_x` into it: text longer than the field
+/// moves left until the caret shows.
+pub fn text_start(r: Rect, caret_x: f32) -> f32 {
+    r.x + 10.0 - (caret_x - (r.w - 20.0)).max(0.0)
+}
+
+/// A field for text: left-aligned, cut with "…" at rest. Drawn outside of any `scissor`.
+pub fn text_field(font: &LabelFont, r: Rect, value: &str, caret: Option<Caret>) {
+    let width = |s: &str| font.measure(s, BODY, Weight::Regular);
+    let (look, cy) = (body(style::TEXT), r.y + r.h / 2.0);
+    let Some(Caret { at, shown, all }) = caret else {
+        bordered(
+            r,
+            CONTROL_RADIUS,
+            hex(style::SURFACE),
+            style::CONTROL_BORDER,
+        );
+        let cut = ellipsize(value, r.w - 20.0, &width);
+        text(font, &cut, r.x + 10.0, cy, look);
+        return;
+    };
+    bordered(r, CONTROL_RADIUS, hex(style::SURFACE), style::ACCENT);
+    let before: String = value.chars().take(at).collect();
+    let caret_x = width(&before);
+    let x = text_start(r, caret_x);
+    let clip = Rect::new(r.x + 9.0, r.y + 1.0, r.w - 18.0, r.h - 2.0);
+    scissor(Some(clip));
+    if all {
+        selected_text(r, x, width(value));
+    }
+    text(font, value, x, cy, look);
+    if shown {
+        let c = pixel::round_rect(Rect::new(x + caret_x, r.y + 7.0, 1.0, 14.0));
+        draw_rectangle(c.x, c.y, c.w, c.h, hex(style::TEXT));
+    }
+    scissor(None);
 }
 
 /// A number field: right-aligned value, a caret when focused.
@@ -321,6 +367,10 @@ pub fn number_field(font: &LabelFont, r: Rect, value: &str, caret: Option<Caret>
     };
     bordered(r, CONTROL_RADIUS, hex(style::SURFACE), border);
     let right = r.right() - 8.0;
+    if caret.is_some_and(|caret| caret.all) {
+        let w = font.measure(value, BODY, Weight::Regular);
+        selected_text(r, right - w, w);
+    }
     text_right(font, value, right, r.y + r.h / 2.0, body(style::TEXT));
     if let Some(Caret { at, .. }) = caret.filter(|caret| caret.shown) {
         let x = right - font.measure(&value[at..], BODY, Weight::Regular);
@@ -359,6 +409,10 @@ pub enum Icon {
     Check,
     /// A closed padlock, 10x12.
     Lock,
+    /// One line that parts in two.
+    Split,
+    /// A turning arrow.
+    Reset,
 }
 
 pub fn icon(icon: Icon, c: Vec2, color: Color) {
@@ -407,6 +461,21 @@ pub fn icon(icon: Icon, c: Vec2, color: Color) {
             line(-3.0, -1.0, -3.0, -3.0);
             line(3.0, -1.0, 3.0, -3.0);
             draw_arc(c.x, c.y - 3.0, 16, 2.25, 180.0, 1.5, 180.0, color);
+        }
+        Icon::Split => {
+            line(0.0, 6.0, 0.0, 1.0);
+            for side in [-1.0, 1.0] {
+                line(-0.5 * side, 1.5, 5.0 * side, -4.0);
+                line(5.75 * side, -4.5, 1.5 * side, -4.5);
+                line(5.0 * side, -4.5, 5.0 * side, -0.5);
+            }
+        }
+        Icon::Reset => {
+            // The stroke grows outwards, so this arc's centre line is at radius 4.95.
+            draw_arc(c.x, c.y, 32, 4.2, -135.0, 1.5, 295.0, color);
+            line(-6.0, -5.0, -6.0, -1.0);
+            line(-6.5, -1.0, -2.5, -1.0);
+            line(-6.0, -1.0, -3.5, -3.5);
         }
     }
 }
@@ -792,7 +861,7 @@ impl<'a> Column<'a> {
         self.clip.contains(self.input.mouse) && r.contains(self.input.mouse)
     }
 
-    fn pressed(&self, r: Rect) -> bool {
+    pub fn pressed(&self, r: Rect) -> bool {
         self.input.pressed && self.hovered(r)
     }
 
@@ -902,7 +971,7 @@ impl<'a> Column<'a> {
     }
 
     /// A 28x28 icon button named `name` (shown as a tooltip on hover).
-    pub fn icon_button(&mut self, r: Rect, which: Icon, name: &'static str) -> bool {
+    pub fn icon_button(&mut self, r: Rect, which: Icon, name: &str) -> bool {
         self.controls.push((r, Control::Button));
         let hovered = self.hovered(r);
         if hovered {
@@ -966,6 +1035,15 @@ impl<'a> Column<'a> {
         self.controls.push((r, Control::Field));
         if let Some(font) = self.font {
             number_field(font, r, value, caret);
+        }
+        self.pressed(r)
+    }
+
+    /// A text field at `r`; true when pressed.
+    pub fn text_field(&mut self, r: Rect, value: &str, caret: Option<Caret>) -> bool {
+        self.controls.push((r, Control::Field));
+        if let Some(font) = self.font {
+            text_field(font, r, value, caret);
         }
         self.pressed(r)
     }

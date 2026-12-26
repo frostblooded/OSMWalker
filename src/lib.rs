@@ -1,3 +1,4 @@
+pub mod areas;
 pub mod cell;
 pub mod conditions;
 pub mod fetch;
@@ -5,7 +6,6 @@ pub mod graph;
 pub mod hover;
 pub mod labels;
 pub mod mesh;
-pub mod neighbourhoods;
 pub mod pathfind;
 pub mod route;
 pub mod style;
