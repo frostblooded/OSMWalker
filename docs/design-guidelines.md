@@ -18,9 +18,10 @@ The app is one 800x600 (logical pixels) macroquad window (resizable). Everything
 - **Corner chrome**: one line bottom right with FPS, zoom and the attribution. Quiet, never competing with the bar.
 - **Map marks**: the player marker, the walk route, and the goal ring or its edge marker. They sit on the map and must read on every Carto colour (roads, parks, water, buildings) at every zoom.
 - **Debug window**: debug builds only, top right, behind the "Debug" button. A tool for the maintainer; dense is fine, but it follows the same system.
-- **Esc menu**: window centre, only while open. The one surface that may dim the map and cover the player, because the game is paused.
+- **Esc menu**: window centre, only while open. The one surface that may dim the map, because the game is paused. Only it and the loading screen may cover the player.
+- **Loading screen**: the whole window at startup, until the player has spawned and the map around him is ready. No other chrome shows with it. It is opaque except in its 200 ms fade.
 
-Map labels slide under the chrome, like roads and buildings; never hide a label because chrome covers it, or it flickers while panning. So every chrome surface is opaque. A new chrome element adds its rect to `blocked` in `src/main.rs`, which keeps the edge goal marker clear of it, except the Esc menu, which lies over everything.
+Map labels slide under the chrome, like roads and buildings; never hide a label because chrome covers it, or it flickers while panning. So every chrome surface is opaque. A new chrome element adds its rect to `blocked` in `src/main.rs`, which keeps the edge goal marker clear of it, except the Esc menu and the loading screen, which lie over everything.
 
 ## Focus
 

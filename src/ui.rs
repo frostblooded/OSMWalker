@@ -567,26 +567,142 @@ pub fn menu_layout(screen: Vec2, line: &(String, Look), measure: Measure) -> Men
     }
 }
 
-/// The Esc menu, over a scrim that dims the whole window. Save looks disabled unless `can_save`.
+/// The Esc menu, over a scrim that dims the whole window.
 pub fn draw_menu(
     font: &LabelFont,
     screen: Vec2,
     menu: &MenuLayout,
     line: &(String, Look),
     mouse: Vec2,
-    can_save: bool,
 ) {
     let scrim = rgba(style::SCRIM, SCRIM_ALPHA);
     draw_rectangle(0.0, 0.0, screen.x, screen.y, scrim);
     card(menu.card);
-    let hovered = can_save && menu.save.contains(mouse);
+    let hovered = menu.save.contains(mouse);
     button(font, menu.save, SAVE_LABEL, ButtonKind::Primary, hovered);
-    if !can_save {
-        rounded_rect(menu.save, CONTROL_RADIUS, rgba(style::SURFACE, 0.6));
-    }
     let hovered = menu.quit.contains(mouse);
     button(font, menu.quit, QUIT_LABEL, ButtonKind::Secondary, hovered);
     text_centred(font, &line.0, menu.line, line.1);
+}
+
+const LOAD_FAILED: &str = "Could not load the map";
+const RETRY_LABEL: &str = "Retry";
+
+/// The loading screen's route, start to goal, and what is under it: the caption, or when loading
+/// failed the message and Retry.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LoadingLayout {
+    pub route: [Vec2; 4],
+    pub caption: Rect,
+    pub message: Rect,
+    pub retry: Rect,
+}
+
+pub fn loading_layout(screen: Vec2, caption: &str, measure: Measure) -> LoadingLayout {
+    let c = (screen / 2.0).round();
+    let route = [(-120.0, 20.0), (-40.0, 20.0), (0.0, -20.0), (120.0, -20.0)];
+    let y = c.y + 44.0;
+    let caption_w = measure(caption, CAPTION, Weight::Regular);
+    let message_w = measure(LOAD_FAILED, BODY, Weight::Regular);
+    let retry_w = button_width(RETRY_LABEL, ButtonKind::Primary, measure);
+    let x = (c.x - (message_w + PAD + retry_w) / 2.0).round();
+    LoadingLayout {
+        route: route.map(|(x, y)| c + vec2(x, y)),
+        caption: Rect::new(c.x - caption_w / 2.0, y, caption_w, 16.0),
+        message: Rect::new(x, y, message_w, CONTROL_H),
+        retry: Rect::new(x + message_w + PAD, y, retry_w, CONTROL_H),
+    }
+}
+
+/// `route` from its start to the point `share` of its length along it.
+pub fn walked(route: &[Vec2], share: f32) -> Vec<Vec2> {
+    let length: f32 = route.windows(2).map(|s| s[0].distance(s[1])).sum();
+    let mut left = share * length;
+    let mut points = vec![route[0]];
+    for s in route.windows(2) {
+        let step = s[0].distance(s[1]);
+        points.push(s[0].lerp(s[1], (left / step).min(1.0)));
+        if left <= step {
+            break;
+        }
+        left -= step;
+    }
+    points
+}
+
+/// What the loading screen shows on its surface.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LoadingMarks {
+    /// How much of the route the player has walked.
+    pub share: f32,
+    pub failed: bool,
+}
+
+/// The loading screen over the whole window.
+pub fn draw_loading(
+    font: &LabelFont,
+    screen: Vec2,
+    tiles: &str,
+    LoadingMarks { share, failed }: LoadingMarks,
+    alpha: f32,
+    mouse: Vec2,
+) {
+    let surface = rgba(style::SURFACE, alpha);
+    draw_rectangle(0.0, 0.0, screen.x, screen.y, surface);
+    let layout = loading_layout(screen, tiles, &font.measurer());
+    let walked = walked(&layout.route, share);
+    round_line(&layout.route, screen, 5.0, rgba(style::HAIRLINE, alpha));
+    round_line(&walked, screen, 5.0, rgba(style::ACCENT, alpha));
+    goal_rings(layout.route[3], GOAL_RADII, alpha);
+    draw_player(walked[walked.len() - 1], alpha);
+    if failed {
+        let r = layout.message;
+        text(font, LOAD_FAILED, r.x, r.center().y, body(style::TEXT));
+        let hovered = layout.retry.contains(mouse);
+        button(
+            font,
+            layout.retry,
+            RETRY_LABEL,
+            ButtonKind::Primary,
+            hovered,
+        );
+    } else {
+        let ink = rgba(style::TEXT_SUBTLE, alpha);
+        let look = Look(CAPTION, Weight::Regular, ink);
+        text_centred(font, tiles, layout.caption, look);
+    }
+}
+
+/// A polyline in screen pixels with round joins and caps. Segments wholly off screen are skipped,
+/// so long routes stay cheap.
+pub fn round_line(pixels: &[Vec2], screen: Vec2, width: f32, color: Color) {
+    let visible = |a: Vec2, b: Vec2| {
+        a.max(b).cmpge(Vec2::splat(-width)).all() && a.min(b).cmple(screen + width).all()
+    };
+    for s in pixels.windows(2).filter(|s| visible(s[0], s[1])) {
+        draw_line(s[0].x, s[0].y, s[1].x, s[1].y, width, color);
+    }
+    for p in pixels.iter().filter(|&&p| visible(p, p)) {
+        draw_circle(p.x, p.y, width / 2.0, color);
+    }
+}
+
+/// The goal ring's circles, outside in.
+pub const GOAL_RADII: [f32; 3] = [9.0, 6.0, 2.5];
+
+/// The goal mark: white, ink and white circles, outside in.
+pub fn goal_rings(c: Vec2, radii: [f32; 3], alpha: f32) {
+    let colors = [style::SURFACE, style::TEXT, style::SURFACE];
+    for (r, rgb) in radii.into_iter().zip(colors) {
+        draw_circle(c.x, c.y, r, rgba(rgb, alpha));
+    }
+}
+
+/// The player marker at a screen pixel, the same size at every zoom.
+pub fn draw_player(Vec2 { x, y }: Vec2, alpha: f32) {
+    draw_circle(x, y, 18.0, rgba(style::ACCENT, 0.28 * alpha));
+    draw_circle(x, y, 10.0, rgba(style::SURFACE, alpha));
+    draw_circle(x, y, 7.0, rgba(style::ACCENT, alpha));
 }
 
 /// This frame's mouse, for `Column`.
@@ -975,6 +1091,9 @@ pub mod tests {
             SAVE_LABEL,
             QUIT_LABEL,
             SAVED_SAMPLE,
+            LOAD_FAILED,
+            RETRY_LABEL,
+            "0123456789 / tiles",
         ];
         for s in fixed {
             assert!(s.chars().all(is_common), "{s}");
@@ -1023,6 +1142,46 @@ pub mod tests {
         assert_eq!(long.quit.x, long.save.right() + 8.0);
         let text_w = noto_measure("Saved 123456 seconds ago", CAPTION, Weight::Regular);
         assert!(long.line.w >= text_w && long.line.right() + PAD == long.card.right());
+    }
+
+    #[test]
+    fn loading_fits_two_window_sizes() {
+        for screen in [vec2(800.0, 600.0), vec2(480.0, 360.0)] {
+            let c = screen / 2.0;
+            for tiles in ["17 / 41 tiles", "998 / 999 tiles"] {
+                let l = loading_layout(screen, tiles, &noto_measure);
+                assert_eq!(l.route[0], c + vec2(-120.0, 20.0));
+                assert_eq!(l.route[3], c + vec2(120.0, -20.0));
+                assert_eq!(l.caption.center(), c + vec2(0.0, 52.0));
+                let row = l.message.combine_with(l.retry);
+                assert_eq!((row.y, row.h), (c.y + 44.0, 28.0));
+                assert_eq!(l.retry.x, l.message.right() + 12.0);
+                assert!((row.center().x - c.x).abs() <= 0.5);
+                // Everywhere the player's halo (r 18) can be along the route.
+                let halo = Rect::new(c.x - 138.0, c.y - 38.0, 276.0, 76.0);
+                for r in [l.caption, row, halo] {
+                    assert!(r.x >= 0.0 && r.right() <= screen.x, "{r:?} at {screen}");
+                    assert!(r.y >= 0.0 && r.bottom() <= screen.y, "{r:?} at {screen}");
+                }
+                assert!(!halo.overlaps(&l.caption) && !halo.overlaps(&row));
+            }
+        }
+    }
+
+    #[test]
+    fn he_stands_at_his_share_of_the_loading_route() {
+        let l = loading_layout(vec2(800.0, 600.0), "", &noto_measure);
+        for (share, at) in [
+            (0.0, (280.0, 320.0)),
+            (17.0 / 41.0, (378.7, 301.3)),
+            (1.0, (520.0, 280.0)),
+        ] {
+            let walked = walked(&l.route, share);
+            assert!(
+                walked[walked.len() - 1].distance(at.into()) < 0.1,
+                "{walked:?}"
+            );
+        }
     }
 
     #[test]

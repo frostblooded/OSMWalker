@@ -41,7 +41,7 @@ The `ui-designer` agent reads this before every review. `docs/design-guidelines.
 
 ## States
 
-- Before spawn (no bar), searching ("finding route"), walking, no goal, a very long goal name, a coordinate goal, show path off, Free, arrival (also a second one during the first).
+- Loading, loading failed, searching ("finding route"), walking, no goal, a very long goal name, a coordinate goal, show path off, Free, arrival (also a second one during the first).
 - Hover and pressed states on every control: hover changes colour only, never size or layout.
 - A small window (resize to ~480x360): nothing overlaps, nothing goes off screen.
 

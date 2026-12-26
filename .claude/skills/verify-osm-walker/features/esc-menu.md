@@ -5,13 +5,13 @@ Esc opens a small card in the middle of the window with Save, Quit and a line th
 ## Sub-features
 
 - `menu-open-close`: Esc toggles it; a click outside the card only closes it. While a pathfind pick is waiting or a number field has focus, Esc cancels that instead.
-- `menu-save`: the Save button or Enter writes the whole `save.json`. If the write fails the line reads "Could not save". Before the player has spawned Save is disabled and the line reads "Nothing new to save".
+- `menu-save`: the Save button or Enter writes the whole `save.json`. If the write fails the line reads "Could not save".
 - `menu-quit`: the Quit button exits 0, like the window's X.
 - `menu-pause`: no walking, earning or autosave while it is open; tiles go on loading.
 
 ## How to get to it (user POV)
 
-- Press Esc at any time, also while the map is still loading.
+- Press Esc once the loading screen has gone; while it is up Esc does nothing.
 
 ## Driving it with hidden.ps1
 

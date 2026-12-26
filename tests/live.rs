@@ -51,7 +51,8 @@ fn seeded_dir(name: &str) -> PathBuf {
 /// The app in normal mode, killed when dropped.
 struct App {
     child: Child,
-    spawned: Receiver<()>,
+    /// Its stderr.
+    lines: Receiver<String>,
 }
 
 impl App {
@@ -66,23 +67,36 @@ impl App {
             .spawn()
             .unwrap();
         let lines = BufReader::new(child.stderr.take().unwrap()).lines();
-        let (sender, spawned) = channel();
+        let (sender, printed) = channel();
         std::thread::spawn(move || {
             for line in lines.map_while(Result::ok) {
                 eprintln!("{line}");
-                if line == "player spawned" {
-                    let _ = sender.send(());
-                }
+                let _ = sender.send(line);
             }
         });
-        App { child, spawned }
+        App {
+            child,
+            lines: printed,
+        }
     }
 
-    /// Waits until the player has spawned and the panel and first map frames are drawn.
-    fn wait_spawned(&self) {
-        let spawned = self.spawned.recv_timeout(Duration::from_secs(60));
-        spawned.expect("the player did not spawn");
-        std::thread::sleep(Duration::from_secs(1));
+    /// Waits until the app prints a line starting with `start`; returns those before it.
+    fn wait_for(&self, start: &str) -> Vec<String> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        let mut before = Vec::new();
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match self.lines.recv_timeout(left) {
+                Ok(line) if line.starts_with(start) => return before,
+                Ok(line) => before.push(line),
+                Err(_) => panic!("the app did not print {start:?}, only {before:?}"),
+            }
+        }
+    }
+
+    /// Waits until the loading screen has gone, so the app takes clicks and keys.
+    fn wait_opened(&self) {
+        self.wait_for("map opened");
     }
 
     fn assert_running(&mut self) {
@@ -101,7 +115,7 @@ impl App {
     /// alone quits, so there may be no window left to take a release.
     #[cfg(windows)]
     fn quit(self) -> std::process::ExitStatus {
-        let at = (290 << 16) | 432;
+        let at = (MENU_QUIT.1 << 16) | MENU_QUIT.0;
         post_to_window(self.child.id(), &[(0x200, 0, at), (0x201, 1, at)]);
         self.wait_exit()
     }
@@ -127,10 +141,10 @@ impl Drop for App {
     }
 }
 
-/// Runs the app in `dir` until the player has spawned and 2 s more, then stops it.
+/// Runs the app in `dir` until the map has opened and 2 s more, then stops it.
 fn run_in(dir: &Path) {
     let mut app = App::start(dir, &[]);
-    app.wait_spawned();
+    app.wait_opened();
     std::thread::sleep(Duration::from_secs(2));
     app.assert_running();
 }
@@ -359,13 +373,15 @@ fn no_street_node_near_the_start_fails_smoke_and_bench() {
 }
 
 /// Normal mode (FPS counter, debug UI in debug builds) has no exit of its own; it must keep running.
+/// The loading screen opens the map after the player has spawned.
 #[test]
 fn app_keeps_running_in_normal_mode() {
     if !window_tests_enabled() {
         return;
     }
     let mut app = App::start(&seeded_dir("normal"), &[]);
-    app.wait_spawned();
+    let before = app.wait_for("map opened");
+    assert!(before.iter().any(|l| l == "player spawned"), "{before:?}");
     std::thread::sleep(Duration::from_secs(5));
     app.assert_running();
 }
@@ -678,7 +694,7 @@ fn closing_saves_and_the_next_start_resumes() {
     for run in 1..=2 {
         let started = std::time::Instant::now();
         let app = App::start(&dir, &[]);
-        app.wait_spawned();
+        app.wait_opened();
         std::thread::sleep(Duration::from_secs(2));
         let status = app.close();
         let walked_at_most = started.elapsed().as_secs_f64() * SPEED_MPS;
@@ -696,8 +712,101 @@ fn closing_saves_and_the_next_start_resumes() {
     }
 }
 
-/// Leaving before the player has spawned, by closing the window or with the Esc menu's Quit, keeps
-/// the save as it was, byte for byte; so does the menu's Save.
+/// The two loading pages need no network, exit at once and write nothing but the screenshot.
+#[test]
+fn smoke_shows_the_loading_screen() {
+    if !window_tests_enabled() {
+        return;
+    }
+    use osm_walker::style::{ACCENT, HAIRLINE, SURFACE};
+
+    for page in ["loading", "load_failed"] {
+        let dir = fresh_dir(&format!("smoke_{page}"));
+        let path = dir.join("screen.png");
+        let status = Command::new(env!("CARGO_BIN_EXE_osm_walker"))
+            .current_dir(&dir)
+            .env("OSM_WALKER_SMOKE_SCREENSHOT", &path)
+            .env("OSM_WALKER_SMOKE_UI", page)
+            .env("HTTPS_PROXY", "http://127.0.0.1:1")
+            .env_remove("OSM_WALKER_BENCH")
+            .env_remove("NO_PROXY")
+            .status()
+            .unwrap();
+        assert!(status.success(), "{page}: app exited with {status}");
+        let written = std::fs::read_dir(&dir).unwrap();
+        let written: Vec<_> = written.map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(written, ["screen.png"], "{page}");
+
+        let bytes = std::fs::read(&path).unwrap();
+        let image = Image::from_file_with_format(&bytes, None).unwrap();
+        // Nothing of the game above it, the route behind and before him, and Retry's left end.
+        let white = share_close(&image, 0..800, 0..260, SURFACE, 2);
+        assert_eq!(white, 1.0, "{page}: something is drawn above the route");
+        let walked = share_close(&image, 285..355, 319..321, ACCENT, 4);
+        assert_eq!(walked, 1.0, "{page}: no walked route");
+        let ahead = share_close(&image, 405..505, 279..281, HAIRLINE, 4);
+        assert_eq!(ahead, 1.0, "{page}: no route ahead");
+        let retry = share_close(&image, 453..459, 350..366, ACCENT, 4);
+        assert_eq!(retry, f32::from(page == "load_failed"), "{page}: Retry");
+    }
+}
+
+/// When no tile can load, the loading screen says so and keeps the save; Retry then loads the map
+/// and he stands where he was saved. A drag before the map opens never pans it, though the camera
+/// is Free: the far tiles it would show are not even asked for again.
+#[cfg(windows)]
+#[test]
+fn retry_loads_the_map_after_a_failed_start() {
+    if !window_tests_enabled() {
+        return;
+    }
+    let seeded = fresh_dir("load_retry_seed");
+    let (start, goal) = seed_far_goal(&seeded);
+    let dir = fresh_dir("load_retry");
+    let save = dir.join("save.json");
+    std::fs::copy(seeded.join("save.json"), &save).unwrap();
+    let before = std::fs::read_to_string(&save).unwrap();
+    std::fs::write(dir.join("settings.json"), r#"{"camera":"free"}"#).unwrap();
+
+    // A port nothing listens on, until the network is back.
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = port.local_addr().unwrap();
+    drop(port);
+    let app = App::start(&dir, &[("HTTPS_PROXY", &format!("http://{address}"))]);
+    let failed = "the map tiles at the saved position failed to load";
+    app.wait_for(failed);
+    let (from, to) = (700 | (500 << 16), 100 | (500 << 16));
+    let stroke = [
+        (0x200, 0, from),
+        (0x201, 1, from),
+        (0x200, 1, to),
+        (0x202, 0, to),
+    ];
+    post_to_window(app.child.id(), &stroke.repeat(6));
+    click_window(app.child.id(), RETRY);
+    app.wait_for(failed);
+    assert_eq!(std::fs::read_to_string(&save).unwrap(), before);
+
+    serve_proxy(std::net::TcpListener::bind(address).unwrap());
+    click_window(app.child.id(), RETRY);
+    let lines = app.wait_for("map opened");
+    assert!(lines.iter().any(|l| l == "player spawned"), "{lines:?}");
+    assert_eq!(app.close().code(), Some(0));
+
+    let text = std::fs::read_to_string(&save).unwrap();
+    let (money, position, saved_goal) = whole_save(&text).expect(&text);
+    assert_eq!((money, saved_goal), (120, Some(goal)));
+    let walked = metres(start, position);
+    assert!(walked < 100.0, "he spawned {walked} m from his place");
+    let columns = std::fs::read_dir(dir.join("cache/tiles/14")).unwrap();
+    let farthest = columns
+        .filter_map(|e| e.ok()?.file_name().to_str()?.parse::<u32>().ok())
+        .max();
+    assert!(farthest < Some(9258), "the drag panned: {farthest:?}");
+}
+
+/// While the map loads the app takes no input, so Esc and a click where the menu has Quit do
+/// nothing; closing the window works and keeps the save as it was, byte for byte.
 #[cfg(windows)]
 #[test]
 fn closing_before_the_spawn_keeps_the_save() {
@@ -707,31 +816,20 @@ fn closing_before_the_spawn_keeps_the_save() {
     // Takes connections and never answers, so no tile arrives and he can't spawn.
     let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let proxy = &format!("http://{}", silent.local_addr().unwrap());
-    let leave = |name: &str, by_menu: bool| {
-        let dir = fresh_dir(name);
-        let save = dir.join("save.json");
-        let seeded = "{\"money\":120,\"position\":[42.6977,23.3219],\"goal\":null}";
-        std::fs::write(&save, seeded).unwrap();
-        let mut app = App::start(&dir, &[("HTTPS_PROXY", proxy)]);
-        // Time for the first frames.
-        std::thread::sleep(Duration::from_secs(2));
-        app.assert_running();
-        assert!(app.spawned.try_recv().is_err(), "he spawned with no tiles");
-        let status = if by_menu {
-            press_key(app.child.id(), ESC.0, ESC.1);
-            click_window(app.child.id(), MENU_SAVE);
-            app.assert_running();
-            app.quit()
-        } else {
-            app.close()
-        };
-        assert_eq!(status.code(), Some(0), "{name}");
-        assert_eq!(std::fs::read_to_string(&save).unwrap(), seeded, "{name}");
-    };
-    std::thread::scope(|s| {
-        s.spawn(|| leave("save_close_early", false));
-        leave("save_quit_early", true);
-    });
+    let dir = fresh_dir("save_close_early");
+    let save = dir.join("save.json");
+    let seeded = "{\"money\":120,\"position\":[42.6977,23.3219],\"goal\":null}";
+    std::fs::write(&save, seeded).unwrap();
+    let mut app = App::start(&dir, &[("HTTPS_PROXY", proxy)]);
+    // Time for the first frames.
+    std::thread::sleep(Duration::from_secs(2));
+    press_key(app.child.id(), ESC.0, ESC.1);
+    click_window(app.child.id(), MENU_QUIT);
+    app.assert_running();
+    let printed: Vec<_> = app.lines.try_iter().collect();
+    assert!(printed.is_empty(), "with no tiles: {printed:?}");
+    assert_eq!(app.close().code(), Some(0));
+    assert_eq!(std::fs::read_to_string(&save).unwrap(), seeded);
 }
 
 /// Esc's and Enter's virtual key and scan code.
@@ -739,9 +837,14 @@ fn closing_before_the_spawn_keeps_the_save() {
 const ESC: (usize, i32) = (0x1b, 0x01);
 #[cfg(windows)]
 const ENTER: (usize, i32) = (0x0d, 0x1c);
-/// The Esc menu's Save button (Quit is in `App::quit`): the card is centred in the window.
+/// The Esc menu's buttons: the card is centred in the window.
 #[cfg(windows)]
 const MENU_SAVE: (i32, i32) = (367, 290);
+#[cfg(windows)]
+const MENU_QUIT: (i32, i32) = (432, 290);
+/// The loading screen's Retry button.
+#[cfg(windows)]
+const RETRY: (i32, i32) = (478, 358);
 
 /// The Esc menu: Save writes the whole save and the app goes on, with the player standing still
 /// until Esc closes the menu; Enter saves too; Quit exits with a whole save.
@@ -760,7 +863,7 @@ fn esc_menu_saves_pauses_and_quits() {
         position
     };
     let mut app = App::start(&dir, &[]);
-    app.wait_spawned();
+    app.wait_opened();
     let pid = app.child.id();
     std::thread::sleep(Duration::from_secs(1));
 
@@ -798,7 +901,7 @@ fn esc_menu_quits_even_when_saving_fails() {
     std::fs::write(dir.join("save.json"), seeded).unwrap();
     std::fs::create_dir(dir.join("save.json.tmp")).unwrap();
     let mut app = App::start(&dir, &[]);
-    app.wait_spawned();
+    app.wait_opened();
     press_key(app.child.id(), ESC.0, ESC.1);
     click_window(app.child.id(), MENU_SAVE);
     app.assert_running();
@@ -817,7 +920,7 @@ fn esc_menu_pauses_earning_and_saving() {
     }
     let dir = seeded_dir("menu_pause");
     let mut app = App::start(&dir, &[("OSM_WALKER_NEAR_GOAL", "1")]);
-    app.wait_spawned();
+    app.wait_opened();
     let read = || std::fs::read_to_string(dir.join("save.json")).ok();
     let money = |text: Option<String>| Some(whole_save(&text?)?.0);
     press_key(app.child.id(), ESC.0, ESC.1);
@@ -1029,7 +1132,7 @@ fn debug_window_tabs_and_number_field_keys() {
     let dir = seeded_dir("debug_window_keys");
     let config = dir.join("debug_config.json");
     let mut app = App::start(&dir, &[]);
-    app.wait_spawned();
+    app.wait_opened();
     let read = || std::fs::read_to_string(&config).ok();
     let snap = |text: &str| {
         let json: serde_json::Value = serde_json::from_str(text).unwrap();
@@ -1101,7 +1204,7 @@ fn clicking_the_bar_icons_toggles_and_saves_them() {
     let dir = seeded_dir("settings_click");
     let settings = dir.join("settings.json");
     let mut app = App::start(&dir, &[]);
-    app.wait_spawned();
+    app.wait_opened();
     let pid = app.child.id();
     let read = || std::fs::read_to_string(&settings).ok();
 
@@ -1145,8 +1248,7 @@ fn a_drag_pans_after_spawn_only_with_the_camera_free() {
             std::fs::write(dir.join("settings.json"), text).unwrap();
         }
         let mut app = App::start(&dir, &[]);
-        // So the drag is the after-spawn kind.
-        app.wait_spawned();
+        app.wait_opened();
         let (from, to) = (700 | (300 << 16), 100 | (300 << 16));
         // 600 px left per stroke at z15 (512 px per z14 tile), with the button held (MK_LBUTTON).
         let strokes: Vec<_> = (0..12)

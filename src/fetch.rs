@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::cell::{Cell, build_cell};
 use crate::{DecodedTile, MAX_TILE_ZOOM, TileId, decode_tile};
@@ -10,13 +11,16 @@ use crate::{DecodedTile, MAX_TILE_ZOOM, TileId, decode_tile};
 const TILEJSON_URL: &str = "https://tiles.openfreemap.org/planet";
 const USER_AGENT: &str = "OSMWalker/0.1";
 const WORKERS: usize = 4;
+/// The longest one request may take, body included: ureq itself would wait forever.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// A decoded tile, with its street graph cell when it is a z14 tile.
 pub type TileResult = (TileId, Result<(DecodedTile, Option<Cell>), String>);
 
 /// Downloads, caches and decodes tiles, and builds street graph cells, on background threads.
 pub struct TileFetcher {
-    requests: Sender<TileId>,
+    /// Each tile with the time it was asked for.
+    requests: Sender<(TileId, Instant)>,
     results: Receiver<TileResult>,
 }
 
@@ -26,7 +30,7 @@ impl TileFetcher {
         let (request_sender, request_receiver) = channel();
         let (result_sender, result_receiver) = channel();
         let shared_requests = Arc::new(Mutex::new(request_receiver));
-        let url_template = Arc::new(Mutex::new(None));
+        let url_template = Arc::new(Mutex::new(Template::default()));
         let cache_dir = Arc::new(cache_dir);
 
         for _ in 0..WORKERS {
@@ -45,7 +49,7 @@ impl TileFetcher {
 
     pub fn request(&self, tile: TileId) {
         // A send fails only once every worker has exited, which they never do on their own.
-        let _ = self.requests.send(tile);
+        let _ = self.requests.send((tile, Instant::now()));
     }
 
     /// Results that arrived since the last call, without waiting.
@@ -54,25 +58,25 @@ impl TileFetcher {
     }
 
     /// Waits for the next result; `None` when none comes within `timeout`.
-    pub fn wait(&self, timeout: std::time::Duration) -> Option<TileResult> {
+    pub fn wait(&self, timeout: Duration) -> Option<TileResult> {
         self.results.recv_timeout(timeout).ok()
     }
 }
 
 fn run_worker(
-    requests: &Mutex<Receiver<TileId>>,
+    requests: &Mutex<Receiver<(TileId, Instant)>>,
     results: &Sender<TileResult>,
-    url_template: &Mutex<Option<String>>,
+    url_template: &Mutex<Template>,
     cache_dir: &Path,
 ) {
     loop {
         let next = requests.lock().unwrap().recv();
 
-        let Ok(tile) = next else {
+        let Ok((tile, asked)) = next else {
             return;
         };
 
-        let bytes = load_tile(tile, url_template, cache_dir);
+        let bytes = load_tile(tile, asked, url_template, cache_dir);
         let decoded = bytes.and_then(decode_tile).map(|data| {
             let cell = (tile.z == MAX_TILE_ZOOM).then(|| build_cell(tile, &data));
             (data, cell)
@@ -87,7 +91,8 @@ fn run_worker(
 // shortcut: the cache ignores the tile set version and never expires; key it by version when tiles must stay fresh.
 fn load_tile(
     tile: TileId,
-    url_template: &Mutex<Option<String>>,
+    asked: Instant,
+    url_template: &Mutex<Template>,
     cache_dir: &Path,
 ) -> Result<Vec<u8>, String> {
     let cache_path = cache_path(cache_dir, tile);
@@ -96,7 +101,7 @@ fn load_tile(
         return Ok(bytes);
     }
 
-    let template = tile_url_template(url_template)?;
+    let template = tile_url_template(url_template, asked, || download(TILEJSON_URL))?;
 
     let url = template
         .replace("{z}", &tile.z.to_string())
@@ -115,6 +120,9 @@ fn load_tile(
 
 fn download(url: &str) -> Result<Vec<u8>, String> {
     ureq::get(url)
+        .config()
+        .timeout_global(Some(REQUEST_TIMEOUT))
+        .build()
         .header("User-Agent", USER_AGENT)
         .call()
         .and_then(|mut response| response.body_mut().read_to_vec())
@@ -130,20 +138,67 @@ pub fn cache_path(cache_dir: &Path, tile: TileId) -> PathBuf {
         .join(file_name)
 }
 
-/// The tile URL from the TileJSON, fetched once and kept; the lock makes other workers wait for it.
-fn tile_url_template(cached: &Mutex<Option<String>>) -> Result<String, String> {
+/// The tile URL from the TileJSON, and the last failure to get it.
+#[derive(Default)]
+struct Template {
+    url: Option<String>,
+    failed: Option<(Instant, String)>,
+}
+
+/// The tile URL, fetched once and kept; the lock makes other workers wait for it. A failure answers
+/// every tile `asked` for before it, so offline they don't time out one after another.
+fn tile_url_template(
+    cached: &Mutex<Template>,
+    asked: Instant,
+    download: impl FnOnce() -> Result<Vec<u8>, String>,
+) -> Result<String, String> {
     let mut cached = cached.lock().unwrap();
 
-    if let Some(template) = cached.as_ref() {
+    if let Some(template) = &cached.url {
         return Ok(template.clone());
     }
+    if let Some((at, error)) = &cached.failed
+        && asked <= *at
+    {
+        return Err(error.clone());
+    }
 
-    let bytes = download(TILEJSON_URL)?;
+    let template = download().and_then(|bytes| parse_tilejson(&bytes));
+    match &template {
+        Ok(url) => cached.url = Some(url.clone()),
+        Err(error) => cached.failed = Some((Instant::now(), error.clone())),
+    }
+    template
+}
+
+fn parse_tilejson(bytes: &[u8]) -> Result<String, String> {
     let tilejson: serde_json::Value =
-        serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+        serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
     let first_url = tilejson["tiles"][0].as_str();
-    let template = first_url.ok_or("TileJSON has no tiles URL")?.to_string();
-    *cached = Some(template.clone());
 
-    Ok(template)
+    Ok(first_url.ok_or("TileJSON has no tiles URL")?.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_tilejson_answers_the_tiles_asked_for_before_it() {
+        let cached = Mutex::new(Template::default());
+        let offline = || Err("offline".to_string());
+        let not_again = || panic!("downloaded again");
+        let asked = Instant::now();
+        let first = tile_url_template(&cached, asked, offline);
+        assert_eq!(first, Err("offline".into()));
+        let waiting = tile_url_template(&cached, asked, not_again);
+        assert_eq!(waiting, Err("offline".into()));
+        // Retry asks later, so it does try again, and the URL is kept.
+        let later = Instant::now() + Duration::from_secs(1);
+        let online = || Ok(br#"{"tiles":["https://t/{z}"]}"#.to_vec());
+        for download in [&online as &dyn Fn() -> _, &not_again] {
+            let url = tile_url_template(&cached, later, download);
+            assert_eq!(url, Ok("https://t/{z}".into()));
+        }
+    }
 }

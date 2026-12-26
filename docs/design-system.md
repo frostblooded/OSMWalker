@@ -8,15 +8,15 @@ All values are in logical pixels at the 800x600 window; Windows' display scale m
 
 | Token | Value | Use |
 |---|---|---|
-| `SURFACE` | `#ffffff` | Cards, the bar, debug window, hover card, buttons, Debug pill, attribution strip |
+| `SURFACE` | `#ffffff` | Cards, the bar, debug window, hover card, buttons, Debug pill, attribution strip, loading screen |
 | `TEXT` | `#1f2933` | Main text, values |
 | `TEXT_MUTED` | `#44505c` | Secondary values, FPS, unselected tabs |
-| `TEXT_SUBTLE` | `#5f6b77` | Section headings, units, time left, "near" and "in" before a goal name (4.5:1 on white) |
-| `HAIRLINE` | `#e4e7eb` | Dividers, progress track |
+| `TEXT_SUBTLE` | `#5f6b77` | Section headings, units, time left, "near" and "in" before a goal name, the loading screen's tile count (4.5:1 on white) |
+| `HAIRLINE` | `#e4e7eb` | Dividers, progress track, the way left on the loading screen |
 | `CONTROL_BORDER` | `#cfd5dc` | Button and field borders |
 | `SWITCH_OFF` | `#8a96a3` | Switch track when off (3:1 on white) |
 | `TRACK` | `#eef1f4` | Segmented control track |
-| `ACCENT` | `#1a73e8` | Walk route, edge goal marker wedge, player, switch on, primary button, progress fill, arrival check, edge of a hovered icon toggle that is on |
+| `ACCENT` | `#1a73e8` | Walk route, edge goal marker wedge, player, switch on, primary button, progress fill, arrival check, edge of a hovered icon toggle that is on, the way walked on the loading screen |
 | `ACCENT_STRONG` | `#0b57d0` | Text and icons on `ACCENT_TINT` (armed state, icon toggles that are on, arrival) |
 | `ACCENT_TINT` | `#e8f0fe` | Armed button fill (waiting for a map click), icon toggles that are on, the bar on arrival |
 | `SHADOW` | `#000000` | Faked shadow layers (see Elevation) |
@@ -35,10 +35,10 @@ Noto Sans, bundled in `assets/fonts/` in three weights: Regular, SemiBold and Bo
 | Style | Size | Weight | Use |
 |---|---|---|---|
 | Title | 17 | SemiBold (goal name), Bold (money, "+10 €") | Goal name, money, reward |
-| Body | 13 | Regular; SemiBold for the window title, the selected tab, the route distance and "Arrived" | Controls, "near" and "in", route distance and time, debug values, menu rows |
-| Caption | 11 | Regular; SemiBold uppercase with 0.06 em tracking for section headings | Section headings, FPS and zoom, attribution, the Esc menu's save line (SemiBold when a save failed) |
+| Body | 13 | Regular; SemiBold for the window title, the selected tab, the route distance and "Arrived" | Controls, "near" and "in", route distance and time, debug values, menu rows, the loading screen's error |
+| Caption | 11 | Regular; SemiBold uppercase with 0.06 em tracking for section headings | Section headings, FPS and zoom, attribution, the Esc menu's save line (SemiBold when a save failed), the loading screen's tile count |
 
-Numbers that change (distances, FPS, counts, coordinates) use the same advance for every digit where the font allows; at least their right edge stays put (except the money, which keeps its left edge, and the Esc menu's centred save line).
+Numbers that change (distances, FPS, counts, coordinates) use the same advance for every digit where the font allows; at least their right edge stays put (except the money, which keeps its left edge, and the centred Esc menu save line and loading screen tile count).
 
 ## Shape and spacing
 
@@ -73,6 +73,7 @@ Keyboard actions and values that change all the time (distance, FPS) never anima
 - State changes on the press itself; motion only follows it. A new press continues from the current position.
 - Ease-out (0.23, 1, 0.32, 1), in code `1 - (1 - t)^5`, for things that appear or slide; ease-in-out (0.77, 0, 0.175, 1), in code `8t^4` mirrored, for the camera.
 - Knobs and tabs 150 ms, tooltips fade in over 125 to 200 (150 in code) and go at once, camera 300, arrival up to 1.5 s. Icon toggles change at once. Exits are faster than entries.
+- Loading screen, no fixed delays: its marks show from the first frame and it opens as soon as everything has loaded. The player slides to each new place in 150 and never goes back, and the screen fades out in 200. Its tile count changes at once.
 - Nothing grows from 0: start at 0.95 with opacity.
 
 ## Components
@@ -85,12 +86,12 @@ Keyboard actions and values that change all the time (distance, FPS) never anima
 
 **Button.** Height 28, radius 6, Body, padding 10 sideways.
 - Secondary: `SURFACE` fill, 1 px `CONTROL_BORDER`, `TEXT`.
-- Primary: `ACCENT` fill and border, white SemiBold text. At most one per view (Start pathfind; Save in the Esc menu, which dims everything else).
+- Primary: `ACCENT` fill and border, white SemiBold text. At most one per view (Start pathfind; Save in the Esc menu, which dims everything else; Retry on the loading screen).
 - Armed (waiting for a map click, e.g. Set end): `ACCENT_TINT` fill, `ACCENT` border, `ACCENT_STRONG` text, label "Cancel".
 - Disabled: 40% opacity, no hover.
 - Hover: secondary darkens its fill to `TRACK`; primary darkens to `ACCENT_STRONG`.
 
-A button that would do nothing is hidden, not disabled, except Save in the Esc menu before the player has spawned, so Quit never moves under the mouse. In a row, the button that comes and goes sits last, so the others never move sideways.
+A button that would do nothing is hidden, not disabled. In a row, the button that comes and goes sits last, so the others never move sideways.
 
 **Icon button.** 28x28, no fill until hover (`TRACK`), radius 6. Close (X) and chevrons. Shows its name in a tooltip.
 
@@ -120,6 +121,8 @@ A button that would do nothing is hidden, not disabled, except Save in the Esc m
 
 ## Surfaces
 
+**Loading screen** (the whole window, at startup): `SURFACE`, with a short route in the centre, 240x40 with two bends. The player walks it to the goal ring, and how far he is shows how much has loaded. 24 under it the count, "17 / 41 tiles" (Caption, `TEXT_SUBTLE`, centred). If he cannot spawn he stops, and the count becomes "Could not load the map" (Body, `TEXT`) with Retry (Primary) 12 to its right. Map tiles that fail do not keep it up. It takes no input but Retry; the game takes input as soon as the fade starts.
+
 **The bar** (top centre, 12 from the top): a Card 560 wide and 48 high with everything the player needs. From the left: the money ("120 €", Title Bold, "€" in `TEXT_SUBTLE`), a divider, the goal over a progress line, and the Follow and Path icon toggles. The goal is "near" or "in" (Body, `TEXT_SUBTLE`) when it has no street of its own, its name (Title SemiBold), and right-aligned the distance (Body SemiBold) and time left (Body, `TEXT_SUBTLE`), "1.90 km · 3 min"; "Finding route…" while searching, "No goal" without one. The line shows the share of the way walked. The bar keeps 8 from the Debug button: in a narrow window it slides left, then narrows, and under 480 wide it is 72 high with the distance and time on a second row. A long name is cut with "…" and hovering it shows the full one; money, distance and time are never cut. The bar never moves with the goal, the money or the debug window.
 
 On arrival it opens to 72 high in 0.2 s, tinted `ACCENT_TINT`, with a check, "Arrived" and "+10 €" on the second row, while the money's digits roll for 0.7 s. After 1.2 s it closes in 0.15 s on the next goal. The space it opens into stays reserved.
@@ -128,7 +131,7 @@ On arrival it opens to 72 high in 0.2 s, tinted `ACCENT_TINT`, with a check, "Ar
 
 ## Map marks
 
-All marks keep their pixel size at every zoom.
+All marks keep their pixel size at every zoom. The loading screen draws the player, route and goal on `SURFACE` in the same sizes, without the casing; there `ACCENT` is the way walked and `HAIRLINE` the way left.
 
 - **Player:** halo circle r 18 `ACCENT` at 28%, white circle r 10, `ACCENT` circle r 7.
 - **Walk route:** white casing 9 wide under an `ACCENT` line 5 wide, round joins and caps.
@@ -137,4 +140,4 @@ All marks keep their pixel size at every zoom.
 - **Pathfind route:** white casing 7 under a 4 wide line, `PATH_ROUTE`, or `PATH_PARTIAL` while partial.
 - **Pathfind start and end:** white circle r 7 with a 3 wide ring in `PATH_START` or `PATH_END`; snap points are 3 r dots in the same colour with a white 1 px edge.
 
-**Order, bottom to top:** map, line labels (street names), walk route, point labels (places, water, parks, POIs), debug tile and graph overlays, goal ring or edge marker, debug pathfind, hover card, player, chrome, tooltips, scrim, Esc menu.
+**Order, bottom to top:** map, line labels (street names), walk route, point labels (places, water, parks, POIs), debug tile and graph overlays, goal ring or edge marker, debug pathfind, hover card, player, chrome, tooltips, loading screen, scrim, Esc menu.

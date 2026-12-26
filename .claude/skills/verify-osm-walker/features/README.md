@@ -11,7 +11,7 @@ This directory is the maintained source for verifying what a user sees and does 
 ## Driving conventions
 
 - Pixel coordinates are logical pixels in the 800x600 window, origin top left; `session.ps1` clicks land right at any display scale. PNGs are larger by the scale (1000x750 at 125%), so multiply before you read a pixel.
-- Wait about 20 s after launch before the first click. The bar appears only once the player has spawned.
+- Wait about 20 s after launch before the first click. The app takes no input until the loading screen fades (it prints `map opened`).
 - One click toggles. Count your clicks: two clicks on the same box leave it where it started.
 - Treat commands as literal. In cmd, `set VAR=value&&` has no space before `&&`.
 

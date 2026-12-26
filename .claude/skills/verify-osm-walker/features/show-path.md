@@ -27,6 +27,6 @@ Preconditions:
 
 ## Gotchas
 
-- Clicking before the player spawns hits the map, because the bar isn't shown yet. Keep the 20 s wait.
+- A click before `map opened` does nothing, because the loading screen is up. Keep the 20 s wait.
 - Smoke and bench mode never read or write `settings.json`, and smoke always draws the path and follows the player. You can't prove the line disappears from a picture. The file is the proof, and `tests/live.rs::clicking_the_bar_icons_toggles_and_saves_them` covers Follow and Path.
 - The bar never moves with the goal, the money or the debug window, so the icons stay at these places in an 800x600 window.

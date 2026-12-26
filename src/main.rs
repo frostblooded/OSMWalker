@@ -6,6 +6,7 @@ mod game_panel;
 #[cfg(debug_assertions)]
 mod graph_overlay;
 mod label_draw;
+mod loading;
 mod menu;
 mod pixel;
 mod render;
@@ -14,10 +15,11 @@ mod save;
 mod tile_overlay;
 mod ui;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
+use loading::Loading;
 use macroquad::prelude::*;
 use macroquad::rand::ChooseRandom;
 use menu::Menu;
@@ -30,7 +32,7 @@ use osm_walker::pathfind::CellState;
 use osm_walker::route;
 use osm_walker::style;
 use osm_walker::walker::{self, Walker};
-use osm_walker::{TILE_SIZE, TileId, View, world_fraction};
+use osm_walker::{MAX_TILE_ZOOM, TILE_SIZE, TileId, View, world_fraction};
 use render::{ReadyTile, TileTransform};
 
 /// Sofia centre.
@@ -48,7 +50,7 @@ const SMOKE_ENV: &str = "OSM_WALKER_SMOKE_SCREENSHOT";
 const SMOKE_TIMEOUT: Duration = Duration::from_secs(60);
 /// With smoke mode, also draw the UI (the bar, FPS, Debug pill) and wait for a route,
 /// for design screenshots. A debug page name (`graph`, `pathfind`, `tiles`) also opens the debug window on it,
-/// and `menu` the Esc menu.
+/// and `menu` the Esc menu. `loading` and `load_failed` save only the loading screen, at once.
 const SMOKE_UI_ENV: &str = "OSM_WALKER_SMOKE_UI";
 /// With a smoke UI shot, `1` freezes the arrival feedback (the open, tinted bar) at `REVIEW_AGE`
 /// seconds, for design review. It never credits money.
@@ -145,6 +147,19 @@ async fn main() {
     let smoke_ui = std::env::var(SMOKE_UI_ENV)
         .ok()
         .filter(|_| smoke_screenshot.is_some());
+    if let (Some(path), Some(page @ ("loading" | "load_failed"))) =
+        (&smoke_screenshot, smoke_ui.as_deref())
+    {
+        let marks = ui::LoadingMarks {
+            share: 17.0 / 41.0,
+            failed: page == "load_failed",
+        };
+        let font = label_draw::LabelFont::load();
+        let screen = vec2(screen_width(), screen_height());
+        ui::draw_loading(&font, screen, "17 / 41 tiles", marks, 1.0, OFF_WINDOW);
+        get_screen_data().export_png(path);
+        std::process::exit(0);
+    }
     let show_fps = (smoke_screenshot.is_none() || smoke_ui.is_some()) && bench_out.is_none();
     let mut panel = show_fps.then(game_panel::GamePanel::load);
     // The player's save, with the panel; smoke UI shots read it but never write it.
@@ -172,14 +187,16 @@ async fn main() {
         .unwrap_or_default()
         .as_nanos();
     rand::srand(nanos as u64);
-    // The cells to wait for before spawning; None once the player has spawned.
-    let mut spawn_cells = Some(route::snap_cells(start, SPAWN_RADIUS_M));
-    if let (Some(cells), Some((_, Some(goal), _))) = (&mut spawn_cells, resume) {
+    // The cells to wait for before spawning.
+    let mut spawn_cells = route::snap_cells(start, SPAWN_RADIUS_M);
+    if let Some((_, Some(goal), _)) = resume {
         // So the saved goal gets its street name at once.
-        cells.extend(route::snap_cells(node_world(goal), walker::NAME_RADIUS_M));
+        spawn_cells.extend(route::snap_cells(node_world(goal), walker::NAME_RADIUS_M));
     }
+    // Whether to spawn once they are in; false after the try, until Retry.
+    let mut spawn_due = true;
     let mut walker: Option<Walker> = None;
-    for &tile in spawn_cells.iter().flatten() {
+    for &tile in &spawn_cells {
         request_tile(&mut tiles, &fetcher, tile);
     }
 
@@ -217,6 +234,9 @@ async fn main() {
     let mut press_at: Option<Vec2> = None;
     // Label collision for the zoom it was worked out at.
     let mut placement: Option<(f64, Placement)> = None;
+    // Normal mode only; None once it has faded out.
+    let playing = smoke_screenshot.is_none() && bench_out.is_none();
+    let mut loading = playing.then(|| Loading::new(get_time()));
 
     loop {
         if is_quit_requested() {
@@ -249,6 +269,15 @@ async fn main() {
         let screen_size = vec2(screen.0 as f32, screen.1 as f32);
         let measure = font.measurer();
         let now = get_time();
+        if loading.as_mut().is_some_and(|l| l.frame_started(now)) {
+            // The window tests wait for this line before they click or press a key.
+            eprintln!("map opened");
+        }
+        if loading.as_ref().is_some_and(|l| l.is_over(now)) {
+            loading = None;
+        }
+        // While it hides the map he stands still and only Retry and closing work.
+        let opaque = loading.as_ref().is_some_and(Loading::is_opaque);
         let fps_text = show_fps.then(|| format!("{} fps · z{:.2}", fps.tick(now), view.zoom));
         let corners = ui::corners(screen_size, &measure, fps_text.as_deref());
         let bar =
@@ -271,37 +300,52 @@ async fn main() {
         let before = lay_out_player(&mut panel, &save, &walker);
 
         // The Esc menu's save line and rects.
-        let menu_view = |menu: Menu, spawned: bool, saved_at: Option<f64>| {
+        let menu_view = |menu: Menu, saved_at: Option<f64>| {
             let age = if smoke_screenshot.is_some() {
                 Some(REVIEW_SAVE_AGE)
             } else {
                 saved_at.map(|at| now - at)
             };
-            let line = menu.save_line(spawned, age);
+            let line = menu.save_line(age);
             (ui::menu_layout(screen_size, &line, &measure), line)
         };
         let pressed = is_mouse_button_pressed(MouseButton::Left);
+        if pressed
+            && let Some(loading) = &mut loading
+            && loading.marks(now).failed
+            && ui::loading_layout(screen_size, "", &measure)
+                .retry
+                .contains(mouse.into())
+        {
+            loading.retry();
+            spawn_due = true;
+            let failed = tiles
+                .iter()
+                .filter(|(_, state)| matches!(state, TileState::Failed));
+            let failed = failed.map(|(&tile, _)| tile).collect();
+            load(&mut tiles, &fetcher, failed);
+        }
         #[cfg(debug_assertions)]
         let esc_taken = debug_ui.as_ref().is_some_and(|ui| ui.wants_esc());
         #[cfg(not(debug_assertions))]
         let esc_taken = false;
         let was_open = menu.is_open();
         let mut action = None;
-        if show_fps && smoke_screenshot.is_none() {
+        if playing && !opaque {
             let input = menu::Input {
                 esc: is_key_pressed(KeyCode::Escape) && !esc_taken,
                 enter: is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter),
                 press: pressed.then_some(mouse.into()),
             };
-            let (layout, _) = menu_view(menu, walker.is_some(), saved_at);
-            action = menu.step(input, &layout, walker.is_some());
+            let (layout, _) = menu_view(menu, saved_at);
+            action = menu.step(input, &layout);
         }
         if action == Some(menu::Action::Quit) {
             // As the window's X does: the loop top saves and exits.
             miniquad::window::request_quit();
         }
         // With the menu open, or in the frame that closes it, nothing else gets any input.
-        let masked = was_open || menu.is_open();
+        let masked = opaque || was_open || menu.is_open();
         let (pressed, wheel) = if masked {
             (false, 0.0)
         } else {
@@ -362,8 +406,8 @@ async fn main() {
             || panel
                 .as_ref()
                 .is_none_or(|p| p.settings.camera == game_panel::Camera::Follow);
-        // Once the player walks a following camera stays on him, so a drag does not pan.
-        if (walker.is_none() || !follow) && dragging && is_mouse_button_down(MouseButton::Left) {
+        // A following camera stays on the player, so a drag does not pan.
+        if !follow && dragging && is_mouse_button_down(MouseButton::Left) {
             let scale = view.world_pixels();
             view.center.0 -= (mouse.0 - last_mouse.0) as f64 / scale;
             view.center.1 -= (mouse.1 - last_mouse.1) as f64 / scale;
@@ -379,8 +423,7 @@ async fn main() {
         if wheel != 0.0 && !over_ui {
             let new_zoom = view.zoom + ZOOM_STEP * wheel.signum() as f64;
             // Around the player the camera follows, else around the cursor.
-            let followed = walker.is_some() && follow;
-            let anchor = if followed { centre } else { mouse_pixel };
+            let anchor = if follow { centre } else { mouse_pixel };
             view.zoom_at(new_zoom.clamp(MIN_ZOOM, MAX_ZOOM), anchor, screen);
         }
 
@@ -412,12 +455,12 @@ async fn main() {
 
         let mut save_now = action == Some(menu::Action::Save);
         let failed = |tile: &TileId| matches!(tiles.get(tile), Some(TileState::Failed));
-        if let Some(cells) = &spawn_cells
-            && cells
+        if spawn_due
+            && spawn_cells
                 .iter()
                 .all(|tile| graph.has_cell(*tile) || failed(tile))
         {
-            spawn_cells = None;
+            spawn_due = false;
             walker =
                 resume.and_then(|(at, goal, progress)| Walker::resume(&graph, at, goal, progress));
             // His streets could not load: a random spawn would then overwrite his place.
@@ -442,13 +485,16 @@ async fn main() {
                     if lost {
                         eprintln!(
                             "the map tiles at the saved position failed to load, so the player \
-                             did not spawn; his save is kept, start the app again to retry"
+                             did not spawn; his save is kept"
                         );
                     } else {
                         eprintln!("no street node within {SPAWN_RADIUS_M} m of the start");
                     }
                     if smoke_screenshot.is_some() || bench_out.is_some() {
                         std::process::exit(1);
+                    }
+                    if let Some(loading) = &mut loading {
+                        loading.spawn_failed();
                     }
                 }
             }
@@ -462,7 +508,7 @@ async fn main() {
                 let fetch = walker.update(
                     &graph,
                     |t| cell_state(&tiles, &graph, t),
-                    get_frame_time() as f64,
+                    if opaque { 0.0 } else { get_frame_time() as f64 },
                     |graph, from| {
                         let near = if near_goals {
                             graph.nodes_within(node_world(from), NEAR_GOAL_M)
@@ -510,7 +556,8 @@ async fn main() {
         let visible = draw_view.visible_tiles(screen);
         // A larger window on the same centre: labels need their tiles before those are on screen.
         let margin = 2.0 * labels::TILE_MARGIN;
-        let nearby = draw_view.visible_tiles((screen.0 + margin, screen.1 + margin));
+        let wide = (screen.0 + margin, screen.1 + margin);
+        let nearby = draw_view.visible_tiles(wide);
         let mut all_ready = pending_cells.is_empty();
         let mut any_failed = false;
         let mut unprepared = false;
@@ -532,6 +579,35 @@ async fn main() {
                 TileState::Ready(ready) => unprepared |= !ready.is_prepared(draw_view.zoom),
                 TileState::Loading => all_ready = false,
                 TileState::Failed => any_failed = true,
+            }
+        }
+
+        // The tiles one and two wheel steps out need, so nothing is missing after zooming out.
+        if playing {
+            let ahead = [1.0, 2.0].map(|steps| View {
+                zoom: (draw_view.zoom - steps * ZOOM_STEP).max(MIN_ZOOM),
+                ..draw_view
+            });
+            let ahead: Vec<TileId> = ahead.iter().flat_map(|v| v.visible_tiles(wide)).collect();
+            for &tile in &ahead {
+                request_tile(&mut tiles, &fetcher, tile);
+            }
+
+            if opaque && let Some(loading) = &mut loading {
+                let wanted: HashSet<_> = spawn_cells.iter().chain(&nearby).chain(&ahead).collect();
+                let states = wanted.into_iter().map(|&tile| {
+                    let state = tiles.get(&tile);
+                    // Only z14 tiles have a cell to wait for.
+                    let drawn_only =
+                        tile.z < MAX_TILE_ZOOM && matches!(state, Some(TileState::Ready(_)));
+                    classify(drawn_only || graph.has_cell(tile), state)
+                });
+                let (done, total) = loading::count(states, walker.is_some());
+                loading.progress(now, (done, total));
+                if walker.is_some() && done == total && pending_cells.is_empty() {
+                    // This frame draws it all, under the still opaque screen.
+                    loading.map_drawn();
+                }
             }
         }
 
@@ -664,7 +740,7 @@ async fn main() {
 
         // Above the whole map, under the chrome.
         if let Some(walker) = &walker {
-            draw_player(draw_view.pixel(walker.position(), screen));
+            ui::draw_player(draw_view.pixel(walker.position(), screen), 1.0);
         }
         ui::draw_attribution(&font, corners.attribution, fps_text.as_deref());
         let tip = panel
@@ -703,15 +779,20 @@ async fn main() {
             ui::tooltip(&font, tip, alpha);
         }
 
+        if let Some(loading) = &loading {
+            let (caption, marks) = (loading.caption(), loading.marks(now));
+            let alpha = loading.alpha(now);
+            ui::draw_loading(&font, screen_size, &caption, marks, alpha, mouse.into());
+        }
+
         if menu.is_open() {
-            let spawned = walker.is_some();
-            let (layout, line) = menu_view(menu, spawned, saved_at);
+            let (layout, line) = menu_view(menu, saved_at);
             let mouse = if smoke_screenshot.is_some() {
                 OFF_WINDOW
             } else {
                 mouse.into()
             };
-            ui::draw_menu(&font, screen_size, &layout, &line, mouse, spawned);
+            ui::draw_menu(&font, screen_size, &layout, &line, mouse);
         }
 
         if let Some(path) = &smoke_screenshot {
@@ -809,7 +890,7 @@ fn glide_offset(from: (f64, f64), age: f64) -> (f64, f64) {
 const MARKER_BOX: f32 = 56.0;
 /// The nearest it comes to the window centre, in whole pixels: clear of the player in Follow.
 const MARKER_MIN: u32 = 48;
-const GOAL_RING: f32 = 9.0;
+const GOAL_RING: f32 = ui::GOAL_RADII[0];
 
 /// Where the edge marker for a goal at screen point `goal` goes, and the unit direction it points
 /// in: on the line from the window centre to the goal, as far out as its box stays in the window
@@ -843,16 +924,11 @@ fn goal_marker(screen: Vec2, goal: Vec2, chrome: &[Rect]) -> Option<(Vec2, Vec2)
 /// The player's goal: the edge `marker` (centre and direction) when there is one, else a ring at
 /// `at`.
 fn draw_goal(at: Vec2, marker: Option<(Vec2, Vec2)>) {
-    let (surface, ink) = (style::hex(style::SURFACE), style::hex(style::TEXT));
-    let rings = |c: Vec2, radii: [f32; 3]| {
-        for (r, color) in radii.into_iter().zip([surface, ink, surface]) {
-            draw_circle(c.x, c.y, r, color);
-        }
-    };
     let Some((c, d)) = marker else {
-        rings(at, [GOAL_RING, 6.0, 2.5]);
+        ui::goal_rings(at, ui::GOAL_RADII, 1.0);
         return;
     };
+    let surface = style::hex(style::SURFACE);
     let base = c + 6.0 * d;
     let wedge = [c + 21.0 * d, base + 10.0 * d.perp(), base - 10.0 * d.perp()];
     let [tip, left, right] = wedge;
@@ -862,30 +938,14 @@ fn draw_goal(at: Vec2, marker: Option<(Vec2, Vec2)>) {
         draw_circle(p.x, p.y, 1.5, surface);
     }
     draw_triangle(tip, left, right, style::hex(style::ACCENT));
-    rings(c, [11.0, 7.0, 3.0]);
+    ui::goal_rings(c, [11.0, 7.0, 3.0], 1.0);
 }
 
 /// A polyline in screen pixels: a white casing `casing` wide under a `width` line in `color`,
-/// round joins and caps. Segments wholly off screen are skipped, so long routes stay cheap.
+/// round joins and caps.
 pub fn route_line(pixels: &[Vec2], screen: Vec2, casing: f32, width: f32, color: Color) {
-    let visible = |a: Vec2, b: Vec2| {
-        a.max(b).cmpge(Vec2::splat(-casing)).all() && a.min(b).cmple(screen + casing).all()
-    };
-    for (w, color) in [(casing, style::hex(style::SURFACE)), (width, color)] {
-        for s in pixels.windows(2).filter(|s| visible(s[0], s[1])) {
-            draw_line(s[0].x, s[0].y, s[1].x, s[1].y, w, color);
-        }
-        for p in pixels.iter().filter(|&&p| visible(p, p)) {
-            draw_circle(p.x, p.y, w / 2.0, color);
-        }
-    }
-}
-
-/// The player marker at a screen pixel, the same size at every zoom.
-fn draw_player(Vec2 { x, y }: Vec2) {
-    draw_circle(x, y, 18.0, style::rgba(style::ACCENT, 0.28));
-    draw_circle(x, y, 10.0, style::hex(style::SURFACE));
-    draw_circle(x, y, 7.0, style::hex(style::ACCENT));
+    ui::round_line(pixels, screen, casing, style::hex(style::SURFACE));
+    ui::round_line(pixels, screen, width, color);
 }
 
 /// Frames per second, averaged over half a second so the number stays readable.
