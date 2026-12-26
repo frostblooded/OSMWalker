@@ -1,7 +1,9 @@
+mod areas;
 mod bench;
 mod budget;
 #[cfg(debug_assertions)]
 mod debug_ui;
+mod editor;
 mod game_panel;
 #[cfg(debug_assertions)]
 mod graph_overlay;
@@ -17,14 +19,16 @@ mod ui;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
 use loading::Loading;
 use macroquad::prelude::*;
 use macroquad::rand::ChooseRandom;
 use menu::Menu;
+use osm_walker::conditions::{self, Locks};
 use osm_walker::fetch::TileFetcher;
-use osm_walker::graph::{StreetGraph, node_world};
+use osm_walker::graph::{StreetGraph, distance_m, node_world};
 #[cfg(debug_assertions)]
 use osm_walker::hover::hit_test;
 use osm_walker::labels::{self, Placed, Placement};
@@ -77,11 +81,11 @@ enum TileState {
 }
 
 /// Makes the app DPI aware, so Windows never stretches its picture, and gives the window size in
-/// real pixels: 800x600 logical ones.
+/// real pixels: `logical` ones scaled.
 // miniquad reads the scale once at startup, so on a second monitor with another scale the app
 // stays sharp but keeps its UI size.
 #[cfg(windows)]
-fn window_size() -> (i32, i32) {
+fn window_size(logical: (f32, f32)) -> (i32, i32) {
     #[link(name = "user32")]
     unsafe extern "system" {
         fn SetProcessDpiAwarenessContext(context: isize) -> i32;
@@ -96,19 +100,24 @@ fn window_size() -> (i32, i32) {
     };
     let real = |logical: f32| (logical * dpi as f32 / 96.0).round() as i32;
 
-    (real(800.0), real(600.0))
+    (real(logical.0), real(logical.1))
 }
 
 #[cfg(not(windows))]
-fn window_size() -> (i32, i32) {
-    (800, 600)
+fn window_size(logical: (f32, f32)) -> (i32, i32) {
+    (logical.0 as i32, logical.1 as i32)
 }
 
 fn window_conf() -> Conf {
-    let (window_width, window_height) = window_size();
+    let (title, size) = if editor::is_wanted() {
+        ("OSM Walker Editor", editor::WINDOW)
+    } else {
+        ("OSM Walker", (800.0, 600.0))
+    };
+    let (window_width, window_height) = window_size(size);
 
     Conf {
-        window_title: "OSM Walker".to_string(),
+        window_title: title.to_string(),
         window_width,
         window_height,
         high_dpi: true,
@@ -128,6 +137,10 @@ async fn main() {
     prevent_quit();
     // Parsed here, so it never costs a frame while playing.
     std::sync::LazyLock::force(&osm_walker::neighbourhoods::AREAS);
+    if editor::is_wanted() {
+        editor::run().await;
+        return;
+    }
     let fetcher = TileFetcher::start(PathBuf::from(CACHE_DIR));
     let smoke_screenshot = std::env::var(SMOKE_ENV).ok();
     let started = Instant::now();
@@ -172,6 +185,15 @@ async fn main() {
         Some("menu") => Menu::OPENED,
         _ => Menu::Closed,
     };
+    // The neighbourhoods still closed to him, set in the editor.
+    let conditions = conditions::load(&conditions::path()).unwrap_or_else(|error| {
+        eprintln!("neighbourhood conditions ignored: {error}");
+        Default::default()
+    });
+    let locks = Rc::new(Locks::new(
+        &conditions,
+        save.as_ref().map_or(0, |file| file.save.goals),
+    ));
     // Where a saved player stood, was going, and how far he had got.
     let resume = save
         .as_ref()
@@ -221,12 +243,16 @@ async fn main() {
         if let Some(page) = smoke_ui.as_deref().and_then(debug_ui::Page::parse) {
             ui.open_on(page);
         }
+        ui.closed_areas = areas::closed_count(&conditions);
         ui
     });
     #[cfg(debug_assertions)]
     let force_overlay = bench_out.is_some() && std::env::var_os(bench::BENCH_OVERLAY_ENV).is_some();
     #[cfg(debug_assertions)]
     let mut overlay = (show_fps || force_overlay).then(graph_overlay::GraphOverlay::new);
+    // Made when they first show.
+    #[cfg(debug_assertions)]
+    let mut area_map: Option<areas::AreaMap> = None;
     // Whether the current left-button drag started on the map, so it may pan.
     let mut dragging = false;
     // Where that press was, to tell a click (debug pathfind picking) from a drag.
@@ -472,7 +498,13 @@ async fn main() {
                 let mut nodes = graph.nodes_within(start, SPAWN_RADIUS_M);
                 let connected = walker::largest_part(&graph, &nodes);
                 nodes.retain(|n| connected.contains(n));
+                if nodes.iter().any(|&n| !locks.is_closed(n)) {
+                    nodes.retain(|&n| !locks.is_closed(n));
+                }
                 walker = nodes.choose().copied().map(Walker::new);
+            }
+            if let Some(walker) = &mut walker {
+                walker.set_locks(&graph, locks.clone());
             }
             match &walker {
                 Some(walker) => {
@@ -510,13 +542,21 @@ async fn main() {
                     |t| cell_state(&tiles, &graph, t),
                     if opaque { 0.0 } else { get_frame_time() as f64 },
                     |graph, from| {
+                        let nodes = if locks.any_closed() {
+                            walker::open_nodes(graph, from, &locks)
+                        } else {
+                            graph.nodes().collect()
+                        };
                         let near = if near_goals {
-                            graph.nodes_within(node_world(from), NEAR_GOAL_M)
+                            let at = node_world(from);
+                            let near = |&n: &_| distance_m(node_world(n), at) <= NEAR_GOAL_M;
+                            nodes.iter().copied().filter(near).collect()
                         } else {
                             Vec::new()
                         };
-                        walker::pick_goal_in(graph, from, near, rand::rand() as usize)
-                            .or_else(|| walker::pick_goal(graph, from, rand::rand() as usize))
+                        walker::pick_goal_in(graph, from, near, rand::rand() as usize).or_else(
+                            || walker::pick_goal_in(graph, from, nodes, rand::rand() as usize),
+                        )
                     },
                 );
                 load(&mut tiles, &fetcher, fetch);
@@ -669,12 +709,34 @@ async fn main() {
 
         clear_background(style::hex(style::BACKGROUND));
         render::draw_tiles(&map_pipeline, &ready, draw_view.zoom);
-        label_draw::draw_labels(&line_labels, offset, &font, &icons);
+        #[cfg(debug_assertions)]
+        let show_areas = debug_ui.as_ref().is_some_and(|ui| ui.settings.show_areas);
+        #[cfg(not(debug_assertions))]
+        let show_areas = false;
+        // The neighbourhoods, which take the place of the map's labels, and the one at the mouse.
+        #[cfg(debug_assertions)]
+        let mut hovered_area = None;
+        #[cfg(debug_assertions)]
+        if show_areas {
+            let areas = area_map.get_or_insert_with(areas::AreaMap::new);
+            areas.draw_fills(&conditions, locks.goals(), &draw_view, screen);
+            let picking = debug_ui
+                .as_ref()
+                .is_some_and(|ui| ui.pathfind.picking.is_some());
+            if !over_ui && !masked && !picking && !is_mouse_button_down(MouseButton::Left) {
+                hovered_area = areas::area_at(draw_view.screen_to_world(mouse_pixel, screen));
+            }
+        }
+        if !show_areas {
+            label_draw::draw_labels(&line_labels, offset, &font, &icons);
+        }
         if let Some(walker) = guide {
             draw_route(&draw_view, screen, &walker.remaining());
         }
         // Over the route, so it never cuts through a place name.
-        label_draw::draw_labels(&point_labels, offset, &font, &icons);
+        if !show_areas {
+            label_draw::draw_labels(&point_labels, offset, &font, &icons);
+        }
 
         // Under the graph overlay, which flushes macroquad's batch before drawing its own meshes.
         #[cfg(debug_assertions)]
@@ -714,6 +776,11 @@ async fn main() {
             }
         }
 
+        #[cfg(debug_assertions)]
+        if let Some(areas) = area_map.as_mut().filter(|_| show_areas) {
+            areas.draw_labels(&conditions, locks.goals(), &draw_view, screen, &font);
+        }
+
         // Over the overlays, so a node dot never lands on it; under the debug pathfind and the player.
         if let Some(goal) = guide.and_then(|walker| walker.goal) {
             let at = draw_view.pixel(node_world(goal), screen);
@@ -729,13 +796,15 @@ async fn main() {
             let run = ui.pathfind.run.as_ref();
             let snaps = run.map_or(&[None, None], |run| &run.snaps);
             let path = run.and_then(|run| run.path.as_ref());
-            graph_overlay::draw_pathfind(&draw_view, &ui.pathfind.points, snaps, path);
+            graph_overlay::draw_pathfind(&draw_view, &ui.pathfind.points, snaps, path, screen);
         }
 
         #[cfg(debug_assertions)]
         if let Some((hover, filter, rect)) = hover_card {
             let at = mouse.into();
-            graph_overlay::draw_hover(&graph, &filter, &hover, &draw_view, at, &font, rect);
+            graph_overlay::draw_hover(&graph, &filter, &hover, &draw_view, screen, at, &font, rect);
+        } else if let Some((area, ui)) = hovered_area.zip(debug_ui.as_ref()) {
+            areas::draw_card(area, &conditions, mouse.into(), screen_size, ui.rect, &font);
         }
 
         // Above the whole map, under the chrome.
@@ -764,7 +833,16 @@ async fn main() {
                 mouse: pointer,
                 pressed,
             };
-            debug_ui.draw(&graph, draw_view.zoom, &counts, &font, chrome, input, wheel);
+            debug_ui.draw(
+                &graph,
+                draw_view.zoom,
+                &counts,
+                &font,
+                chrome,
+                screen_size,
+                input,
+                wheel,
+            );
         }
         #[cfg(debug_assertions)]
         let tip = tip.or_else(|| debug_ui.as_ref()?.tip.clone());

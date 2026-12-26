@@ -107,16 +107,17 @@ const DOT_INDENT: f32 = 16.0;
 
 /// Highlights `hover` on the overlay drawn with `view` and shows its card by the cursor, clear
 /// of `ui` (drawn later, on top).
+#[allow(clippy::too_many_arguments)]
 pub fn draw_hover(
     graph: &StreetGraph,
     filter: &GraphFilter,
     hover: &Hover,
     view: &View,
+    screen: (f64, f64),
     cursor: Vec2,
     font: &LabelFont,
     ui: Rect,
 ) {
-    let screen = (screen_width() as f64, screen_height() as f64);
     let pixel = |n| view.pixel(node_world(n), screen);
 
     match *hover {
@@ -184,9 +185,10 @@ pub fn draw_pathfind(
     points: &[Option<(f64, f64)>; 2],
     snaps: &[Option<((f64, f64), Snap)>; 2],
     path: Option<&Path>,
+    screen: (f64, f64),
 ) {
-    let size = vec2(screen_width(), screen_height());
-    let pixel = |world| view.pixel(world, (size.x as f64, size.y as f64));
+    let size = vec2(screen.0 as f32, screen.1 as f32);
+    let pixel = |world| view.pixel(world, screen);
 
     if let Some(path) = path {
         let partial = path.stop != Stop::Arrived;

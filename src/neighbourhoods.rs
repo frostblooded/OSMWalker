@@ -1,24 +1,30 @@
 //! Sofia municipality's neighbourhoods, villages, parks and zones: which named area a point is in.
 
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use serde_json::Value;
 
 use crate::world_fraction;
 
+#[derive(Debug)]
 pub struct Area {
-    name: String,
+    pub name: String,
+    /// `name`, with " (2)" on the second area of the same name.
+    pub key: String,
     /// Bounding box corners, north-west and south-east.
-    min: (f64, f64),
-    max: (f64, f64),
-    /// Closed outlines and holes, as world fractions.
-    rings: Vec<Vec<(f64, f64)>>,
+    pub min: (f64, f64),
+    pub max: (f64, f64),
+    /// Separate polygons, each a closed outline and then its holes, as world fractions.
+    pub parts: Vec<Vec<Ring>>,
 }
+
+pub type Ring = Vec<(f64, f64)>;
 
 /// Every area, parsed on first use; `main` forces it at startup. They cover the municipality with
 /// no gaps or overlaps.
 pub static AREAS: LazyLock<Vec<Area>> =
-    LazyLock::new(|| parse(include_str!("../assets/data/neighbourhoods.topojson")));
+    LazyLock::new(|| parse(include_str!("../assets/data/neighbourhoods/areas.topojson")));
 
 /// The name of the area that contains `world`; `None` outside Sofia municipality.
 pub fn area_name(world: (f64, f64)) -> Option<&'static str> {
@@ -29,14 +35,17 @@ pub fn area_name(world: (f64, f64)) -> Option<&'static str> {
 }
 
 impl Area {
+    pub fn rings(&self) -> impl Iterator<Item = &Ring> {
+        self.parts.iter().flatten()
+    }
+
     /// Even-odd over all rings, so holes and separate parts need no special case.
-    fn contains(&self, (x, y): (f64, f64)) -> bool {
+    pub fn contains(&self, (x, y): (f64, f64)) -> bool {
         if x < self.min.0 || x > self.max.0 || y < self.min.1 || y > self.max.1 {
             return false;
         }
         let crossings = self
-            .rings
-            .iter()
+            .rings()
             .flat_map(|ring| ring.windows(2))
             .filter(|w| {
                 let ((x1, y1), (x2, y2)) = (w[0], w[1]);
@@ -87,28 +96,34 @@ fn parse(text: &str) -> Vec<Area> {
         points
     };
 
+    let mut seen = HashMap::new();
     list(&file["objects"]["neighbourhoods"]["geometries"])
         .iter()
         .map(|geometry| {
-            let parts = list(&geometry["arcs"]);
-            let rings: Vec<Vec<(f64, f64)>> = match geometry["type"].as_str() {
-                Some("Polygon") => parts.iter().map(ring).collect(),
-                Some("MultiPolygon") => parts.iter().flat_map(list).map(ring).collect(),
+            let arcs = list(&geometry["arcs"]);
+            let part = |rings: &[Value]| rings.iter().map(ring).collect();
+            let parts: Vec<Vec<Ring>> = match geometry["type"].as_str() {
+                Some("Polygon") => vec![part(arcs)],
+                Some("MultiPolygon") => arcs.iter().map(|p| part(list(p))).collect(),
                 other => panic!("unexpected geometry {other:?}"),
             };
             let (mut min, mut max) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
-            for &(x, y) in rings.iter().flatten() {
+            for &(x, y) in parts.iter().flatten().flatten() {
                 min = (min.0.min(x), min.1.min(y));
                 max = (max.0.max(x), max.1.max(y));
             }
+            let name = geometry["properties"]["name"].as_str().expect("a name");
+            let nth = seen.entry(name).and_modify(|n| *n += 1).or_insert(1);
             Area {
-                name: geometry["properties"]["name"]
-                    .as_str()
-                    .expect("a name")
-                    .to_string(),
+                name: name.to_string(),
+                key: if *nth == 1 {
+                    name.to_string()
+                } else {
+                    format!("{name} ({nth})")
+                },
                 min,
                 max,
-                rings,
+                parts,
             }
         })
         .collect()
@@ -123,8 +138,8 @@ mod tests {
         assert_eq!(AREAS.len(), 312);
         for area in AREAS.iter() {
             assert!(!area.name.trim().is_empty());
-            assert!(!area.rings.is_empty(), "{}", area.name);
-            for ring in &area.rings {
+            assert!(area.rings().next().is_some(), "{}", area.name);
+            for ring in area.rings() {
                 assert!(ring.len() > 3, "{}", area.name);
                 assert_eq!(ring.first(), ring.last(), "{}", area.name);
             }

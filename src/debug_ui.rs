@@ -23,6 +23,7 @@ use osm_walker::style::{self, hex};
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 
+use crate::areas;
 use crate::label_draw::LabelFont;
 use crate::pixel;
 use crate::tile_overlay::{MAX_ON_SCREEN, TileCounts};
@@ -49,10 +50,11 @@ pub enum Page {
     Graph,
     Pathfind,
     Tiles,
+    Areas,
 }
 
 impl Page {
-    const ALL: [Page; 3] = [Page::Graph, Page::Pathfind, Page::Tiles];
+    const ALL: [Page; 4] = [Page::Graph, Page::Pathfind, Page::Tiles, Page::Areas];
 
     /// A page from its label, any case.
     pub fn parse(name: &str) -> Option<Page> {
@@ -66,6 +68,7 @@ impl Page {
             Page::Graph => "Graph",
             Page::Pathfind => "Pathfind",
             Page::Tiles => "Tiles",
+            Page::Areas => "Areas",
         }
     }
 }
@@ -80,6 +83,8 @@ pub struct Settings {
     pub pathfind: PathSettings,
     /// Whether the z14 tile state overlay is on.
     pub show_tiles: bool,
+    /// Whether the neighbourhoods are shown in place of the map's labels.
+    pub show_areas: bool,
     /// Whether the Filters row is open (on both pages).
     pub filters_open: bool,
 }
@@ -123,6 +128,7 @@ pub fn config_json(settings: &Settings) -> String {
     json["page"] = settings.page.label().into();
     json["show_graph"] = settings.show_graph.into();
     json["show_tiles"] = settings.show_tiles.into();
+    json["show_areas"] = settings.show_areas.into();
     json["filters_open"] = settings.filters_open.into();
     json["pathfind"] = filter_json(&settings.pathfind.filter);
     json["pathfind"]["snap_m"] = settings.pathfind.snap_m.into();
@@ -149,6 +155,7 @@ pub fn parse_config(text: &str) -> Settings {
     settings.page = Page::ALL.into_iter().find(page).unwrap_or_default();
     settings.show_graph = flag(&json["show_graph"], settings.show_graph);
     settings.show_tiles = flag(&json["show_tiles"], settings.show_tiles);
+    settings.show_areas = flag(&json["show_areas"], settings.show_areas);
     settings.filters_open = flag(&json["filters_open"], settings.filters_open);
     read_filter(&json, &mut settings.filter);
     let pathfind = &json["pathfind"];
@@ -181,7 +188,7 @@ pub enum End {
 #[derive(Default)]
 pub struct Pathfind {
     /// The point the next map click sets.
-    picking: Option<End>,
+    pub picking: Option<End>,
     /// Start and end as clicked, in world fractions.
     pub points: [Option<(f64, f64)>; 2],
     pub run: Option<Run>,
@@ -340,6 +347,10 @@ pub struct DebugUi {
     pub settings: Settings,
     /// The settings last read from or written to the config file.
     saved: Settings,
+    /// Whether changed settings go to the config file: not in the editor.
+    saves: bool,
+    /// How many neighbourhoods a new player finds closed, for the Areas page.
+    pub closed_areas: usize,
     /// Start and end as clicked, and the last pathfind result, for drawing on the map.
     pub pathfind: Pathfind,
     /// "Load visible z14" was pressed and not yet taken.
@@ -367,6 +378,8 @@ impl DebugUi {
             open: false,
             settings,
             saved: settings,
+            saves: true,
+            closed_areas: 0,
             pathfind: Pathfind::default(),
             load_visible: false,
             scroll: 0.0,
@@ -378,11 +391,28 @@ impl DebugUi {
         }
     }
 
+    /// As `load`, but with every display on the map off and never saved, for the editor.
+    pub fn for_editor() -> Self {
+        let mut ui = DebugUi::load();
+        ui.saves = false;
+        ui.hide_all();
+        ui
+    }
+
     /// Opens the window on `page` without saving it, for smoke UI screenshots.
     pub fn open_on(&mut self, page: Page) {
         self.open = true;
         self.settings.page = page;
-        self.saved.page = page;
+        self.settings.show_areas |= page == Page::Areas;
+        self.saved = self.settings;
+    }
+
+    /// Turns every display on the map off and clears the pathfind.
+    pub fn hide_all(&mut self) {
+        self.settings.show_graph = false;
+        self.settings.show_tiles = false;
+        self.settings.show_areas = false;
+        self.pathfind.clear_all();
     }
 
     /// Whether the Tiles page, which shows `TileCounts`, is on screen.
@@ -455,12 +485,12 @@ impl DebugUi {
         tiles: &TileCounts,
         font: &LabelFont,
         chrome: Chrome,
+        screen: Vec2,
         input: Input,
         wheel: f32,
     ) {
         self.type_into_field();
         self.tip = None;
-        let screen = vec2(screen_width(), screen_height());
 
         if !self.open {
             self.rect = chrome.pill;
@@ -477,7 +507,7 @@ impl DebugUi {
             );
         }
 
-        if self.settings != self.saved {
+        if self.saves && self.settings != self.saved {
             self.saved = self.settings;
             if let Err(error) = std::fs::write(CONFIG_PATH, config_json(&self.settings)) {
                 eprintln!("could not save {CONFIG_PATH}: {error}");
@@ -535,10 +565,7 @@ impl DebugUi {
         self.scroll = self.scroll.clamp(0.0, (body_h - clip.h).max(0.0));
 
         if font.is_some() {
-            let dpi = miniquad::window::dpi_scale();
-            let gl = unsafe { get_internal_gl() };
-            let [x, y, w, h] = [clip.x, clip.y, clip.w, clip.h].map(|v| (v * dpi) as i32);
-            gl.quad_gl.scissor(Some((x, y, w, h)));
+            ui::scissor(Some(clip));
         }
         let start = Rect::new(inner.x, body_top - self.scroll, inner.w, 0.0);
         let mut col = Column::new(start, clip, input, font, measure);
@@ -556,11 +583,12 @@ impl DebugUi {
                 let by_pathfind = pathfind.requested.len();
                 self.load_visible |= tiles_page(&mut col, settings, tiles, by_pathfind);
             }
+            Page::Areas => areas_page(&mut col, settings, self.closed_areas),
         }
         self.content_h = col.y - start.y + (body_top - rect.y) + PAD;
 
         if font.is_some() {
-            unsafe { get_internal_gl() }.quad_gl.scissor(None);
+            ui::scissor(None);
         }
         self.tip = head.tooltip.or(col.tooltip);
         let controls = head.controls.iter().chain(&col.controls);
@@ -718,7 +746,11 @@ fn pathfind_page(
         let saved = field_text(field, &settings.pathfind);
         let typed = focus.as_ref().filter(|(f, _)| *f == field);
         let shown = typed.map_or(&saved, |(_, text)| text);
-        if col.field(r, shown, typed.is_some()) {
+        let caret = typed.map(|(_, text)| ui::Caret {
+            at: text.len(),
+            shown: true,
+        });
+        if col.field(r, shown, caret) {
             *focus = Some((field, saved));
         }
         x += FIELD_W + 4.0;
@@ -846,6 +878,20 @@ fn tiles_page(
     }
 }
 
+fn areas_page(col: &mut Column, settings: &mut Settings, closed: usize) {
+    col.switch_row("Show neighbourhoods", &mut settings.show_areas);
+    col.gap(12.0);
+    let open = (areas::count() - closed).to_string();
+    dot_line(col, style::TEXT_SUBTLE, true, "Open from the start", &open);
+    let r = col.take(20.0);
+    let cy = r.y + r.h / 2.0;
+    if col.font.is_some() {
+        ui::icon(Icon::Lock, vec2(r.x + 4.0, cy - 1.0), hex(style::TEXT));
+    }
+    col.text("With unlock conditions", r.x + 16.0, cy, body(style::TEXT));
+    col.text_right(&closed.to_string(), r.right(), cy, body(style::TEXT_MUTED));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -930,6 +976,7 @@ mod tests {
     fn every_page_lays_out_inside_the_window() {
         let mut cases = vec![(Page::Graph, 0, false, Some(12))];
         cases.extend([Some(0), Some(1), None].map(|n| (Page::Tiles, 0, false, n)));
+        cases.push((Page::Areas, 0, false, None));
         for points in 0..=2 {
             cases.extend([false, true].map(|run| (Page::Pathfind, points, run, Some(12))));
         }
@@ -1163,6 +1210,7 @@ mod tests {
 
         settings.page = Page::Tiles;
         settings.show_tiles = true;
+        settings.show_areas = true;
         let text = config_json(&settings);
         assert!(text.contains("\"page\": \"Tiles\""), "{text}");
         assert!(text.contains("\"show_tiles\": true"), "{text}");
@@ -1568,8 +1616,8 @@ mod tests {
         frame(&mut ui, filters.center(), true, 0.0);
         assert!(ui.settings.filters_open);
 
-        // The right third of the tabs is Tiles.
-        let tiles = vec2(tabs.right() - tabs.w / 6.0, tabs.center().y);
+        // The third of the four tabs is Tiles.
+        let tiles = vec2(tabs.x + tabs.w * 5.0 / 8.0, tabs.center().y);
         frame(&mut ui, tiles, true, 0.0);
         assert_eq!(ui.settings.page, Page::Tiles);
 

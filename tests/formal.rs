@@ -9,7 +9,9 @@ use osm_walker::cell::{Cell, NodeId, RoadClass, Way, node_id};
 use osm_walker::graph::{StreetGraph, closest_point, distance_m, node_world};
 use osm_walker::mesh::GraphFilter;
 use osm_walker::pathfind::{CellState, PathSettings, run_pathfind};
-use osm_walker::route::{MAX_SEARCH_NODES, Path, Snap, Stop, find_path, snap, snap_cells};
+use osm_walker::route::{
+    MAX_SEARCH_NODES, Path, Snap, Stop, find_path, find_path_avoiding, snap, snap_cells,
+};
 use osm_walker::walker::{self, State, Walker};
 use osm_walker::{TileId, world_fraction, world_lat_lon};
 
@@ -288,10 +290,12 @@ fn check_snap(
     got
 }
 
-/// Checks one `find_path` result against oracles written from the graph alone.
+/// Checks one `find_path` result against oracles written from the graph alone: it starts at
+/// `seeds` and moves along `edges` only.
 fn check_path(
     graph: &StreetGraph,
     edges: &HashSet<(NodeId, NodeId)>,
+    seeds: &[NodeId],
     from: &Snap,
     to: &Snap,
     path: &Path,
@@ -306,7 +310,6 @@ fn check_path(
         .collect();
     let node_of = |p: (f64, f64)| at_node[&(p.0.to_bits(), p.1.to_bits())];
     let (a, b) = from.edge;
-    let seeds = [a, b];
     let goals = [to.edge.0, to.edge.1];
     let ctx = format!("from {from:?} to {to:?}: {path:?}");
 
@@ -320,8 +323,8 @@ fn check_path(
 
     let expandable = |n: NodeId| graph.is_complete(n) || seeds.contains(&n);
     // Every node the search can settle, expanding only complete nodes and seeds, never goals.
-    let mut reach: HashSet<NodeId> = seeds.into_iter().collect();
-    let mut queue: VecDeque<NodeId> = seeds.into_iter().collect();
+    let mut reach: HashSet<NodeId> = seeds.iter().copied().collect();
+    let mut queue: VecDeque<NodeId> = seeds.iter().copied().collect();
     while let Some(n) = queue.pop_front() {
         if goals.contains(&n) || !expandable(n) {
             continue;
@@ -358,7 +361,7 @@ fn check_path(
             assert!(goals.contains(nodes.last().unwrap()), "{ctx}");
             // Dijkstra over the same moves, from both seeds to either goal.
             let mut cost: HashMap<NodeId, f64> = HashMap::new();
-            for s in seeds {
+            for &s in seeds {
                 let c = distance_m(from.at, node_world(s));
                 if cost.get(&s).is_none_or(|&old| c < old) {
                     cost.insert(s, c);
@@ -505,13 +508,14 @@ fn route_cases(loaded: &[TileId]) -> (usize, Outcomes) {
 
         for from in snaps.iter().flatten() {
             for to in snaps.iter().flatten() {
+                let seeds = [from.edge.0, from.edge.1];
                 let path = find_path(&graph, from, to, &filter, MAX_SEARCH_NODES);
-                check_path(&graph, &edges, from, to, &path, true);
+                check_path(&graph, &edges, &seeds, from, to, &path, true);
                 outcomes.count(from, to, &path);
                 cases += 1;
                 if rail_free {
                     let path = find_path(&graph, from, to, &filter, 2);
-                    check_path(&graph, &edges, from, to, &path, false);
+                    check_path(&graph, &edges, &seeds, from, to, &path, false);
                     outcomes.count(from, to, &path);
                     cases += 1;
                 }
@@ -528,6 +532,60 @@ fn assert_every_outcome(o: &Outcomes) {
         o.shortcut > 0 && o.arrived > 0 && o.incomplete > 0 && o.budget > 0 && o.unsnapped > 0,
         "an outcome never happened: {o:?}"
     );
+}
+
+/// Every set of closed nodes on a 3x3 grid of streets, every start and goal: the route is the
+/// shortest that never enters a closed node from an open one, and there is one whenever it can be.
+#[test]
+fn routes_never_enter_closed_nodes() {
+    let at = |i: i64| (X - 1000 + 300 * (i % 3), Y - 3000 + 300 * (i / 3));
+    let row = |y: i64| [at(3 * y), at(3 * y + 1), at(3 * y + 2)];
+    let column = |x: i64| [at(x), at(x + 3), at(x + 6)];
+    let mut graph = StreetGraph::default();
+    graph.add_cell(Cell {
+        places: Vec::new(),
+        tile: NW,
+        ways: (0..3)
+            .flat_map(|i| [way(PLAIN, &row(i)), way(PLAIN, &column(i))])
+            .collect(),
+    });
+    let filter = walker::filter();
+    let edges = allowed_edges(&graph, &filter);
+    let nodes: Vec<NodeId> = (0..9).map(|i| node_id(at(i).0, at(i).1)).collect();
+    let snaps: Vec<Snap> = nodes
+        .iter()
+        .map(|&n| snap(&graph, node_world(n), &filter, 1.0).unwrap())
+        .collect();
+
+    let (mut arrived, mut none) = (0, 0);
+    for mask in 0..1 << 9 {
+        let closed = |n: NodeId| {
+            let i = nodes.iter().position(|&other| other == n).unwrap();
+            mask >> i & 1 == 1
+        };
+        let moves: HashSet<_> = edges
+            .iter()
+            .copied()
+            .filter(|&(a, b)| closed(a) || !closed(b))
+            .collect();
+        for from in &snaps {
+            let mut seeds = vec![from.edge.0, from.edge.1];
+            // On the border of an area he only leaves it.
+            if seeds.iter().any(|&n| !closed(n)) {
+                seeds.retain(|&n| !closed(n));
+            }
+            for to in &snaps {
+                let path = find_path_avoiding(&graph, from, to, &filter, MAX_SEARCH_NODES, &closed);
+                check_path(&graph, &moves, &seeds, from, to, &path, true);
+                match path.stop {
+                    Stop::Arrived => arrived += 1,
+                    _ => none += 1,
+                }
+            }
+        }
+    }
+    assert!(arrived > 0 && none > 0);
+    println!("closed nodes: {arrived} routes, {none} with none");
 }
 
 #[test]

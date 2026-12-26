@@ -20,8 +20,9 @@ The app is one 800x600 (logical pixels) macroquad window (resizable). Everything
 - **Debug window**: debug builds only, top right, behind the "Debug" button. A tool for the maintainer; dense is fine, but it follows the same system.
 - **Esc menu**: window centre, only while open. The one surface that may dim the map, because the game is paused. Only it and the loading screen may cover the player.
 - **Loading screen**: the whole window at startup, until the player has spawned and the map around him is ready. No other chrome shows with it. It is opaque except in its 200 ms fade.
+- **Editor** (`cargo run editor`): the map left, the property panel right. The Debug button and the bottom line sit at the map's right edge, not the window's. Its parts are in `docs/editor-design-system.md`.
 
-Map labels slide under the chrome, like roads and buildings; never hide a label because chrome covers it, or it flickers while panning. So every chrome surface is opaque. A new chrome element adds its rect to `blocked` in `src/main.rs`, which keeps the edge goal marker clear of it, except the Esc menu and the loading screen, which lie over everything.
+Map labels slide under the chrome, like roads and buildings; never hide a label because chrome covers it, or it flickers while panning. While neighbourhoods are shown, the map's own labels are hidden. So every chrome surface is opaque. A new chrome element adds its rect to `blocked` in `src/main.rs`, which keeps the edge goal marker clear of it, except the Esc menu and the loading screen, which lie over everything.
 
 ## Focus
 

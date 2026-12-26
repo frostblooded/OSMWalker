@@ -23,6 +23,8 @@ pub struct Save {
     pub goal: Option<NodeId>,
     /// The share of the way to the goal behind him, 0 to 1.
     pub progress: f64,
+    /// Goals reached so far; they open neighbourhoods.
+    pub goals: u64,
 }
 
 impl Save {
@@ -33,8 +35,11 @@ impl Save {
 
 pub fn parse_save(text: &str) -> Save {
     let json: Value = serde_json::from_str(text).unwrap_or_default();
+    let money = json["money"].as_u64().unwrap_or(0);
     Save {
-        money: json["money"].as_u64().unwrap_or(0),
+        money,
+        // Saves from before it was counted: every goal earned the same.
+        goals: json["goals"].as_u64().unwrap_or(money / EARN),
         position: parse_position(&json["position"]),
         goal: json["goal"].as_u64().filter(|&goal| {
             // Off the map, the cells around it would be the whole world.
@@ -67,6 +72,7 @@ pub fn save_json(save: &Save) -> String {
         "position": position,
         "goal": save.goal,
         "progress": save.progress,
+        "goals": save.goals,
     });
     serde_json::to_string_pretty(&json).expect("plain JSON") + "\n"
 }
@@ -103,6 +109,7 @@ impl SaveFile {
         self.save.position = Some(walker.position());
         self.save.goal = walker.goal;
         self.save.progress = walker.progress();
+        self.save.goals = walker.locks.goals();
         if !self.writes || self.save == self.saved {
             return true;
         }
@@ -128,6 +135,7 @@ mod tests {
     fn money(money: u64) -> Save {
         Save {
             money,
+            goals: money / EARN,
             ..Save::default()
         }
     }
@@ -138,12 +146,16 @@ mod tests {
             position: Some(world_fraction(42.6977, 23.3219)),
             goal: Some(GOAL),
             progress: 0.375,
+            goals: 12,
         }
     }
 
     /// Latitude and longitude lose the last bits of a world fraction (well under a millimetre).
     fn assert_same(got: &Save, want: &Save) {
-        assert_eq!((got.money, got.goal), (want.money, want.goal));
+        assert_eq!(
+            (got.money, got.goal, got.goals),
+            (want.money, want.goal, want.goals)
+        );
         assert_eq!(got.progress, want.progress);
         assert_eq!(got.position.is_some(), want.position.is_some());
         if let (Some(got), Some(want)) = (got.position, want.position) {
@@ -154,7 +166,7 @@ mod tests {
 
     #[test]
     fn save_round_trips_with_every_key() {
-        let empty = "{\n  \"goal\": null,\n  \"money\": 120,\n  \"position\": null,\n  \
+        let empty = "{\n  \"goal\": null,\n  \"goals\": 12,\n  \"money\": 120,\n  \"position\": null,\n  \
                      \"progress\": 0.0\n}\n";
         assert_eq!(save_json(&money(120)), empty);
         assert_eq!(parse_save(empty), money(120));
@@ -225,10 +237,10 @@ mod tests {
     fn earn_adds_ten_and_saturates() {
         let mut save = money(120);
         save.earn();
-        assert_eq!(save, money(130));
+        assert_eq!(save.money, 130);
         let mut rich = money(u64::MAX - 3);
         rich.earn();
-        assert_eq!(rich, money(u64::MAX));
+        assert_eq!(rich.money, u64::MAX);
     }
 
     #[test]
@@ -245,6 +257,7 @@ mod tests {
             position: Some(node_world(node)),
             goal,
             progress: 0.0,
+            goals: 0,
         };
 
         let mut file = SaveFile::load(&path, true);

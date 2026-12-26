@@ -26,7 +26,7 @@ All values are in logical pixels at the 800x600 window; Windows' display scale m
 | `PATH_ROUTE` | `#00796b` | Pathfind route, complete |
 | `PATH_PARTIAL` | `#ef6c00` | Pathfind route, partial |
 
-Debug overlay colours (`GRAPH_*`, `TILE_*`) and Carto colours are not chrome and stay as they are. Chrome never uses a Carto colour.
+Debug overlay colours (`GRAPH_*`, `TILE_*`, `AREA_COLORS`) and Carto colours are not chrome and stay as they are. Chrome never uses a Carto colour.
 
 ## Type
 
@@ -34,9 +34,9 @@ Noto Sans, bundled in `assets/fonts/` in three weights: Regular, SemiBold and Bo
 
 | Style | Size | Weight | Use |
 |---|---|---|---|
-| Title | 17 | SemiBold (goal name), Bold (money, "+10 €") | Goal name, money, reward |
-| Body | 13 | Regular; SemiBold for the window title, the selected tab, the route distance and "Arrived" | Controls, "near" and "in", route distance and time, debug values, menu rows, the loading screen's error |
-| Caption | 11 | Regular; SemiBold uppercase with 0.06 em tracking for section headings | Section headings, FPS and zoom, attribution, the Esc menu's save line (SemiBold when a save failed), the loading screen's tile count |
+| Title | 17 | SemiBold (goal name), Bold (money, "+10 €", area names) | Goal name, money, reward, area names |
+| Body | 13 | Regular; SemiBold for the window title, the selected tab, the route distance, "Arrived" and area names | Controls, "near" and "in", route distance and time, debug values, menu rows, the loading screen's error |
+| Caption | 11 | Regular; SemiBold, uppercase with 0.06 em tracking for section headings, plain for small area names and their numbers | Section headings, FPS and zoom, attribution, the Esc menu's save line (SemiBold when a save failed), the loading screen's tile count |
 
 Numbers that change (distances, FPS, counts, coordinates) use the same advance for every digit where the font allows; at least their right edge stays put (except the money, which keeps its left edge, and the centred Esc menu save line and loading screen tile count).
 
@@ -111,7 +111,7 @@ A button that would do nothing is hidden, not disabled. In a row, the button tha
 
 **Status dot.** 8x8 circle before a value (pathfind start and end status).
 
-**Hover card.** A Card with Body text: title SemiBold `TEXT`, rows `TEXT_MUTED`, placed by the cursor as now.
+**Hover card.** A Card with Body text: title SemiBold `TEXT`, rows `TEXT_MUTED`, placed by the cursor as now. An area's card has a section heading and rows with the number right-aligned; it takes at most half the map's height and ends with "and N more".
 
 **Tooltip.** `TEXT` box, radius 6, 24 high, padding 8 sideways, Body `SURFACE` text, no shadow. 4 from the bar or the icon button it names, centred on it, kept 4 inside the window. One at a time.
 
@@ -127,11 +127,11 @@ A button that would do nothing is hidden, not disabled. In a row, the button tha
 
 On arrival it opens to 72 high in 0.2 s, tinted `ACCENT_TINT`, with a check, "Arrived" and "+10 €" on the second row, while the money's digits roll for 0.7 s. After 1.2 s it closes in 0.15 s on the next goal. The space it opens into stays reserved.
 
-**Debug window** (top right, 12 in, 300 wide, height fits its content; it starts 8 under the opened bar, y 92, when they share columns): a Card. Header row: "Debug" Body SemiBold and a close icon button. Then the page segmented control (Graph, Pathfind, Tiles). Then the page, sections 12 apart. Every checkbox of the old window is a switch row. Filter sections (Levels, Classes, Paths with All/None buttons) sit in a collapsible "Filters" row on the Graph and Pathfind pages. The Debug corner pill is hidden while the window is open.
+**Debug window** (top right, 12 in, 300 wide, height fits its content; it starts 8 under the opened bar, y 92, when they share columns): a Card. Header row: "Debug" Body SemiBold and a close icon button. Then the page segmented control (Graph, Pathfind, Tiles, Areas). Then the page, sections 12 apart. Every checkbox of the old window is a switch row. Filter sections (Levels, Classes, Paths with All/None buttons) sit in a collapsible "Filters" row on the Graph and Pathfind pages. The Debug corner pill is hidden while the window is open.
 
 ## Map marks
 
-All marks keep their pixel size at every zoom. The loading screen draws the player, route and goal on `SURFACE` in the same sizes, without the casing; there `ACCENT` is the way walked and `HAIRLINE` the way left.
+All marks but area names keep their pixel size at every zoom. The loading screen draws the player, route and goal on `SURFACE` in the same sizes, without the casing; there `ACCENT` is the way walked and `HAIRLINE` the way left.
 
 - **Player:** halo circle r 18 `ACCENT` at 28%, white circle r 10, `ACCENT` circle r 7.
 - **Walk route:** white casing 9 wide under an `ACCENT` line 5 wide, round joins and caps.
@@ -139,5 +139,6 @@ All marks keep their pixel size at every zoom. The loading screen draws the play
 - **Edge goal marker:** replaces the goal ring while any part of the goal ring is off screen or under chrome. White circle r 11, `TEXT` circle r 7, white centre r 3, and an `ACCENT` wedge (tip 21 from the centre, base 20 wide at 6) with a 1.5 white casing, pointing at the goal. It sits on the line from the window centre to the goal, as far out as its 56x56 box stays in the window, clear of all chrome and no farther than the goal. Hidden when that is under 48 from the centre, or when Path is off. Not clickable.
 - **Pathfind route:** white casing 7 under a 4 wide line, `PATH_ROUTE`, or `PATH_PARTIAL` while partial.
 - **Pathfind start and end:** white circle r 7 with a 3 wide ring in `PATH_START` or `PATH_END`; snap points are 3 r dots in the same colour with a white 1 px edge.
+- **Area name** (the debug window's Areas page and the editor, instead of the map's labels): see [`editor-design-system.md`](editor-design-system.md#areas-on-the-map).
 
-**Order, bottom to top:** map, line labels (street names), walk route, point labels (places, water, parks, POIs), debug tile and graph overlays, goal ring or edge marker, debug pathfind, hover card, player, chrome, tooltips, loading screen, scrim, Esc menu.
+**Order, bottom to top:** map, area tones, line labels (street names), walk route, point labels (places, water, parks, POIs), debug tile and graph overlays, area names, goal ring or edge marker, debug pathfind, hover card, player, chrome, tooltips, loading screen, scrim, Esc menu.

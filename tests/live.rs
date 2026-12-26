@@ -57,7 +57,12 @@ struct App {
 
 impl App {
     fn start(dir: &Path, env: &[(&str, &str)]) -> App {
+        Self::start_with(&[], dir, env)
+    }
+
+    fn start_with(args: &[&str], dir: &Path, env: &[(&str, &str)]) -> App {
         let mut child = Command::new(env!("CARGO_BIN_EXE_osm_walker"))
+            .args(args)
             .current_dir(dir)
             .env_remove("OSM_WALKER_SMOKE_SCREENSHOT")
             .env_remove("OSM_WALKER_BENCH")
@@ -498,7 +503,7 @@ fn whole_save(text: &str) -> Option<(u64, (f64, f64), Option<u64>)> {
         return None;
     };
     let goal = json["goal"].as_u64();
-    let whole = keys == ["goal", "money", "position", "progress"]
+    let whole = keys == ["goal", "goals", "money", "position", "progress"]
         && (goal.is_some() || json["goal"].is_null())
         && (0.0..=1.0).contains(&json["progress"].as_f64()?)
         && text.starts_with("{\n  \"goal\": ")
@@ -991,12 +996,13 @@ fn post_to_window(pid: u32, messages: &[(u32, usize, i32)]) {
         ) -> isize;
     }
 
-    let title: Vec<u16> = "OSM Walker\0".encode_utf16().collect();
+    // The game and the editor have titles of their own.
+    let class: Vec<u16> = "MINIQUADAPP\0".encode_utf16().collect();
     let find = || {
         let mut window = null_mut();
         loop {
-            // SAFETY: `title` is NUL-terminated and outlives the call; null means any.
-            window = unsafe { FindWindowExW(null_mut(), window, null(), title.as_ptr()) };
+            // SAFETY: `class` is NUL-terminated and outlives the call; null means any.
+            window = unsafe { FindWindowExW(null_mut(), window, class.as_ptr(), null()) };
             let mut owner = 0;
             // SAFETY: `owner` is a valid u32 to write to; a stale handle only fails the call.
             unsafe { GetWindowThreadProcessId(window, &mut owner) };
@@ -1144,7 +1150,7 @@ fn debug_window_tabs_and_number_field_keys() {
     click_window(pid, (766, 16));
     assert_eq!(read(), None, "opening the window wrote the config");
     // The Pathfind tab.
-    click_window(pid, (638, 156));
+    click_window(pid, (604, 156));
     let text = read().expect("a tab click saves the page");
     assert!(text.contains("\"page\": \"Pathfind\""), "{text}");
     assert_eq!(snap(&text), Some(25.0));
@@ -1179,7 +1185,7 @@ fn debug_window_tabs_and_number_field_keys() {
 
     // Set start, then Esc: the pick is cancelled and no menu opens, so the Graph tab works at once.
     let on_page = |page: &str| read().unwrap().contains(&format!("\"page\": \"{page}\""));
-    let (graph_tab, pathfind_tab) = ((546, 156), (638, 156));
+    let (graph_tab, pathfind_tab) = ((536, 156), (604, 156));
     click_window(pid, (530, 218));
     press_key(pid, ESC.0, ESC.1);
     click_window(pid, graph_tab);
@@ -1191,6 +1197,87 @@ fn debug_window_tabs_and_number_field_keys() {
     click_window(pid, graph_tab);
     assert!(on_page("Pathfind"), "Esc did not cancel the pick");
     app.assert_running();
+}
+
+/// The editor at work: Neighbourhoods mode, a click on an area, a new condition, a number typed at
+/// the text cursor, all saved at once to the conditions file and to no other.
+#[cfg(windows)]
+#[test]
+fn the_editor_saves_the_conditions_of_the_clicked_area() {
+    if !window_tests_enabled() {
+        return;
+    }
+    let dir = fresh_dir("editor");
+    let file = dir.join("conditions.json");
+    let env = [("OSM_WALKER_CONDITIONS", file.to_str().unwrap())];
+    let app = App::start_with(&["editor"], &dir, &env);
+    app.wait_for("editor opened");
+    let pid = app.child.id();
+    let goals = || -> Vec<(String, Vec<u64>)> {
+        let Ok(text) = std::fs::read_to_string(&file) else {
+            return Vec::new();
+        };
+        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let areas = json.as_object().unwrap().iter();
+        let of = |area: &serde_json::Value| {
+            let list = area["conditions"].as_array().unwrap().iter();
+            list.map(|c| c["goals"].as_u64().unwrap()).collect()
+        };
+        areas.map(|(key, area)| (key.clone(), of(area))).collect()
+    };
+    let centre = |list: &[u64]| vec![("Център".to_string(), list.to_vec())];
+
+    // The map's middle, then the panel's right part; the window is 1280x720, the panel 300 wide.
+    let (map, add, field) = ((490, 360), (1130, 154), (1184, 154));
+    click_window(pid, map);
+    click_window(pid, add);
+    assert!(goals().is_empty(), "edited in mode None");
+    // The dropdown and its second row.
+    click_window(pid, (1170, 26));
+    click_window(pid, (1170, 90));
+    click_window(pid, map);
+    click_window(pid, add);
+    assert_eq!(goals(), centre(&[0]), "a new condition starts at 0");
+
+    // Left of the 0, so typing 1 gives 10.
+    click_window(pid, field);
+    type_chars(pid, "1");
+    press_key(pid, 0x0d, 0x1c);
+    assert_eq!(goals(), centre(&[10]));
+    // Esc takes typing back; an area stays selected.
+    click_window(pid, field);
+    type_chars(pid, "7");
+    press_key(pid, ESC.0, ESC.1);
+    assert_eq!(goals(), centre(&[10]));
+    // "Add element" moved down by the first one; closing the window keeps what is typed.
+    click_window(pid, (add.0, add.1 + 36));
+    click_window(pid, (field.0, field.1 + 32));
+    type_chars(pid, "2");
+    assert!(app.close().success());
+    assert_eq!(goals(), centre(&[10, 20]));
+
+    let mut files: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    files.sort();
+    assert_eq!(files, ["cache", "conditions.json"]);
+
+    // The remove button takes the only condition of an area away, and with it the area.
+    std::fs::write(
+        &file,
+        r#"{"Център": {"conditions": [{"type": "goals_completed", "goals": 3}]}}"#,
+    )
+    .unwrap();
+    let app = App::start_with(&["editor"], &dir, &env);
+    app.wait_for("editor opened");
+    let pid = app.child.id();
+    click_window(pid, (1170, 26));
+    click_window(pid, (1170, 90));
+    click_window(pid, map);
+    click_window(pid, (1246, 154));
+    assert!(goals().is_empty());
+    assert!(app.close().success());
 }
 
 /// Clicks on the bar's icons save both settings: Follow toggles the camera, Path the route; clicks

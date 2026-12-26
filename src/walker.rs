@@ -3,8 +3,10 @@
 //! and on arrival picks the next goal. Rail edges are never walked.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use crate::cell::{NodeId, RoadClass};
+use crate::conditions::Locks;
 use crate::graph::{StreetGraph, closest_point, distance_m, node_world};
 use crate::mesh::GraphFilter;
 use crate::neighbourhoods::area_name;
@@ -52,6 +54,26 @@ pub fn pick_goal_in(
 ) -> Option<NodeId> {
     nodes.retain(|&n| n != from && walkable(graph, n));
     (!nodes.is_empty()).then(|| nodes[r % nodes.len()])
+}
+
+/// The nodes he can walk to from `from` over loaded streets without entering a closed area, those
+/// inside one left out: picking among them never gives a goal behind a closed area.
+pub fn open_nodes(graph: &StreetGraph, from: NodeId, locks: &Locks) -> Vec<NodeId> {
+    let mut seen = HashSet::from([from]);
+    let mut nodes = vec![from];
+    let mut next = 0;
+    while next < nodes.len() {
+        let id = nodes[next];
+        for (n, _, class) in graph.links(id) {
+            let enters = locks.is_closed(n) && !locks.is_closed(id);
+            if class != RoadClass::Rail && !enters && seen.insert(n) {
+                nodes.push(n);
+            }
+        }
+        next += 1;
+    }
+    nodes.retain(|&n| !locks.is_closed(n));
+    nodes
 }
 
 /// The largest set of nodes joined by walkable links that has one of `near` in it. He spawns in it:
@@ -129,6 +151,8 @@ pub struct Walker {
     pub tile_limit: usize,
     /// True on exactly the `update` that reached the goal.
     pub arrived: bool,
+    /// The areas still closed to his goals and routes, and the goals he has reached.
+    pub locks: Rc<Locks>,
 }
 
 impl Walker {
@@ -143,7 +167,17 @@ impl Walker {
             progress_from: 0.0,
             tile_limit: TILE_LIMIT,
             arrived: false,
+            locks: Rc::default(),
         }
+    }
+
+    /// Takes `locks`, right after `new` or `resume`; a goal in a closed area is dropped.
+    pub fn set_locks(&mut self, graph: &StreetGraph, locks: Rc<Locks>) {
+        if self.goal.is_some_and(|goal| locks.is_closed(goal)) {
+            self.set_goal(graph, None, self.tile_limit);
+            self.state = State::Idle;
+        }
+        self.locks = locks;
     }
 
     /// Goes on from a save: standing at `position`, on his way to `goal` with `progress` of it
@@ -205,20 +239,22 @@ impl Walker {
         self.arrived = false;
         match &mut self.state {
             State::Idle => {}
-            State::Searching { loader, run } => match loader.step(graph, &state, run) {
-                Step::Wait => {}
-                Step::Fetch(tiles) => fetch = tiles,
-                Step::Done => {
-                    self.state = match run.path.take() {
-                        Some(path) if path.stop == Stop::Arrived => State::Walking {
-                            path,
-                            walked_m: 0.0,
-                        },
-                        // No route, budget, tile limit or a tile that failed twice.
-                        _ => State::Idle,
-                    };
+            State::Searching { loader, run } => {
+                match loader.step_avoiding(graph, &state, run, &|n| self.locks.is_closed(n)) {
+                    Step::Wait => {}
+                    Step::Fetch(tiles) => fetch = tiles,
+                    Step::Done => {
+                        self.state = match run.path.take() {
+                            Some(path) if path.stop == Stop::Arrived => State::Walking {
+                                path,
+                                walked_m: 0.0,
+                            },
+                            // No route, budget, tile limit or a tile that failed twice.
+                            _ => State::Idle,
+                        };
+                    }
                 }
-            },
+            }
             State::Walking { path, walked_m } => {
                 *walked_m += SPEED_MPS * dt;
                 if *walked_m >= path.length_m {
@@ -226,6 +262,8 @@ impl Walker {
                     self.stands = node_world(self.at);
                     self.state = State::Idle;
                     self.arrived = true;
+                    // Before the next pick, so what this goal opens counts at once.
+                    self.locks.goal_reached();
                 }
             }
         }
@@ -421,6 +459,7 @@ pub fn time_text(m: f64) -> String {
 mod tests {
     use super::*;
     use crate::cell::{Cell, Place, Way, node_id};
+    use crate::conditions::Condition;
 
     const CELL: TileId = TileId {
         z: 14,
@@ -510,6 +549,57 @@ mod tests {
         let lone = graph_of(vec![(CELL, vec![way(RoadClass::Rail, "", vec![a, b])])]);
         assert_eq!(pick_goal(&alone, b, 3), Some(a));
         assert_eq!(pick_goal(&lone, a, 0), None);
+    }
+
+    #[test]
+    fn a_closed_area_is_no_goal_until_enough_goals_open_it() {
+        // One street through several of Sofia's areas; the one at its end is closed at first.
+        let street: Vec<NodeId> = (1..40).map(|i| at(100 * i, 3000)).collect();
+        let graph = graph_of(vec![(
+            CELL,
+            vec![way(RoadClass::Minor, "", street.clone())],
+        )]);
+        let area = |n: NodeId| {
+            let mut areas = crate::neighbourhoods::AREAS.iter();
+            areas.find(|area| area.contains(node_world(n))).unwrap()
+        };
+        let (first, last) = (street[0], street[street.len() - 1]);
+        let conditions = [(area(last).key.clone(), vec![Condition::GoalsCompleted(1)])];
+        let locks = Rc::new(Locks::new(&conditions.into(), 0));
+        let closed = street.iter().position(|&n| locks.is_closed(n)).unwrap();
+        assert!(closed > 1 && locks.is_closed(last) && locks.any_closed());
+        assert_eq!(open_nodes(&graph, first, &locks), street[..closed]);
+        // From inside he may walk out.
+        assert!(open_nodes(&graph, last, &locks).contains(&first));
+
+        // A saved goal in a closed area is dropped, an open one kept.
+        let resumed = |goal| {
+            let mut walker = Walker::resume(&graph, node_world(first), Some(goal), 0.0).unwrap();
+            walker.set_locks(&graph, locks.clone());
+            walker
+        };
+        let mut walker = resumed(last);
+        assert_eq!(walker.goal, None);
+        assert!(matches!(walker.state, State::Idle));
+        assert_eq!(resumed(street[1]).goal, Some(street[1]));
+
+        // Picked anyway, it has no route.
+        walker.update(&graph, only_cell, 0.0, |_, _| Some(last));
+        walker.update(&graph, only_cell, 0.0, |_, _| None);
+        assert!(!matches!(walker.state, State::Walking { .. }));
+
+        // The first goal he reaches opens it, in time for the next pick.
+        let mut walker = resumed(street[1]);
+        let mut picks = Vec::new();
+        for _ in 0..3 {
+            walker.update(&graph, only_cell, 1000.0, |graph, from| {
+                picks = open_nodes(graph, from, &locks);
+                Some(last)
+            });
+        }
+        assert_eq!((locks.goals(), locks.any_closed()), (1, false));
+        assert_eq!(picks.len(), street.len());
+        assert_eq!(walker.goal, Some(last));
     }
 
     #[test]

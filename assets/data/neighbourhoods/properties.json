@@ -1,0 +1,10 @@
+{
+  "ж.к. Бъкстон": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  }
+}

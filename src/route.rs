@@ -54,6 +54,7 @@ pub fn plan_route(graph: &StreetGraph, from: NodeId, goal: NodeId, max_nodes: us
         &GraphFilter::default(),
         max_nodes,
         false,
+        &|_| false,
     );
     Route {
         nodes,
@@ -132,6 +133,19 @@ pub fn find_path(
     filter: &GraphFilter,
     max_nodes: usize,
 ) -> Path {
+    find_path_avoiding(graph, from, to, filter, max_nodes, &|_| false)
+}
+
+/// `find_path` that never enters a node `closed` holds for; from inside such nodes it may walk on
+/// and out.
+pub fn find_path_avoiding(
+    graph: &StreetGraph,
+    from: &Snap,
+    to: &Snap,
+    filter: &GraphFilter,
+    max_nodes: usize,
+    closed: &dyn Fn(NodeId) -> bool,
+) -> Path {
     let (a, b) = from.edge;
     if to.edge == (a, b) || to.edge == (b, a) {
         return Path {
@@ -143,9 +157,16 @@ pub fn find_path(
         };
     }
 
-    let seeds = [a, b].map(|n| (n, distance_m(from.at, node_world(n))));
+    let mut seeds = vec![a, b];
+    if closed(a) != closed(b) {
+        seeds.retain(|&n| !closed(n));
+    }
+    let seed = |n| (n, distance_m(from.at, node_world(n)));
+    let seeds: Vec<_> = seeds.into_iter().map(seed).collect();
     let goals = [to.edge.0, to.edge.1];
-    let (nodes, stop) = search(graph, &seeds, to.at, &goals, filter, max_nodes, true);
+    let (nodes, stop) = search(
+        graph, &seeds, to.at, &goals, filter, max_nodes, true, closed,
+    );
     let mut points = Vec::new();
     if stop != Stop::NoRoute {
         points.push(from.at);
@@ -171,6 +192,7 @@ pub fn find_path(
 /// incomplete node (seeds excepted), or at the node closest to `goal_at` when the reachable graph
 /// or `max_nodes` runs out. With `seed_stops`, running dry after settling an incomplete seed
 /// ends there as Incomplete, since the way on may lie in its unloaded cells.
+#[allow(clippy::too_many_arguments)]
 fn search(
     graph: &StreetGraph,
     seeds: &[(NodeId, f64)],
@@ -179,6 +201,7 @@ fn search(
     filter: &GraphFilter,
     max_nodes: usize,
     seed_stops: bool,
+    closed: &dyn Fn(NodeId) -> bool,
 ) -> (Vec<NodeId>, Stop) {
     let h = |id: NodeId| distance_m(node_world(id), goal_at);
     let mut heap = BinaryHeap::new();
@@ -231,7 +254,7 @@ fn search(
         let at = node_world(id);
 
         for (n, level, class) in graph.links(id) {
-            if !filter.shows(level, class) {
+            if !filter.shows(level, class) || (closed(n) && !closed(id)) {
                 continue;
             }
             let c = base + distance_m(at, node_world(n));

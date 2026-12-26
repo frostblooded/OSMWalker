@@ -1,8 +1,51 @@
 # Game data files
 
-Facts about the world that the game loads, one file per subject. New data files go here.
+Everything the game is made of that is not code: places, rules, numbers, texts. It is the same for
+every player and committed to git. What belongs to one player (money, position, goals reached) never
+goes here: it all goes in the one save file, `save.json`.
 
-## `neighbourhoods.topojson`
+## Structure
+
+```
+assets/data/
+  <class>/              one folder per kind of thing, plural snake_case, named like its Rust type
+    properties.json     what we decide about each thing; written by the editor or by hand
+    <source>.<ext>      imported data, one file per source, never edited by hand
+```
+
+Rules for every data file, old and new:
+
+1. **One folder per class.** A new kind of thing (shops, orders, characters) gets its own folder. A
+   new property of an existing thing goes in that thing's `properties.json`, not in a new file.
+2. **`properties.json` maps a thing's id to its properties**, each under its own name:
+   `{"Център": {"conditions": [{"type": "goals_completed", "goals": 5}]}}`. A thing with nothing set
+   is left out.
+3. **A value lives inside the thing that owns it.** A neighbourhood's conditions are in the
+   neighbourhood. A value that several things share is a class of its own: it gets a folder, and the
+   others name it by id.
+4. **A value that can be of several types is an object with a `type`**, which is a variant of a Rust
+   enum. Lists are JSON arrays, also with one element.
+5. **Files must merge well in git:** JSON, pretty-printed, one value per line, keys sorted, a
+   newline at the end. Saving without a change must give the same bytes.
+6. **Ids never change** once other data or a save names them.
+7. **Imported data stays apart from decisions**, so importing it again never loses our work. Say in
+   this README where it came from and how it was made.
+8. **One Rust module reads and writes a file.** A missing file means nothing is set. A broken or
+   unknown value is an error, never skipped, so that the editor can't save over it.
+9. **When single things grow large** (a character with dialogue, a quest), that class uses one file
+   per thing, `<class>/<id>.json`, with the thing's properties at the top level, instead of
+   `properties.json`.
+
+## `neighbourhoods/properties.json`
+
+By area: its name, with " (2)" on the second area of the same name.
+
+- `conditions`: the area is closed to the player until all of them are met. `goals_completed`: he
+  has reached at least `goals` goals.
+
+`src/conditions.rs` reads and writes it; `cargo run editor` edits it.
+
+## `neighbourhoods/areas.topojson`
 
 312 areas that cover all of Sofia municipality with no gaps and no overlaps: neighbourhoods, housing
 estates, industrial zones, parks, villa zones, towns and villages with their land. Each has a `name`

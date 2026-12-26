@@ -303,9 +303,18 @@ pub fn segmented(
     }
 }
 
+/// The focused field's text cursor.
+#[derive(Clone, Copy)]
+pub struct Caret {
+    /// How many characters are left of it.
+    pub at: usize,
+    /// False in the off half of a blink.
+    pub shown: bool,
+}
+
 /// A number field: right-aligned value, a caret when focused.
-pub fn number_field(font: &LabelFont, r: Rect, value: &str, focused: bool) {
-    let border = if focused {
+pub fn number_field(font: &LabelFont, r: Rect, value: &str, caret: Option<Caret>) {
+    let border = if caret.is_some() {
         style::ACCENT
     } else {
         style::CONTROL_BORDER
@@ -313,9 +322,10 @@ pub fn number_field(font: &LabelFont, r: Rect, value: &str, focused: bool) {
     bordered(r, CONTROL_RADIUS, hex(style::SURFACE), border);
     let right = r.right() - 8.0;
     text_right(font, value, right, r.y + r.h / 2.0, body(style::TEXT));
-    if focused {
-        let c = pixel::round_rect(Rect::new(right + 1.0, r.y + 7.0, 1.0, r.h - 14.0));
-        draw_rectangle(c.x, c.y, pixel::hairline(), c.h, hex(style::TEXT));
+    if let Some(Caret { at, .. }) = caret.filter(|caret| caret.shown) {
+        let x = right - font.measure(&value[at..], BODY, Weight::Regular);
+        let c = pixel::round_rect(Rect::new(x + 0.5, r.y + 6.0, 1.5, r.h - 12.0));
+        draw_rectangle(c.x, c.y, c.w, c.h, hex(style::TEXT));
     }
 }
 
@@ -347,6 +357,8 @@ pub enum Icon {
     Follow,
     Path,
     Check,
+    /// A closed padlock, 10x12.
+    Lock,
 }
 
 pub fn icon(icon: Icon, c: Vec2, color: Color) {
@@ -389,6 +401,12 @@ pub fn icon(icon: Icon, c: Vec2, color: Color) {
         Icon::Check => {
             line(-3.5, 0.0, -1.0, 2.5);
             line(-1.0, 2.5, 3.5, -2.5);
+        }
+        Icon::Lock => {
+            rounded_rect(Rect::new(c.x - 5.0, c.y - 1.0, 10.0, 7.0), 1.5, color);
+            line(-3.0, -1.0, -3.0, -3.0);
+            line(3.0, -1.0, 3.0, -3.0);
+            draw_arc(c.x, c.y - 3.0, 16, 2.25, 180.0, 1.5, 180.0, color);
         }
     }
 }
@@ -723,6 +741,16 @@ pub enum Control {
     Segmented,
 }
 
+/// Draws only inside `clip` until called with `None`.
+pub fn scissor(clip: Option<Rect>) {
+    let dpi = miniquad::window::dpi_scale();
+    let clip = clip.map(|r| {
+        let [x, y, w, h] = [r.x, r.y, r.w, r.h].map(|v| (v * dpi) as i32);
+        (x, y, w, h)
+    });
+    unsafe { get_internal_gl() }.quad_gl.scissor(clip);
+}
+
 /// Immediate-mode vertical layout: each call takes the next rect down, draws it (when `font` is
 /// set) and says whether it was pressed. With `font` `None` it only lays out, for tests.
 pub struct Column<'a> {
@@ -934,10 +962,10 @@ impl<'a> Column<'a> {
     }
 
     /// A number field at `r`; true when pressed.
-    pub fn field(&mut self, r: Rect, value: &str, focused: bool) -> bool {
+    pub fn field(&mut self, r: Rect, value: &str, caret: Option<Caret>) -> bool {
         self.controls.push((r, Control::Field));
         if let Some(font) = self.font {
-            number_field(font, r, value, focused);
+            number_field(font, r, value, caret);
         }
         self.pressed(r)
     }

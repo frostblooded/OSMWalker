@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 
+use crate::cell::NodeId;
 use crate::graph::{self, StreetGraph};
 use crate::mesh::GraphFilter;
 use crate::route::{self, MAX_SEARCH_NODES, Path, Snap, Stop};
@@ -127,10 +128,21 @@ impl Loader {
         state: impl Fn(TileId) -> CellState,
         run: &mut Run,
     ) -> Step {
+        self.step_avoiding(graph, state, run, &|_| false)
+    }
+
+    /// `step` with a route that never enters a node `closed` holds for.
+    pub fn step_avoiding(
+        &mut self,
+        graph: &StreetGraph,
+        state: impl Fn(TileId) -> CellState,
+        run: &mut Run,
+        closed: &dyn Fn(NodeId) -> bool,
+    ) -> Step {
         if self.waiting.iter().any(|&t| state(t) == CellState::Loading) {
             return Step::Wait;
         }
-        *run = run_pathfind(graph, &self.settings, self.points.map(Some));
+        *run = run_avoiding(graph, &self.settings, self.points.map(Some), closed);
 
         let mut missing: Vec<TileId> = match &run.path {
             None => {
@@ -204,6 +216,15 @@ pub fn run_pathfind(
     settings: &PathSettings,
     points: [Option<(f64, f64)>; 2],
 ) -> Run {
+    run_avoiding(graph, settings, points, &|_| false)
+}
+
+fn run_avoiding(
+    graph: &StreetGraph,
+    settings: &PathSettings,
+    points: [Option<(f64, f64)>; 2],
+    closed: &dyn Fn(NodeId) -> bool,
+) -> Run {
     let [Some(start), Some(end)] = points else {
         return Run {
             message: "Set start and end first".to_string(),
@@ -222,7 +243,14 @@ pub fn run_pathfind(
         };
     };
 
-    let path = route::find_path(graph, &from, &to, &settings.filter, MAX_SEARCH_NODES);
+    let path = route::find_path_avoiding(
+        graph,
+        &from,
+        &to,
+        &settings.filter,
+        MAX_SEARCH_NODES,
+        closed,
+    );
     let message = match path.stop {
         Stop::Arrived => String::new(),
         Stop::NoRoute => "No route between these points with the selected road types".to_string(),
