@@ -1,5 +1,2485 @@
 {
+  "7-ми 11-ти километър": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "Бивши казарми м. Смърдан": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "Бурновска Махала": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "Военна рампа": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ЖП ареал Подуяне": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ЖП ареал Централна гара": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "Жилищна Група - Зоопарк": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "Жилищна Група Южен Парк": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "Западен парк": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "Зоопарк": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "Летище София": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "Ловен Парк": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "Мах. Чемерник": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "Махала Бурнаска": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "Махала Велчева": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "Махала Вилите": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "Махала Джамбова": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "Махала Долна Календерова": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "Махала Календерова": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "Махала Кьосева": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "Махала Манов Камък": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "Махала Манчева": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "Махала Масова": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "Махала Новачка": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "Махала Попова": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "Махала Риджова": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "Махала Турмачка": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "Махала Чаршийска": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "НПЗ Изток": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "НПЗ Искър": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "НПЗ Средец": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "НПЗ Хаджи Димитър": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "Парк Бакърени Гробища": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "Парк Борисова Градина": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "Парк Ботаническа Градина": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "Парк Въртопо": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "Парк Гео Милев": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "Парк Малашевски Гробища": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "Промишлена зона Илиянци": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "Промишлена зона Хладилника": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "Резиденция Бояна": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "СПЗ Модерно предградие": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "СПЗ Слатина": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "Северен Парк": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "Трънска махала": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "Централни софийски гробища": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "Център": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "Южен парк": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Американски колеж": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Банкя": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Беликата": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Беловодски Път": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Бистрица": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Бояна": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Бранчовица": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Братковица": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Бункера": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Бяла нива": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Владая": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Врана - Герман": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Врана-Лозен Триъгълник": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Габаро Азмата": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Горна баня": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Градището": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Градоман": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Делино гумно": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Драгалевци Лифта": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Железница": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Зли камък": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Иваняне": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Калфин дол": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Килиите": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Киноцентъра": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Киноцентъра III част": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Китката": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Кокалянски ханчета": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Косанин дол": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Кречалница": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Къпина": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Ласка": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Ловджийска чешма": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Лозето": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Люлин": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Малинова Долина- Герена": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Малинова долина": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Мало Бучино": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Манастира": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Манастира (2)": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Манчов валог": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Милкова Кория": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Могилата": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Пасарелско Езеро": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Пресвета": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Приплат": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Радеви круши": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Ранова нива": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Русия": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Св. Митър": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Симеоново - Изток": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Симеоново - Север": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Симеоново - Юг": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Симеоново-Драгалевци": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Средни Рид": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Старата кория": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Терасите": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Терасите (2)": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Умни дол": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Хумни дол": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Целините": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Чатарлъка": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "в.з. Черния кос": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "гр. Банкя": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "гр. Бухово": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Банишора": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Белите брези": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Борово": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Ботунец": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Ботунец 2": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
   "ж.к. Бъкстон": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Връбница 1": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Връбница 2": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Гевгелийски": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Гео Милев": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Горубляне": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Гоце Делчев": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Градина": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Дианабад": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Дружба 1": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Дружба 2": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Дървеница": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Западен парк": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Захарна фабрика": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Зона Б-18": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Зона Б-19": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Зона Б-5": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Зона Б-5-3": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Иван Вазов": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Изгрев": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Изток": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Илинден": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Красна поляна 1": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Красна поляна 2": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Красна поляна 3": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Красно село": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Кремиковци": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Лагера": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Лев Толстой": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Левски В": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Левски Г": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Лозенец": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Люлин - център": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Люлин 1": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Люлин 10": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Люлин 2": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Люлин 3": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Люлин 4": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Люлин 5": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Люлин 6": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Люлин 7": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Люлин 8": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Люлин 9": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Младост 1": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Младост 1А": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Младост 2": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Младост 3": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Младост 4": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Надежда 1": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Надежда 2": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Надежда 3": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Надежда 4": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Обеля 1": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Обеля 2": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Овча Купел 1": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Овча Купел 2": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Разсадника-Коньовица": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Света Троица": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Свобода": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Сердика": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Славия": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Студентски град": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Сухата река": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Триъгълника-Надежда": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Фондови жилища": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Хаджи Димитър": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Хиподрума": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Христо Смирненски": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "ж.к. Яворов": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "землище Връбница": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "землище Малашевци": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Абдовица": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Бенковски": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Ботунец": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Бояна": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Васил Левски": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Вердикал": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Видните": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Витоша": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Враждебна": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Гниляне": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Горна баня": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Горубляне": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Градоман": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Димитър Миленков": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Драгалевци": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Изгрев": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Изгрев (2)": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Илиянци": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Карпузица": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Княжево": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Кремиковци": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Крива река": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Кръстова вада": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Кумарица": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Курило": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Малинова долина": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Манастирски ливади": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Михайлово": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Модерно предградие": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Обеля": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Орландовци": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Подуяне": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Полигона": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Република": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Република 2": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Св. Стефан": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Сеславци": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Симеоново": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Славовци": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Суходол": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Требич": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Факултета": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Филиповци": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Хладилника": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Христо Ботев": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "кв. Челопечене": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "м. Азмаците": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "м. Батареята": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "м. Бели Брег": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "м. Бялата могила": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "м. Витковица": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "м. Гърдова глава": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "м. Дебело гуно": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "м. Детски град": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "м. Добри дол": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "м. Долни Смърдан": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "м. Земника": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "м. Караджин": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "м. Кариерата": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "м. Крушите": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "м. Къро": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "м. Лозята": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "м. Лъката": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "м. Мала кория": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "м. Мала къпина": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "м. Манилов дол": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "м. Михово блато": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "м. Мъртвака": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "м. Национален киноцентър": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "м. Нова Враждебна": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "м. Орехите": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "м. Подлозище": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "м. Радова махала": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "м. Раздолци": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "м. Свлачището": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "м. Смреката": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "м. Смърдана": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "м. Толева махала": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "м. Умни дол": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "м. Цонкина махала": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "м. Черно конче": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "м. Чикерица": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "м. Чоланица": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "м. Шамака": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "м. Ширините": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "м. Япаджа": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "с. Балша": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "с. Бистрица": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "с. Бусманци": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "с. Владая": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "с. Войнеговци": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "с. Волуяк": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "с. Герман": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "с. Горни Богров": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "с. Горни Лозен": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "с. Доброславци": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "с. Долни Богров": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "с. Долни Лозен": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "с. Долни Пасарел": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "с. Железница": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "с. Желява": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "с. Житен": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "с. Иваняне": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "с. Казичене": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "с. Клисура": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "с. Кокаляне": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "с. Кривина": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "с. Кубратово": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "с. Кътина": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "с. Локорско": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "с. Мало Бучино": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "с. Мировяне": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "с. Мрамор": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "с. Мърчаево": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "с. Негован": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "с. Панчарево": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "с. Плана": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "с. Подгумер": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "с. Световрачене": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "с. Чепинци": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "с. Яна": {
+    "conditions": [
+      {
+        "goals": 10,
+        "type": "goals_completed"
+      }
+    ]
+  },
+  "яз. Искър": {
     "conditions": [
       {
         "goals": 10,
