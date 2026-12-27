@@ -4,6 +4,7 @@
 use macroquad::math::Vec2;
 use osm_walker::style::{self, hex};
 
+use crate::game_panel::SAVE_FAILED;
 use crate::label_draw::Weight;
 use crate::ui::{self, Look, MenuLayout};
 
@@ -11,10 +12,7 @@ use crate::ui::{self, Look, MenuLayout};
 pub enum Menu {
     #[default]
     Closed,
-    Open {
-        /// The last Save since the menu opened failed.
-        save_failed: bool,
-    },
+    Open,
 }
 
 /// This frame's input as the menu sees it.
@@ -34,8 +32,6 @@ pub enum Action {
 }
 
 impl Menu {
-    pub const OPENED: Menu = Menu::Open { save_failed: false };
-
     pub fn is_open(self) -> bool {
         self != Menu::Closed
     }
@@ -46,7 +42,7 @@ impl Menu {
             *self = if self.is_open() {
                 Menu::Closed
             } else {
-                Menu::OPENED
+                Menu::Open
             };
             return None;
         }
@@ -63,23 +59,22 @@ impl Menu {
         }
         (input.enter || pressed(layout.save)).then_some(Action::Save)
     }
+}
 
-    /// The line under the buttons. `age` is the seconds since the last save of this run that
-    /// worked, None when none has yet.
-    pub fn save_line(self, age: Option<f64>) -> (String, Look) {
-        let failed = self == Menu::Open { save_failed: true };
-        let text = match age.map(|age| age as u64) {
-            _ if failed => {
-                let look = Look(ui::CAPTION, Weight::SemiBold, hex(style::TEXT));
-                return ("Could not save".to_string(), look);
-            }
-            None => "Not saved yet".to_string(),
-            Some(0) => "Saved just now".to_string(),
-            Some(1) => "Saved 1 second ago".to_string(),
-            Some(age) => format!("Saved {age} seconds ago"),
-        };
-        (text, ui::caption(style::TEXT_SUBTLE))
+/// The line under the buttons. `age` is the seconds since the last save of this run that worked,
+/// None when none has yet; `failed` is whether a later one, the player's or an autosave, did not.
+pub fn save_line(age: Option<f64>, failed: bool) -> (String, Look) {
+    if failed {
+        let look = Look(ui::CAPTION, Weight::SemiBold, hex(style::TEXT));
+        return (SAVE_FAILED.to_string(), look);
     }
+    let text = match age.map(|age| age as u64) {
+        None => "Not saved yet".to_string(),
+        Some(0) => "Saved just now".to_string(),
+        Some(1) => "Saved 1 second ago".to_string(),
+        Some(age) => format!("Saved {age} seconds ago"),
+    };
+    (text, ui::caption(style::TEXT_SUBTLE))
 }
 
 #[cfg(test)]
@@ -88,10 +83,8 @@ mod tests {
     use crate::label_draw::is_common;
     use macroquad::math::vec2;
 
-    const FAILED: Menu = Menu::Open { save_failed: true };
-
     fn layout() -> MenuLayout {
-        let line = Menu::OPENED.save_line(Some(23.0));
+        let line = save_line(Some(23.0), false);
         ui::menu_layout(vec2(800.0, 600.0), &line, &ui::tests::noto_measure)
     }
 
@@ -129,11 +122,9 @@ mod tests {
                 ..ESC
             };
             let opened = step(Menu::Closed, input);
-            assert_eq!(opened, (Menu::OPENED, None), "{input:?}");
-            for open in [Menu::OPENED, FAILED] {
-                let closed = step(open, input);
-                assert_eq!(closed, (Menu::Closed, None), "{input:?}");
-            }
+            assert_eq!(opened, (Menu::Open, None), "{input:?}");
+            let closed = step(Menu::Open, input);
+            assert_eq!(closed, (Menu::Closed, None), "{input:?}");
         }
     }
 
@@ -147,7 +138,7 @@ mod tests {
 
     #[test]
     fn presses_and_enter_in_the_open_menu() {
-        let menu = Menu::OPENED;
+        let menu = Menu::Open;
         let (save, quit) = (press(367.0, 290.0), press(432.0, 290.0));
         assert_eq!(step(menu, save), (menu, Some(Action::Save)));
         assert_eq!(step(menu, ENTER), (menu, Some(Action::Save)));
@@ -166,30 +157,21 @@ mod tests {
     fn the_save_line_says_how_the_last_save_went() {
         let quiet = ui::caption(style::TEXT_SUBTLE);
         let strong = Look(11, Weight::SemiBold, hex(style::TEXT));
-        for (menu, age, text, look) in [
-            (Menu::OPENED, Some(0.0), "Saved just now", quiet),
-            (Menu::OPENED, Some(0.99), "Saved just now", quiet),
-            (Menu::OPENED, Some(1.0), "Saved 1 second ago", quiet),
-            (Menu::OPENED, Some(1.99), "Saved 1 second ago", quiet),
-            (Menu::OPENED, Some(2.0), "Saved 2 seconds ago", quiet),
-            (Menu::OPENED, Some(60.0), "Saved 60 seconds ago", quiet),
-            (Menu::OPENED, Some(1000.7), "Saved 1000 seconds ago", quiet),
-            (Menu::OPENED, None, "Not saved yet", quiet),
-            (FAILED, None, "Could not save", strong),
-            (FAILED, Some(5.0), "Could not save", strong),
+        for (failed, age, text, look) in [
+            (false, Some(0.0), "Saved just now", quiet),
+            (false, Some(0.99), "Saved just now", quiet),
+            (false, Some(1.0), "Saved 1 second ago", quiet),
+            (false, Some(1.99), "Saved 1 second ago", quiet),
+            (false, Some(2.0), "Saved 2 seconds ago", quiet),
+            (false, Some(60.0), "Saved 60 seconds ago", quiet),
+            (false, Some(1000.7), "Saved 1000 seconds ago", quiet),
+            (false, None, "Not saved yet", quiet),
+            (true, None, "Could not save", strong),
+            (true, Some(5.0), "Could not save", strong),
         ] {
-            let line = menu.save_line(age);
-            assert_eq!(line, (text.to_string(), look), "{menu:?} {age:?}");
+            let line = save_line(age, failed);
+            assert_eq!(line, (text.to_string(), look), "{failed} {age:?}");
             assert!(text.chars().all(is_common), "{text}");
-        }
-    }
-
-    #[test]
-    fn closing_the_menu_forgets_a_failed_save() {
-        for closing in [ESC, press(10.0, 10.0)] {
-            let (menu, _) = step(FAILED, closing);
-            let (menu, _) = step(menu, ESC);
-            assert_eq!(menu.save_line(Some(3.0)).0, "Saved 3 seconds ago");
         }
     }
 }

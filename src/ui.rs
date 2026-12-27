@@ -413,6 +413,8 @@ pub enum Icon {
     Split,
     /// A turning arrow.
     Reset,
+    /// A filled triangle with an exclamation mark, 16 wide.
+    Warning,
 }
 
 pub fn icon(icon: Icon, c: Vec2, color: Color) {
@@ -476,6 +478,18 @@ pub fn icon(icon: Icon, c: Vec2, color: Color) {
             line(-6.0, -5.0, -6.0, -1.0);
             line(-6.5, -1.0, -2.5, -1.0);
             line(-6.0, -1.0, -3.5, -3.5);
+        }
+        Icon::Warning => {
+            let corners = [vec2(0.0, -5.0), vec2(6.5, 5.5), vec2(-6.5, 5.5)].map(|p| c + p);
+            draw_triangle(corners[0], corners[1], corners[2], color);
+            for (i, a) in corners.into_iter().enumerate() {
+                let b = corners[(i + 1) % 3];
+                draw_line(a.x, a.y, b.x, b.y, 3.0, color);
+                draw_circle(a.x, a.y, 1.5, color);
+            }
+            let mark = hex(style::SURFACE);
+            draw_line(c.x, c.y - 2.0, c.x, c.y + 2.0, 1.5, mark);
+            draw_circle(c.x, c.y + 4.25, 1.0, mark);
         }
     }
 }

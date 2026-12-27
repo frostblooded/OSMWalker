@@ -11,6 +11,18 @@ const FADE: f64 = 0.2;
 /// Seconds the player takes to a new place.
 const SLIDE: f64 = 0.15;
 
+#[derive(Clone, Copy, PartialEq)]
+enum Phase {
+    /// Tiles are loading, before the spawn or after it.
+    Waiting,
+    /// The last try to spawn failed.
+    Failed,
+    /// The whole map has been drawn once under the opaque screen.
+    MapDrawn,
+    /// Fading out since then.
+    Fading(f64),
+}
+
 /// All times are `get_time` seconds.
 pub struct Loading {
     /// Tiles done and wanted.
@@ -19,11 +31,7 @@ pub struct Loading {
     share: f32,
     /// When he set off to `share`, and from where.
     slide: (f64, f32),
-    /// The last try to spawn failed.
-    failed: bool,
-    /// The whole map has been drawn once under the opaque screen.
-    map_drawn: bool,
-    fade: Option<f64>,
+    phase: Phase,
 }
 
 impl Loading {
@@ -32,32 +40,38 @@ impl Loading {
             count: (0, 0),
             share: 0.0,
             slide: (now, 0.0),
-            failed: false,
-            map_drawn: false,
-            fade: None,
+            phase: Phase::Waiting,
         }
     }
 
     /// Call at the start of a frame; true in the one that starts the fade.
     pub fn frame_started(&mut self, now: f64) -> bool {
-        let opens = self.map_drawn && self.fade.is_none();
+        let opens = self.phase == Phase::MapDrawn;
         if opens {
-            self.fade = Some(now);
+            self.phase = Phase::Fading(now);
         }
         opens
     }
 
     /// Nothing under the screen shows yet, so the game takes no input and he stands still.
     pub fn is_opaque(&self) -> bool {
-        self.fade.is_none()
+        self.fade().is_none()
+    }
+
+    /// When the fade started.
+    fn fade(&self) -> Option<f64> {
+        match self.phase {
+            Phase::Fading(at) => Some(at),
+            _ => None,
+        }
     }
 
     pub fn is_over(&self, now: f64) -> bool {
-        self.fade.is_some_and(|at| now - at >= FADE)
+        self.fade().is_some_and(|at| now - at >= FADE)
     }
 
     pub fn alpha(&self, now: f64) -> f32 {
-        let age = self.fade.map_or(0.0, |at| now - at);
+        let age = self.fade().map_or(0.0, |at| now - at);
         1.0 - ui::ease_out((age / FADE) as f32)
     }
 
@@ -73,15 +87,21 @@ impl Loading {
 
     /// He has spawned, and every tile is ready or failed and drawn: the next frame starts the fade.
     pub fn map_drawn(&mut self) {
-        self.map_drawn = true;
+        if self.phase == Phase::Waiting {
+            self.phase = Phase::MapDrawn;
+        }
     }
 
     pub fn spawn_failed(&mut self) {
-        self.failed = true;
+        self.phase = Phase::Failed;
+    }
+
+    pub fn has_failed(&self) -> bool {
+        self.phase == Phase::Failed
     }
 
     pub fn retry(&mut self) {
-        self.failed = false;
+        self.phase = Phase::Waiting;
     }
 
     pub fn caption(&self) -> String {
@@ -91,7 +111,7 @@ impl Loading {
     pub fn marks(&self, now: f64) -> LoadingMarks {
         LoadingMarks {
             share: self.position(now),
-            failed: self.failed,
+            failed: self.has_failed(),
         }
     }
 
@@ -166,6 +186,9 @@ mod tests {
         assert!(!loading.marks(0.0).failed);
         loading.spawn_failed();
         assert!(loading.marks(0.0).failed);
+        // A failed start never opens the map.
+        loading.map_drawn();
+        assert!(!loading.frame_started(1.0) && loading.is_opaque());
         loading.retry();
         assert!(!loading.marks(0.0).failed);
         loading.spawn_failed();

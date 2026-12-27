@@ -27,7 +27,7 @@ use crate::render::{self, ReadyTile, TileTransform};
 use crate::ui;
 use crate::{
     CACHE_DIR, FpsCounter, MAX_ZOOM, MIN_ZOOM, OFF_WINDOW, SMOKE_ENV, SMOKE_TIMEOUT, START_LAT,
-    START_LON, TileState, ZOOM_STEP, budget, fail, key_zoom_steps, request_tile,
+    START_LON, TileState, ZOOM_STEP, budget, fail, is_click, key_zoom_steps, request_tile,
 };
 #[cfg(debug_assertions)]
 use crate::{cell_state, debug_ui, graph_overlay, load, tile_overlay};
@@ -46,8 +46,6 @@ const PANEL_W: f32 = 300.0;
 const MIN_PANEL_W: f32 = 260.0;
 /// The credits and the debug window fit in it.
 const MIN_MAP_W: f32 = 324.0;
-/// A press that moves less than this is a click, not a drag.
-const CLICK_PX: f32 = 4.0;
 
 /// Whether the app was started as `osm_walker editor`.
 pub fn is_wanted() -> bool {
@@ -306,7 +304,7 @@ pub async fn run() {
         // The box being dragged on screen, and the areas it takes.
         let mut boxed = None;
         if let Some(down) = &mut press {
-            down.moved |= down.from.distance(mouse) >= CLICK_PX;
+            down.moved |= !is_click(down.from, mouse);
             let world = view.screen_to_world(pixel, screen);
             if down.moved && down.boxes {
                 let (a, b) = (down.world, world);
@@ -485,7 +483,7 @@ pub async fn run() {
         #[cfg(debug_assertions)]
         {
             debug_ui.pick(map_click);
-            let run = debug_ui.pathfind.run.as_ref();
+            let run = debug_ui.pathfind.run();
             let snaps = run.map_or(&[None, None], |run| &run.snaps);
             let path = run.and_then(|run| run.path.as_ref());
             graph_overlay::draw_pathfind(&drawn, &debug_ui.pathfind.points, snaps, path, screen);

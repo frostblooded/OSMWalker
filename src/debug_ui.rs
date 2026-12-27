@@ -169,18 +169,20 @@ pub fn parse_config(text: &str) -> Settings {
     settings
 }
 
-/// A press and release this close (pixels) is a click, not a drag.
-const CLICK_SLOP: f32 = 4.0;
-
-pub fn is_click(press: Vec2, release: Vec2) -> bool {
-    press.distance(release) <= CLICK_SLOP
-}
-
 /// Which pathfind point: index into `Pathfind::points`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum End {
     Start,
     End,
+}
+
+/// The last Start pathfind press.
+struct Search {
+    run: Run,
+    /// While it still loads tiles.
+    loader: Option<Loader>,
+    /// Tiles it requested and its limit, for the progress bar; `None` when it had no points.
+    progress: Option<(usize, usize)>,
 }
 
 /// The Pathfind page's state that is not saved.
@@ -190,40 +192,51 @@ pub struct Pathfind {
     pub picking: Option<End>,
     /// Start and end as clicked, in world fractions.
     pub points: [Option<(f64, f64)>; 2],
-    pub run: Option<Run>,
-    /// The run still loading tiles, if any.
-    loader: Option<Loader>,
-    /// Tiles the last run requested and its limit, for the progress bar.
-    progress: Option<(usize, usize)>,
+    search: Option<Search>,
     /// Every tile pathfind requested this session, for the Tiles page.
     requested: HashSet<TileId>,
 }
 
 impl Pathfind {
+    /// What the map shows.
+    pub fn run(&self) -> Option<&Run> {
+        self.search.as_ref().map(|search| &search.run)
+    }
+
+    fn is_loading(&self) -> bool {
+        self.search.as_ref().is_some_and(|s| s.loader.is_some())
+    }
+
     /// Start pathfind: with both points set, a run that loads tiles as it goes, searching first
     /// on the next `step`; else the "set start and end" message.
     fn start(&mut self, graph: &StreetGraph, settings: &PathSettings) {
-        self.clear_path();
-        let [Some(start), Some(end)] = self.points else {
-            self.run = Some(run_pathfind(graph, settings, self.points));
-            return;
-        };
-        self.loader = Some(Loader::new(*settings, [start, end]));
-        self.progress = Some((0, settings.tile_limit));
-        self.run = Some(Run {
-            snaps: [None, None],
-            path: None,
-            message: LOADING.to_string(),
+        self.search = Some(match self.points {
+            [Some(start), Some(end)] => Search {
+                run: Run {
+                    message: LOADING.to_string(),
+                    ..Run::default()
+                },
+                loader: Some(Loader::new(*settings, [start, end])),
+                progress: Some((0, settings.tile_limit)),
+            },
+            points => Search {
+                run: run_pathfind(graph, settings, points),
+                loader: None,
+                progress: None,
+            },
         });
     }
 
     /// One step of the loading run, if there is one; returns the tiles to request.
     fn step(&mut self, graph: &StreetGraph, state: impl Fn(TileId) -> CellState) -> Vec<TileId> {
-        let (Some(loader), Some(run)) = (&mut self.loader, &mut self.run) else {
+        let Some(search) = &mut self.search else {
             return Vec::new();
         };
-        let step = loader.step(graph, state, run);
-        self.progress = Some((loader.fetched(), loader.settings().tile_limit));
+        let Some(loader) = &mut search.loader else {
+            return Vec::new();
+        };
+        let step = loader.step(graph, state, &mut search.run);
+        search.progress = Some((loader.fetched(), loader.settings().tile_limit));
         match step {
             Step::Wait => Vec::new(),
             Step::Fetch(tiles) => {
@@ -231,7 +244,7 @@ impl Pathfind {
                 tiles
             }
             Step::Done => {
-                self.loader = None;
+                search.loader = None;
                 Vec::new()
             }
         }
@@ -239,8 +252,8 @@ impl Pathfind {
 
     /// Cancel: stops loading and keeps the path so far.
     fn cancel(&mut self) {
-        if self.loader.take().is_some()
-            && let Some(run) = &mut self.run
+        if let Some(Search { run, loader, .. }) = &mut self.search
+            && loader.take().is_some()
         {
             run.message = format!("Cancelled{}", partial(run));
         }
@@ -248,9 +261,7 @@ impl Pathfind {
 
     /// Clear path: stops the run and wipes its result; the points stay.
     fn clear_path(&mut self) {
-        self.loader = None;
-        self.run = None;
-        self.progress = None;
+        self.search = None;
     }
 
     /// Clear path, start, end.
@@ -546,7 +557,7 @@ impl DebugUi {
         let close = Rect::new(title.right() - CONTROL_H, title.y, CONTROL_H, CONTROL_H);
         if head.icon_button(close, Icon::Close, "Close") {
             self.open = false;
-            self.focus = None;
+            self.pathfind.picking = None;
         }
         head.gap(8.0);
         let mut page = self.settings.page as usize;
@@ -755,6 +766,7 @@ fn pathfind_page(
         });
         if col.field(r, shown, caret) {
             *focus = Some((field, saved));
+            state.picking = None;
         }
         x += FIELD_W + 4.0;
         col.text(unit, x, cy, body(style::TEXT_SUBTLE));
@@ -765,7 +777,7 @@ fn pathfind_page(
     col.heading("3 · Run");
     col.gap(4.0);
     let mut labels = vec![("Start pathfind", ButtonKind::Primary)];
-    if state.loader.is_some() {
+    if state.is_loading() {
         labels.push(("Cancel", ButtonKind::Secondary));
     }
     match col.buttons(&labels) {
@@ -773,15 +785,19 @@ fn pathfind_page(
         Some(_) => state.cancel(),
         None => {}
     }
-    let tiles = state.progress.map(|(n, limit)| {
-        col.gap(8.0);
-        let done = n.min(limit) as f32;
-        let left = limit as f32 - done;
-        col.progress(&[(done, style::ACCENT), (left, style::HAIRLINE)]);
-        col.gap(4.0);
-        format!("{n} / {limit} tiles")
-    });
-    if let Some(run) = &state.run {
+    let tiles = state
+        .search
+        .as_ref()
+        .and_then(|s| s.progress)
+        .map(|(n, limit)| {
+            col.gap(8.0);
+            let done = n.min(limit) as f32;
+            let left = limit as f32 - done;
+            col.progress(&[(done, style::ACCENT), (left, style::HAIRLINE)]);
+            col.gap(4.0);
+            format!("{n} / {limit} tiles")
+        });
+    if let Some(run) = state.run() {
         let right_w = tiles.as_ref().map_or(0.0, |t| col.width(t) + 8.0);
         let lines = ui::wrap(&run.message, col.w - right_w, &|s| col.width(s));
         for (i, line) in lines.iter().enumerate() {
@@ -803,10 +819,10 @@ fn pathfind_page(
     // "Clear all" first: "Clear path" comes and goes, and a second click on its place must not
     // wipe the points.
     let mut labels = Vec::new();
-    if state.run.is_some() || state.points.iter().any(Option::is_some) {
+    if state.search.is_some() || state.points.iter().any(Option::is_some) {
         labels.push(("Clear all", ButtonKind::Secondary));
     }
-    if state.run.is_some() {
+    if state.search.is_some() {
         labels.push(("Clear path", ButtonKind::Secondary));
     }
     if !labels.is_empty() {
@@ -1088,7 +1104,7 @@ mod tests {
         assert!(clear_path.x > clear_all.right());
 
         frame(&mut ui, clear_path.center(), true, 0.0);
-        assert!(ui.pathfind.run.is_none());
+        assert!(ui.pathfind.run().is_none());
         let after = frame(&mut ui, away, false, 0.0);
         assert_eq!(after.len(), bare + 1);
         // Only the run's lines above it are gone.
@@ -1287,15 +1303,6 @@ mod tests {
     }
 
     #[test]
-    fn is_click_allows_small_jitter() {
-        let at = vec2(100.0, 100.0);
-        assert!(is_click(at, at));
-        assert!(is_click(at, at + vec2(4.0, 0.0)));
-        assert!(!is_click(at, at + vec2(0.0, 5.0)));
-        assert!(!is_click(at, at + vec2(80.0, 60.0)));
-    }
-
-    #[test]
     fn picking_toggles_and_switches() {
         let mut state = Pathfind::default();
         assert_eq!(state.status(End::Start), "not set");
@@ -1406,7 +1413,7 @@ mod tests {
         // Moving the end onto the loaded road mid-run must not change what the run loads.
         state.points[1] = Some(at(3200, 1000).1);
         assert_eq!(state.step(&graph, states(&graph, &fetch)), vec![east(2)]);
-        assert!(state.loader.is_some());
+        assert!(state.is_loading());
     }
 
     #[test]
@@ -1418,53 +1425,70 @@ mod tests {
         let mut state = Pathfind::default();
 
         state.start(&graph, &settings);
-        assert!(state.loader.is_none());
-        assert_eq!(
-            state.run.as_ref().unwrap().message,
-            "Set start and end first"
-        );
+        assert!(!state.is_loading());
+        assert_eq!(state.run().unwrap().message, "Set start and end first");
 
         state.points = [Some(road.start), Some(road.end)];
         state.start(&graph, &settings);
-        assert!(state.loader.is_some());
-        assert_eq!(state.progress, Some((0, DEFAULT_TILE_LIMIT)));
-        assert_eq!(state.run.as_ref().unwrap().message, LOADING);
+        assert!(state.is_loading());
+        assert_eq!(
+            state.search.as_ref().unwrap().progress,
+            Some((0, DEFAULT_TILE_LIMIT))
+        );
+        assert_eq!(state.run().unwrap().message, LOADING);
         // Settings changed mid-run do not reach it.
         settings.snap_m = 1.0;
-        assert_eq!(state.loader.as_ref().unwrap().settings().snap_m, 25.0);
+        assert_eq!(
+            state
+                .search
+                .as_ref()
+                .unwrap()
+                .loader
+                .as_ref()
+                .unwrap()
+                .settings()
+                .snap_m,
+            25.0
+        );
 
         let fetched = state.step(&graph, states(&graph, &fetch));
         assert_eq!(fetched, vec![east(2)]);
-        assert_eq!(state.progress, Some((1, DEFAULT_TILE_LIMIT)));
+        assert_eq!(
+            state.search.as_ref().unwrap().progress,
+            Some((1, DEFAULT_TILE_LIMIT))
+        );
         assert!(state.requested.contains(&east(2)));
         state.cancel();
-        assert!(state.loader.is_none());
-        assert_eq!(state.run.as_ref().unwrap().message, "Cancelled");
+        assert!(!state.is_loading());
+        assert_eq!(state.run().unwrap().message, "Cancelled");
         assert!(state.step(&graph, states(&graph, &fetch)).is_empty());
 
         // Start again counts from 0; after a search there is a partial path to keep.
         state.start(&graph, &settings);
-        assert_eq!(state.progress, Some((0, DEFAULT_TILE_LIMIT)));
+        assert_eq!(
+            state.search.as_ref().unwrap().progress,
+            Some((0, DEFAULT_TILE_LIMIT))
+        );
         let more = graph_of(vec![
             (CELL, sample_road().west),
             (east(2), sample_road().far),
         ]);
         assert_eq!(state.step(&more, states(&more, &fetch)), vec![east(1)]);
         state.cancel();
-        let run = state.run.as_ref().unwrap();
+        let run = state.run().unwrap();
         assert_eq!(run.message, "Cancelled (partial path)");
         assert!(!run.path.as_ref().unwrap().points.is_empty());
 
         state.picking = Some(End::End);
         state.start(&graph, &settings);
         state.clear_path();
-        assert!(state.loader.is_none() && state.run.is_none() && state.progress.is_none());
+        assert!(state.search.is_none());
         assert!(state.points.iter().all(Option::is_some));
         assert_eq!(state.picking, Some(End::End));
 
         state.start(&graph, &settings);
         state.clear_all();
-        assert!(state.loader.is_none() && state.run.is_none());
+        assert!(state.search.is_none());
         assert_eq!((state.points, state.picking), ([None, None], None));
         // Tiles requested this session stay counted for the Tiles page.
         assert_eq!(state.requested.len(), 2);
@@ -1626,6 +1650,37 @@ mod tests {
 
         frame(&mut ui, close.center(), true, 0.0);
         assert!(!ui.open);
+    }
+
+    #[test]
+    fn closing_the_window_cancels_a_pick_and_commits_a_field() {
+        let mut ui = open_on(Page::Pathfind, false);
+        let close = frame(&mut ui, vec2(-1.0, -1.0), false, 0.0)[0].center();
+        ui.pathfind.points[0] = Some((0.5, 0.5));
+        ui.pathfind.picking = Some(End::End);
+        frame(&mut ui, close, true, 0.0);
+        assert!(!ui.open && !ui.wants_esc());
+        assert_eq!(ui.pathfind.points, [Some((0.5, 0.5)), None]);
+
+        ui.open = true;
+        ui.focus = Some((Field::Snap, "12.5".to_string()));
+        frame(&mut ui, close, true, 0.0);
+        assert!(!ui.open && !ui.wants_esc());
+        assert_eq!(ui.settings.pathfind.snap_m, 12.5);
+    }
+
+    #[test]
+    fn a_pick_and_a_focused_field_end_each_other() {
+        let mut ui = open_on(Page::Pathfind, false);
+        let controls = frame(&mut ui, vec2(-1.0, -1.0), false, 0.0);
+        let (start, snap) = (controls[2].center(), controls[4].center());
+        frame(&mut ui, start, true, 0.0);
+        frame(&mut ui, snap, true, 0.0);
+        assert!(ui.focus.is_some());
+        assert_eq!(ui.pathfind.picking, None);
+        frame(&mut ui, start, true, 0.0);
+        assert_eq!(ui.focus, None);
+        assert_eq!(ui.pathfind.picking, Some(End::Start));
     }
 
     #[test]

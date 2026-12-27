@@ -66,6 +66,8 @@ const SMOKE_UI_ENV: &str = "OSM_WALKER_SMOKE_UI";
 /// With a smoke UI shot, `1` freezes the arrival feedback (the open, tinted bar) at `REVIEW_AGE`
 /// seconds, for design review. It never credits money.
 const SMOKE_EARN_ENV: &str = "OSM_WALKER_SMOKE_EARN";
+/// With a smoke UI shot, `1` shows the bar and the Esc menu as after a failed save.
+const SMOKE_SAVE_FAILED_ENV: &str = "OSM_WALKER_SMOKE_SAVE_FAILED";
 /// `1` picks goals within `NEAR_GOAL_M` of him, so a test needn't wait for a walk of kilometres.
 const NEAR_GOAL_ENV: &str = "OSM_WALKER_NEAR_GOAL";
 const NEAR_GOAL_M: f64 = 50.0;
@@ -161,7 +163,8 @@ async fn main() {
     let mut arrived = VecDeque::new();
 
     // Bench mode flies around the player's spawn, so it starts once he has spawned.
-    let bench_out = std::env::var_os(bench::BENCH_ENV);
+    // Smoke mode wins over it.
+    let bench_out = std::env::var_os(bench::BENCH_ENV).filter(|_| smoke_screenshot.is_none());
     let mut bench: Option<bench::Bench> = None;
     // Screenshots stay comparable without the FPS counter.
     let smoke_ui = std::env::var(SMOKE_UI_ENV)
@@ -202,7 +205,7 @@ async fn main() {
     let mut last_save = 0.0;
     let mut saved_at: Option<f64> = None;
     let mut menu = match smoke_ui.as_deref() {
-        Some("menu") => Menu::OPENED,
+        Some("menu") => Menu::Open,
         _ => Menu::Closed,
     };
     // The areas still closed to him, set in the editor.
@@ -235,8 +238,6 @@ async fn main() {
         // So the saved goal gets its street name at once.
         spawn_cells.extend(route::snap_cells(node_world(goal), walker::NAME_RADIUS_M));
     }
-    // Whether to spawn once they are in; false after the try, until Retry.
-    let mut spawn_due = true;
     let mut walker: Option<Walker> = None;
     for &tile in &spawn_cells {
         request_tile(&mut tiles, &fetcher, tile);
@@ -252,6 +253,11 @@ async fn main() {
     let icons = label_draw::Icons::load();
     let map_pipeline = render::pipeline(false);
     let earn_review = smoke_ui.is_some() && std::env::var(SMOKE_EARN_ENV).is_ok_and(|v| v == "1");
+    if smoke_ui.is_some()
+        && let Some(panel) = &mut panel
+    {
+        panel.save_failed = std::env::var(SMOKE_SAVE_FAILED_ENV).is_ok_and(|v| v == "1");
+    }
     let near_goals = std::env::var(NEAR_GOAL_ENV).is_ok_and(|v| v == "1");
     // When (`get_time`) and how far from him (world) the camera last set off back to him.
     let mut glide: Option<(f64, (f64, f64))> = None;
@@ -274,11 +280,9 @@ async fn main() {
     // Made when they first show.
     #[cfg(debug_assertions)]
     let mut area_map: Option<area_map::AreaMap> = None;
-    // Whether the current left-button drag started on the map, so it may pan.
-    let mut dragging = false;
-    // Where that press was, to tell a click (debug pathfind picking) from a drag.
-    #[cfg(debug_assertions)]
-    let mut press_at: Option<Vec2> = None;
+    // Where the left button went down on the map, while it is held: it may pan, and a release close
+    // by is a click (debug pathfind picking).
+    let mut press: Option<Vec2> = None;
     // Label collision for the zoom it was worked out at.
     let mut placement: Option<(f64, Placement)> = None;
     // Normal mode only; None once it has faded out.
@@ -347,13 +351,13 @@ async fn main() {
         let before = lay_out_player(&mut panel, &save, &walker);
 
         // The Esc menu's save line and rects.
-        let menu_view = |menu: Menu, saved_at: Option<f64>| {
+        let menu_view = |panel: &Option<game_panel::GamePanel>, saved_at: Option<f64>| {
             let age = if smoke_screenshot.is_some() {
                 Some(REVIEW_SAVE_AGE)
             } else {
                 saved_at.map(|at| now - at)
             };
-            let line = menu.save_line(age);
+            let line = menu::save_line(age, panel.as_ref().is_some_and(|p| p.save_failed));
             (ui::menu_layout(screen_size, &line, &measure), line)
         };
         let pressed = is_mouse_button_pressed(MouseButton::Left);
@@ -365,7 +369,6 @@ async fn main() {
                 .contains(mouse.into())
         {
             loading.retry();
-            spawn_due = true;
             let failed = tiles
                 .iter()
                 .filter(|(_, state)| matches!(state, TileState::Failed));
@@ -384,7 +387,7 @@ async fn main() {
                 enter: is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter),
                 press: pressed.then_some(mouse.into()),
             };
-            let (layout, _) = menu_view(menu, saved_at);
+            let (layout, _) = menu_view(&panel, saved_at);
             action = menu.step(input, &layout);
         }
         if action == Some(menu::Action::Quit) {
@@ -414,14 +417,10 @@ async fn main() {
         let over_ui = over_panel || chrome.iter().any(|r| r.contains(mouse.into()));
 
         if masked {
-            dragging = false;
-            #[cfg(debug_assertions)]
-            {
-                press_at = None;
-            }
+            press = None;
         }
         if pressed {
-            dragging = !over_ui;
+            press = (!over_ui).then_some(mouse.into());
             if let Some(panel) = &mut panel {
                 let camera = panel.settings.camera;
                 panel.input(mouse.into());
@@ -432,21 +431,16 @@ async fn main() {
                         .map(|offset| (now, offset));
                 }
             }
-            #[cfg(debug_assertions)]
-            {
-                press_at = dragging.then_some(mouse.into());
-            }
         }
         // The click is taken before this frame pans, so it lands where the user saw it.
         #[cfg(debug_assertions)]
-        let map_click = if is_mouse_button_released(MouseButton::Left) {
-            press_at
-                .take()
-                .filter(|&press| debug_ui::is_click(press, mouse.into()))
-                .map(|_| as_drawn(&view).screen_to_world(mouse_pixel, screen))
-        } else {
-            None
-        };
+        let map_click = press
+            .filter(|_| is_mouse_button_released(MouseButton::Left))
+            .filter(|&press| is_click(press, mouse.into()))
+            .map(|_| as_drawn(&view).screen_to_world(mouse_pixel, screen));
+        if !is_mouse_button_down(MouseButton::Left) {
+            press = None;
+        }
 
         // Smoke and bench mode always follow, whatever settings.json says.
         let follow = smoke_screenshot.is_some()
@@ -454,7 +448,7 @@ async fn main() {
                 .as_ref()
                 .is_none_or(|p| p.settings.camera == game_panel::Camera::Follow);
         // A following camera stays on the player, so a drag does not pan.
-        if !follow && dragging && is_mouse_button_down(MouseButton::Left) {
+        if !follow && press.is_some() {
             let scale = view.world_pixels();
             view.center.0 -= (mouse.0 - last_mouse.0) as f64 / scale;
             view.center.1 -= (mouse.1 - last_mouse.1) as f64 / scale;
@@ -502,12 +496,13 @@ async fn main() {
 
         let mut save_now = action == Some(menu::Action::Save);
         let failed = |tile: &TileId| matches!(tiles.get(tile), Some(TileState::Failed));
-        if spawn_due
+        // Once: after a failed try only Retry gives another.
+        if walker.is_none()
+            && loading.as_ref().is_none_or(|l| !l.has_failed())
             && spawn_cells
                 .iter()
                 .all(|tile| graph.has_cell(*tile) || failed(tile))
         {
-            spawn_due = false;
             walker =
                 resume.and_then(|(at, goal, progress)| Walker::resume(&graph, at, goal, progress));
             // His streets could not load: a random spawn would then overwrite his place.
@@ -597,10 +592,10 @@ async fn main() {
                 if stored {
                     saved_at = Some(now);
                 }
-                if action == Some(menu::Action::Save) {
-                    menu = Menu::Open {
-                        save_failed: !stored,
-                    };
+                if smoke_screenshot.is_none()
+                    && let Some(panel) = &mut panel
+                {
+                    panel.save_failed = !stored;
                 }
             }
             if bench.is_none() && follow {
@@ -786,10 +781,9 @@ async fn main() {
                 all_ready &= overlay.draw(&graph, &cells, &mut budget);
 
                 // Only with the debug window (so not in smoke or bench mode), off it and not panning.
-                let panning = dragging && is_mouse_button_down(MouseButton::Left);
                 if let Some(ui) = debug_ui
                     .as_ref()
-                    .filter(|_| !over_ui && !panning && !masked)
+                    .filter(|_| !over_ui && press.is_none() && !masked)
                 {
                     let hover = hit_test(&graph, &filter, &draw_view, screen, mouse_pixel);
                     hover_card = hover.map(|hover| (hover, filter, ui.rect));
@@ -803,7 +797,7 @@ async fn main() {
         }
 
         // Over the overlays, so a node dot never lands on it; under the debug pathfind and the player.
-        if let Some(goal) = guide.and_then(|walker| walker.goal) {
+        if let Some(goal) = guide.and_then(Walker::goal) {
             let at = draw_view.pixel(node_world(goal), screen);
             draw_goal(at, goal_marker(screen_size, at, &blocked));
         }
@@ -814,7 +808,7 @@ async fn main() {
             if !masked {
                 ui.pick(map_click);
             }
-            let run = ui.pathfind.run.as_ref();
+            let run = ui.pathfind.run();
             let snaps = run.map_or(&[None, None], |run| &run.snaps);
             let path = run.and_then(|run| run.path.as_ref());
             graph_overlay::draw_pathfind(&draw_view, &ui.pathfind.points, snaps, path, screen);
@@ -885,7 +879,7 @@ async fn main() {
         }
 
         if menu.is_open() {
-            let (layout, line) = menu_view(menu, saved_at);
+            let (layout, line) = menu_view(&panel, saved_at);
             let mouse = if smoke_screenshot.is_some() {
                 OFF_WINDOW
             } else {
@@ -920,6 +914,13 @@ async fn main() {
 
         next_frame().await;
     }
+}
+
+/// A press and release this close (pixels) is a click, not a drag.
+const CLICK_SLOP: f32 = 4.0;
+
+fn is_click(press: Vec2, release: Vec2) -> bool {
+    press.distance(release) <= CLICK_SLOP
 }
 
 /// Prints `message` to stderr and exits with code 1.
@@ -1084,6 +1085,15 @@ fn key_zoom_steps(down: impl Fn(KeyCode) -> bool, pressed: impl Fn(KeyCode) -> b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn is_click_allows_small_jitter() {
+        let at = vec2(100.0, 100.0);
+        assert!(is_click(at, at));
+        assert!(is_click(at, at + vec2(4.0, 0.0)));
+        assert!(!is_click(at, at + vec2(0.0, 5.0)));
+        assert!(!is_click(at, at + vec2(80.0, 60.0)));
+    }
 
     #[test]
     fn ctrl_plus_and_minus_zoom_one_step() {

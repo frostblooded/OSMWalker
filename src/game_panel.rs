@@ -1,5 +1,6 @@
 //! The player's bar, top centre, shown once he has spawned: the money, the goal ("near" or "in", its
-//! name, the route's distance and time left, and a progress line), and the Follow and Path toggles.
+//! name, the route's distance and time left, and a progress line), and the Follow and Path toggles;
+//! a warning sign after the money while the last save has failed.
 //! On an arrival it opens to 72 px for about a second and says what he earned. Drawn by hand with
 //! the label font (Cyrillic street names). The settings are saved to `settings.json` in the working
 //! directory whenever they change.
@@ -29,6 +30,9 @@ const TOGGLE: f32 = 32.0;
 const NO_GOAL: &str = "No goal";
 const FINDING: &str = "Finding route…";
 const ARRIVED: &str = "Arrived";
+pub const SAVE_FAILED: &str = "Could not save";
+/// How far the warning sign pushes the goal right.
+const WARNING_W: f32 = 24.0;
 
 /// Seconds the bar takes to open, stays on the reached goal in all, and takes to close.
 const OPEN_S: f64 = 0.2;
@@ -96,7 +100,7 @@ pub struct PanelText {
 }
 
 pub fn text(walker: &Walker) -> PanelText {
-    let goal = walker.goal_name.as_ref();
+    let goal = walker.goal_name();
     PanelText {
         word: match goal.map(|g| g.kind) {
             None | Some(GoalKind::At) => "",
@@ -138,6 +142,8 @@ struct BarLayout {
     bar: Rect,
     /// Whether the distance and time have a second row.
     two_rows: bool,
+    /// The warning sign's hover area, while the last save has failed.
+    warning: Option<Rect>,
     /// `None` without room for it.
     goal: Option<GoalColumn>,
     follow: Rect,
@@ -158,13 +164,22 @@ fn word_width(word: &str, measure: Measure) -> f32 {
 }
 
 /// Lays the bar out at `rect` (`bar_rect`), `open` (0 to 1) of the way from resting to open.
-fn layout(rect: Rect, money: u64, t: &PanelText, open: f32, measure: Measure) -> BarLayout {
+fn layout(
+    rect: Rect,
+    money: u64,
+    save_failed: bool,
+    t: &PanelText,
+    open: f32,
+    measure: Measure,
+) -> BarLayout {
     let two_rows = rect.w < TWO_ROWS_W;
     let money_w = |s: &str| measure(s, TITLE, Weight::Bold);
     let slot = money_w(ui::SCORE_SAMPLE)
         .max(money_w(&money_text(money)))
         .ceil();
-    let left = rect.x + MONEY_X + slot + 25.0;
+    let money_end = rect.x + MONEY_X + slot;
+    let warning = save_failed.then(|| Rect::new(money_end + 4.0, rect.y + 12.0, 24.0, 24.0));
+    let left = money_end + 25.0 + if save_failed { WARNING_W } else { 0.0 };
     let right = rect.right() - 92.0;
     let goal = (right - left >= GOAL_MIN_W).then(|| {
         let figures_w = |distance: &str, time: &str| {
@@ -194,6 +209,7 @@ fn layout(rect: Rect, money: u64, t: &PanelText, open: f32, measure: Measure) ->
     BarLayout {
         bar: Rect { h, ..rect },
         two_rows,
+        warning,
         goal,
         follow: toggle(rect.right() - 80.0),
         path: toggle(rect.right() - 40.0),
@@ -202,9 +218,9 @@ fn layout(rect: Rect, money: u64, t: &PanelText, open: f32, measure: Measure) ->
 
 /// The last time he reached a goal, by `get_time`.
 struct Arrival {
-    /// When the bar began to open; an arrival while it is still open keeps it.
-    opened: f64,
     since: f64,
+    /// How far open the bar already was then.
+    from: f32,
     /// The goal he reached, as the bar last showed it.
     text: PanelText,
 }
@@ -214,7 +230,8 @@ impl Arrival {
     fn open(&self, now: f64) -> f32 {
         let age = now - self.since;
         if age < HOLD_S {
-            ease_out(((now - self.opened) / OPEN_S) as f32)
+            let share = ease_out((age / OPEN_S) as f32);
+            self.from + (1.0 - self.from) * share
         } else {
             1.0 - ease_out(((age - HOLD_S) / CLOSE_S) as f32)
         }
@@ -223,6 +240,8 @@ impl Arrival {
 
 pub struct GamePanel {
     pub settings: Settings,
+    /// The last save failed, whoever started it.
+    pub save_failed: bool,
     /// The settings last read from or written to the settings file.
     saved: Settings,
     /// Where the bar was last laid out; `None` while hidden.
@@ -241,6 +260,7 @@ impl GamePanel {
     fn new(settings: Settings) -> Self {
         GamePanel {
             settings,
+            save_failed: false,
             saved: settings,
             layout: None,
             arrival: None,
@@ -249,13 +269,9 @@ impl GamePanel {
 
     /// He reached the goal that `text` (from before he did) shows.
     pub fn arrive(&mut self, now: f64, text: PanelText) {
-        let still_open = self
-            .arrival
-            .as_ref()
-            .filter(|a| now - a.since < HOLD_S + CLOSE_S);
         self.arrival = Some(Arrival {
-            opened: still_open.map_or(now, |a| a.opened),
             since: now,
+            from: self.open(now),
             text,
         });
     }
@@ -301,7 +317,7 @@ impl GamePanel {
     ) {
         self.layout = player.map(|(money, text)| {
             let text = self.held(now).unwrap_or(text);
-            layout(rect, money, text, self.open(now), measure)
+            layout(rect, money, self.save_failed, text, self.open(now), measure)
         });
     }
 
@@ -324,6 +340,9 @@ impl GamePanel {
             );
             let rolled = self.arrival.as_ref().map(|a| (now - a.since) / ROLL_S);
             draw_money(font, l.bar, money, rolled.unwrap_or(1.0) as f32, open);
+            if let Some(warning) = l.warning {
+                ui::icon(Icon::Warning, warning.center(), hex(style::TEXT));
+            }
             if let Some(goal) = l.goal {
                 draw_goal(font, &l, goal, text, held.is_some(), open);
             }
@@ -342,7 +361,8 @@ impl GamePanel {
     }
 }
 
-/// The tooltip for what is under `mouse`, 4 below the bar: a toggle's name, or a cut goal name.
+/// The tooltip for what is under `mouse`, 4 below the bar: a toggle's name, the failed save,
+/// or a cut goal name.
 fn tip_at(l: &BarLayout, t: &PanelText, mouse: Vec2) -> Option<Tip> {
     let tip = |x: f32, label: &str| Tip {
         at: vec2(x, l.bar.bottom() - 16.0),
@@ -353,6 +373,9 @@ fn tip_at(l: &BarLayout, t: &PanelText, mouse: Vec2) -> Option<Tip> {
     }
     if l.path.contains(mouse) {
         return Some(tip(l.path.center().x, "Path"));
+    }
+    if let Some(warning) = l.warning.filter(|r| r.contains(mouse)) {
+        return Some(tip(warning.center().x, SAVE_FAILED));
     }
     let g = l.goal.filter(|g| g.cut)?;
     let column = Rect::new(g.left, l.bar.y, g.right - g.left, REST_H);
@@ -485,6 +508,7 @@ mod tests {
     use osm_walker::cell::{Cell, RoadClass, Way, node_id};
     use osm_walker::graph::{StreetGraph, distance_m, node_world};
     use osm_walker::pathfind::CellState;
+    use osm_walker::walker::State;
 
     fn settings(show_path: bool, camera: Camera) -> Settings {
         Settings { show_path, camera }
@@ -558,7 +582,14 @@ mod tests {
 
     fn laid_out(width: f32, money: u64, open: f32) -> BarLayout {
         let t = walking("near", LONG);
-        layout(place(vec2(width, 600.0)), money, &t, open, &noto_measure)
+        layout(
+            place(vec2(width, 600.0)),
+            money,
+            false,
+            &t,
+            open,
+            &noto_measure,
+        )
     }
 
     #[test]
@@ -642,12 +673,14 @@ mod tests {
             };
             for t in [walking("near", LONG), walking("", "ул. А"), none] {
                 for money in [0, 12345] {
-                    let l = layout(rect, money, &t, 0.0, &noto_measure);
-                    assert_eq!((l.bar.x, l.bar.w), (rect.x, rect.w), "{width}");
-                    let goal = l.goal.expect("a goal column");
-                    assert!(goal.right - goal.left >= 128.0, "{width}: {goal:?}");
-                    assert!(goal.right + 12.0 <= l.follow.x, "{width}");
-                    assert!(l.follow.right() + 8.0 <= l.path.x, "{width}");
+                    for save_failed in [false, true] {
+                        let l = layout(rect, money, save_failed, &t, 0.0, &noto_measure);
+                        assert_eq!((l.bar.x, l.bar.w), (rect.x, rect.w), "{width}");
+                        let goal = l.goal.expect("a goal column");
+                        assert!(goal.right - goal.left >= 128.0, "{width}: {goal:?}");
+                        assert!(goal.right + 12.0 <= l.follow.x, "{width}");
+                        assert!(l.follow.right() + 8.0 <= l.path.x, "{width}");
+                    }
                 }
             }
         }
@@ -660,7 +693,7 @@ mod tests {
     fn a_long_name_is_cut_and_has_a_tooltip() {
         let screen = vec2(800.0, 600.0);
         let at = |t: &PanelText, mouse| {
-            let l = layout(place(screen), 12345, t, 0.0, &noto_measure);
+            let l = layout(place(screen), 12345, false, t, 0.0, &noto_measure);
             (l.goal.unwrap(), tip_at(&l, t, mouse))
         };
         let on_name = vec2(300.0, 28.0);
@@ -681,6 +714,42 @@ mod tests {
         let mut far = walking("near", LONG);
         far.route = Some(("1234.56 km".to_string(), " · 2058 min".to_string()));
         assert!(at(&far, on_name).0.name_w < at(&walking("near", LONG), on_name).0.name_w);
+    }
+
+    #[test]
+    fn a_failed_save_shows_a_sign_that_moves_only_the_goal() {
+        let t = walking("near", LONG);
+        // Window width, money; the sign's centre, the goal's left edge without and with the sign.
+        for (width, money, sign, left) in [
+            (800.0, 40, 196.0, [205.0, 229.0]),
+            (800.0, 12345, 215.0, [224.0, 248.0]),
+            (480.0, 12345, 107.0, [116.0, 140.0]),
+        ] {
+            let rect = place(vec2(width, 600.0));
+            let [fine, failed] =
+                [false, true].map(|failed| layout(rect, money, failed, &t, 0.0, &noto_measure));
+            let case = format!("{width} wide, {money} €");
+            assert_eq!(fine.warning, None, "{case}");
+            let warning = failed.warning.expect("a sign");
+            assert_eq!(warning.center(), vec2(sign, 36.0), "{case}");
+            let goals = [fine, failed].map(|l| l.goal.expect("a goal column"));
+            assert_eq!(goals.map(|g| g.left), left, "{case}");
+            assert_eq!(goals[0].right, goals[1].right, "{case}");
+            assert_eq!((fine.bar, fine.follow), (failed.bar, failed.follow));
+
+            let tip = tip_at(&failed, &t, warning.center()).expect("a tooltip");
+            assert_eq!((tip.label.as_str(), tip.at.x), (SAVE_FAILED, sign));
+            assert_eq!(tip_at(&fine, &t, vec2(sign, 36.0)), None, "{case}");
+        }
+        // It shows without room for the goal, and a press on it does nothing.
+        let mut panel = GamePanel::new(Settings::default());
+        panel.save_failed = true;
+        let narrow = place(vec2(360.0, 600.0));
+        panel.layout(narrow, Some((0, &t)), 0.0, &noto_measure);
+        let l = panel.layout.expect("a bar");
+        assert_eq!(l.goal, None);
+        panel.input(l.warning.expect("a sign").center());
+        assert_eq!(panel.settings, Settings::default());
     }
 
     #[cfg(debug_assertions)]
@@ -776,6 +845,14 @@ mod tests {
         assert_eq!((panel.open(20.5), panel.open(21.6)), (1.0, 1.0));
         assert_eq!(panel.held(21.6), Some(&second));
         assert_eq!(panel.open(21.86), 0.0);
+
+        // One while it closes opens it again from where it is.
+        panel.arrive(30.0, second.clone());
+        let closing = panel.open(31.25);
+        panel.arrive(31.25, second);
+        assert_eq!(panel.open(31.25), closing);
+        assert!(panel.open(31.3) > closing && panel.open(31.3) < 1.0);
+        assert_eq!(panel.open(31.5), 1.0);
     }
 
     #[test]
@@ -847,7 +924,10 @@ mod tests {
             (GoalKind::Near, "near"),
             (GoalKind::In, "in"),
         ] {
-            walker.goal_name.as_mut().unwrap().kind = kind;
+            let State::Walking { goal, .. } = &mut walker.state else {
+                panic!("not walking");
+            };
+            goal.name.kind = kind;
             want.word = word;
             assert_eq!(text(&walker), want);
         }

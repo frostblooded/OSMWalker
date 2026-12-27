@@ -145,6 +145,8 @@ impl SaveFile {
 mod tests {
     use super::*;
     use osm_walker::cell::node_id;
+    use osm_walker::graph::StreetGraph;
+    use osm_walker::pathfind::CellState;
 
     /// 9253 * 4096 + 7, 6039 * 4096 + 9 on the node grid, in central Sofia.
     const GOAL: NodeId = 162_780_527_558_488_073;
@@ -282,7 +284,8 @@ mod tests {
         assert!(file.store(&walker), "written");
         assert_eq!(read(), Some(save_json(&at(10, None))));
         // The goal alone changed: money and position are written with it.
-        walker.goal = Some(GOAL);
+        let state = |_| CellState::NotRequested;
+        walker.update(&StreetGraph::default(), state, 0.0, |_, _| Some(GOAL));
         file.store(&walker);
         assert_eq!(read(), Some(save_json(&at(10, Some(GOAL)))));
         assert_same(&SaveFile::load(&path, true).save, &at(10, Some(GOAL)));

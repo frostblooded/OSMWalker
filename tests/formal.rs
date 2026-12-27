@@ -815,7 +815,7 @@ fn walk_branch(
 
         let was_searching = matches!(walker.state, State::Searching { .. });
         let was_walking = matches!(walker.state, State::Walking { .. });
-        let (at_before, goal_before) = (walker.at, walker.goal);
+        let (at_before, goal_before) = (walker.at, walker.goal());
         let mut picked = 0;
         let ctx = format!(
             "frame {frame}, start {start}, limit {limit}, {:?}",
@@ -844,7 +844,7 @@ fn walk_branch(
         for &t in &requested {
             assert!(!graph.has_cell(t), "requested a loaded tile: {ctx}");
             if naming {
-                let goal = node_world(walker.goal.unwrap());
+                let goal = node_world(walker.goal().unwrap());
                 assert!(
                     snap_cells(goal, walker::NAME_RADIUS_M).contains(&t),
                     "name tile off the goal: {ctx}"
@@ -877,17 +877,11 @@ fn walk_branch(
             0
         };
         assert!(searching_frames <= 20, "searching too long: {ctx}");
-        if picked == 1 {
-            assert!(
-                matches!(walker.state, State::Idle) == walker.goal.is_none(),
-                "{ctx}"
-            );
-        }
 
         // (b) A search ends walking an arrived route, or drops the goal for a new pick.
         if was_searching {
             if picked == 0 {
-                assert_eq!(walker.goal, goal_before, "{ctx}");
+                assert_eq!(walker.goal(), goal_before, "{ctx}");
                 assert!(
                     !matches!(walker.state, State::Idle),
                     "idle, old goal: {ctx}"
@@ -939,7 +933,7 @@ fn walk_branch(
                 assert_eq!(walker.at, goal, "arrived off the goal: {ctx}");
                 assert_eq!(walker.position(), node_world(goal), "{ctx}");
             } else {
-                assert_eq!(walker.goal, goal_before, "{ctx}");
+                assert_eq!(walker.goal(), goal_before, "{ctx}");
                 assert!(matches!(walker.state, State::Walking { .. }), "{ctx}");
             }
         }
@@ -966,7 +960,7 @@ fn walk_branch(
             }
             let end = *path.points.last().unwrap();
             assert!(
-                distance_m(end, node_world(walker.goal.unwrap())) < 1e-6,
+                distance_m(end, node_world(walker.goal().unwrap())) < 1e-6,
                 "{ctx}"
             );
         }
@@ -1282,7 +1276,7 @@ fn a_resumed_walk_ends_as_the_saved_one_would() {
                                 finds_a_route(&mut resumed, &mut graph, &world),
                                 "dropped the goal: {ctx}"
                             );
-                            assert_eq!(resumed.goal, Some(goal), "{ctx}");
+                            assert_eq!(resumed.goal(), Some(goal), "{ctx}");
                             // Without his own cell he may snap onto a street that starts beside him.
                             let off_by = if whole { MM } else { walker::SNAP_M };
                             assert!(distance_m(resumed.position(), at) <= off_by, "{ctx}");

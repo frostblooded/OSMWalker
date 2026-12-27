@@ -1,6 +1,7 @@
 # Takes several smoke screenshots at once.
-# Usage: shots.ps1 -Out <dir> -Shots "<name>[:<ui page>[:earn]],..." [-Jobs 4] [-Exe <path>] [-Cwd <dir>]
-# "plain" is a bare map shot, "p1:panel" shows the chrome, "e:panel:earn" the arrival feedback.
+# Usage: shots.ps1 -Out <dir> -Shots "<name>[:<ui page>[:earn|failed]],..." [-Jobs 4] [-Exe <path>] [-Cwd <dir>]
+# "plain" is a bare map shot, "p1:panel" shows the chrome, "e:panel:earn" the arrival feedback,
+# "f:panel:failed" (or menu) a failed save.
 # Prints each shot's exit code; the app's output is in <name>.log and <name>.out. Exits 1 if any failed.
 param([Parameter(Mandatory)][string]$Out, [Parameter(Mandatory)][string]$Shots, [int]$Jobs = 4,
   [string]$Exe = "target\debug\osm_walker.exe", [string]$Cwd = (Get-Location).Path)
@@ -11,11 +12,12 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 $running = @()
 $all = foreach ($shot in $Shots -split ",") {
   while (@($running | Where-Object { -not $_.app.HasExited }).Count -ge $Jobs) { Start-Sleep -Milliseconds 100 }
-  $name, $page, $earn = $shot.Trim() -split ":"
+  $name, $page, $state = $shot.Trim() -split ":"
   # A child gets the environment as it is when it starts; an empty value removes the variable.
   $env:OSM_WALKER_SMOKE_SCREENSHOT = "$Out\$name.png"
   $env:OSM_WALKER_SMOKE_UI = $page
-  $env:OSM_WALKER_SMOKE_EARN = if ($earn) { "1" } else { "" }
+  $env:OSM_WALKER_SMOKE_EARN = if ($state -eq "earn") { "1" } else { "" }
+  $env:OSM_WALKER_SMOKE_SAVE_FAILED = if ($state -eq "failed") { "1" } else { "" }
   $app = Start-Process $Exe -WorkingDirectory $Cwd -PassThru -NoNewWindow `
     -RedirectStandardError "$Out\$name.log" -RedirectStandardOutput "$Out\$name.out"
   $null = $app.Handle  # keeps the exit code readable after it exits

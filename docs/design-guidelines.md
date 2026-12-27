@@ -35,7 +35,7 @@ Map labels slide under the chrome, like roads and buildings; never hide a label 
 
 - Put a control next to the thing it acts on. Walk status (money, goal, distance) and the controls that change the map view (Follow, Path) share the bar, status left, controls right; debug controls go in the debug window (never loose on the map).
 - Group with space first. Use a surface (card) only when space cannot separate a group from the map, which over a busy map is usually needed for text: a solid surface keeps text legible.
-- Places have fixed jobs: top centre the bar, top right Debug, bottom right FPS, zoom and attribution. The left side and the bottom left belong to the map. Keep each element in the same place whatever state the game is in, so the eye learns it. One exception: the goal's left edge shifts when the money gains a digit.
+- Places have fixed jobs: top centre the bar, top right Debug, bottom right FPS, zoom and attribution. The left side and the bottom left belong to the map. Keep each element in the same place whatever state the game is in, so the eye learns it. One exception: the goal's left edge shifts when the money gains a digit or the save warning shows.
 - Within a row, the primary group starts at the left, utilities end at the right.
 
 ## Icons and labels

@@ -83,6 +83,8 @@ impl App {
             .env_remove("OSM_WALKER_SMOKE_SCREENSHOT")
             .env_remove("OSM_WALKER_BENCH")
             .env_remove("NO_PROXY")
+            // No such file, so every area is open whatever the game's own data says.
+            .env("OSM_WALKER_CONDITIONS", dir.join("conditions.json"))
             .envs(env.iter().copied())
             .stderr(Stdio::piped())
             .spawn()
@@ -574,6 +576,7 @@ fn smoke_ui_shows_the_bar_and_never_writes_the_save() {
             .env("OSM_WALKER_SMOKE_SCREENSHOT", &path)
             .env_remove("OSM_WALKER_SMOKE_UI")
             .env_remove("OSM_WALKER_SMOKE_EARN")
+            .env_remove("OSM_WALKER_SMOKE_SAVE_FAILED")
             .env_remove("OSM_WALKER_BENCH");
         for (key, value) in env {
             app.env(key, value);
@@ -1103,6 +1106,7 @@ fn follow_tooltip_sits_under_the_bar_and_path_off_hides_the_guide() {
         )
         .env_remove("NO_PROXY")
         .env_remove("OSM_WALKER_SMOKE_EARN")
+        .env_remove("OSM_WALKER_SMOKE_SAVE_FAILED")
         .env_remove("OSM_WALKER_BENCH")
         .spawn()
         .unwrap();
