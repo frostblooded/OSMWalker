@@ -8,15 +8,11 @@ This file holds only what the code can't tell you. The `//!` header of each file
 
 ## What surprises
 
-- **Pixels are logical.** The window is 800x600 logical pixels; the framebuffer and every screenshot are that times Windows' display scale (1000x750 at 125%).
-- **Text can vanish.** macroquad drops text whose glyphs are first cached in the middle of a frame. `LabelFont` loads Latin, Cyrillic and `COMMON_EXTRA` before the first frame: chrome strings use only those.
-- **Labels are never hidden because chrome covers them**, or they flicker while the map pans. New chrome is opaque and adds its rect to `blocked` in `src/main.rs` instead, which keeps the goal marker clear of it.
+- **Labels are never hidden because chrome covers them**, or they flicker while the map pans.
 - **A missing connection never costs the player his place.** When a tile under his saved position fails to load, he does not spawn at all and the save stays as it is.
 - **Only normal mode writes `save.json`.** Smoke UI shots read it and start where he stands, plain smoke and bench mode do neither, so they spawn at random and no two runs give the same picture.
 - **The editor, and any test that drives it, changes the game's own data** (`assets/data/areas/properties.json`) unless `OSM_WALKER_CONDITIONS=<file>` is set.
-- **Closed areas bind only the player.** The debug window's Pathfind page ignores them on purpose.
 - A running `osm_walker.exe` locks `target/debug/osm_walker.exe`, and the build fails. It may be the user's own window: ask before you stop one that you didn't start.
-- Plain `cargo test` skips the window tests and still says ok. They run only with `OSM_WALKER_WINDOW_TESTS=1`.
 - The old TypeScript game is on the `typescript-version` branch, for ideas.
 
 ## Commands

@@ -130,6 +130,36 @@ fn claude_md_stays_small() {
     );
 }
 
+/// A chrome file without its tests.
+fn chrome_source(name: &str) -> String {
+    let source = read(&root().join(format!("src/{name}.rs"))).replace("\r\n", "\n");
+    let source = source.split("#[cfg(test)]\nmod ").next().unwrap();
+    source.to_string()
+}
+
+/// macroquad drops text whose glyphs are first cached in the middle of a frame, so chrome uses
+/// only characters that `LabelFont` loads before the first one.
+#[test]
+fn chrome_text_uses_only_preloaded_characters() {
+    let font = read(&root().join("src/label_draw.rs"));
+    let extra = font.split("COMMON_EXTRA: &str = \"").nth(1).unwrap();
+    let extra = extra.split('"').next().unwrap();
+    for name in CHROME {
+        let source = chrome_source(name);
+        let code = source.lines().filter(|l| !l.trim_start().starts_with("//"));
+        for line in code {
+            let missing = |&c: &char| {
+                !c.is_ascii() && !('\u{400}'..='\u{45f}').contains(&c) && !extra.contains(c)
+            };
+            let missing: String = line.chars().filter(missing).collect();
+            assert!(
+                missing.is_empty(),
+                "src/{name}.rs: add {missing} to COMMON_EXTRA in label_draw.rs: {line}"
+            );
+        }
+    }
+}
+
 #[test]
 fn chrome_draws_only_design_system_colours_and_sizes() {
     // Each raw value these would let in belongs in `style.rs` or `ui.rs`.
@@ -143,9 +173,7 @@ fn chrome_draws_only_design_system_colours_and_sizes() {
         "Look(2",
     ];
     for name in CHROME {
-        let source = read(&root().join(format!("src/{name}.rs")));
-        let source = source.split("#[cfg(test)]\nmod ").next().unwrap();
-        let source = source.split("#[cfg(test)]\r\nmod ").next().unwrap();
+        let source = chrome_source(name);
         for raw in raw {
             assert!(!source.contains(raw), "src/{name}.rs has a raw `{raw}`");
         }
