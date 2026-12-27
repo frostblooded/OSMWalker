@@ -50,7 +50,7 @@ The look and parts of the editor (`cargo run editor`, `src/editor.rs`; the panel
 - The lines say "objects" and never name what is listed. They are 20 high, 4 apart; hovering one outlines those it counts on the map, and a press selects them.
 - "Add element" first fills the row that some lack; the number typed then is set for all.
 
-**Children.** The areas merged into this one: a property row "Children" with "Size N" and a frame with a row each. Always one level: merging a merged area brings its children along beside it. The split button makes a child an area of its own again, with the name and conditions it had.
+**Children.** The areas merged into this one: a property row "Children" with "Size N" and a frame with a row each. Always one level: merging a merged area brings its children along beside it. The split button of a row makes that child an area of its own again, with the name and conditions it had. The one at the end of the Children row, folded or open, does it for all of them: "Split into 298 areas".
 
 **Merge.** Under the properties of several areas: a "Merge into" dropdown, a line or two on what stays, and "Merge 3 areas" (Secondary). With merged areas among them also "Split 1 merged".
 
@@ -82,6 +82,6 @@ Drawn by `src/area_map.rs`, in the editor and on the debug window's Areas page. 
 ## Adding to it
 
 - **A property:** a `property_row` in `Panel::properties`, and its value in the class's `properties.json` (`assets/data/README.md`).
-- **A list:** a `folding_row`, then a `frame` with one row per element.
+- **A list:** a `property_row` with a `folding_button`, then a `frame` with one row per element.
 - **A condition type:** a variant of `Condition` in `src/conditions.rs` with its default, name and value.
 - **A mode:** a variant of `Mode`. The debug display it needs goes on the debug window, is turned on when the mode is picked, and mode None turns every debug display off.

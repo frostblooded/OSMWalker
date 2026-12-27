@@ -556,7 +556,8 @@ impl Panel {
             (min, max) if min == max => format!("Size {max}"),
             (min, max) => format!("Size {min} to {max}"),
         };
-        if folding_row(column, "Conditions", &size, self.conditions_folded) {
+        let value = property_row(column, "Conditions");
+        if folding_button(column, value, &size, self.conditions_folded) {
             shown.action = Some(Action::FoldConditions);
         }
         if !self.conditions_folded {
@@ -574,8 +575,15 @@ impl Panel {
                     column.line(line, style::TEXT_SUBTLE, None);
                 } else {
                     let size = format!("Size {}", children.len());
-                    if folding_row(column, "Children", &size, self.children_folded) {
+                    let mut value = property_row(column, "Children");
+                    value.w -= 32.0;
+                    if folding_button(column, value, &size, self.children_folded) {
                         shown.action = Some(Action::FoldChildren);
+                    }
+                    let split = Rect::new(value.right() + 4.0, value.y, 28.0, 28.0);
+                    let tip = format!("Split into {} areas", children.len() + 1);
+                    if column.icon_button(split, Icon::Split, &tip) {
+                        shown.action = Some(Action::SplitAll);
                     }
                     if !self.children_folded {
                         self.children(column, &mut shown, children);
@@ -913,15 +921,14 @@ fn property_row(column: &mut Column, name: &str) -> Rect {
     Rect::new(row.x + label_w, row.y, row.w - label_w, row.h)
 }
 
-/// A property that is a list: its size, which folds it. True when pressed.
-fn folding_row(column: &mut Column, name: &str, size: &str, folded: bool) -> bool {
-    let value = property_row(column, name);
+/// The value of a property that is a list: its size, which folds it. True when pressed.
+fn folding_button(column: &mut Column, r: Rect, size: &str, folded: bool) -> bool {
     let icon = if folded {
         Icon::ChevronRight
     } else {
         Icon::ChevronDown
     };
-    value_button(column, value, size, icon, false)
+    value_button(column, r, size, icon, false)
 }
 
 /// A property's value as a button that opens something; true when pressed. Hovering a cut value
@@ -1221,6 +1228,27 @@ mod tests {
     }
 
     #[test]
+    fn a_merged_area_splits_into_all_its_parts() {
+        for folded in [false, true] {
+            let mut test = Test::new("split-all", &[&[], &[], &[]]);
+            assert!(test.panel.edits.merge());
+            test.panel.selection_changed();
+            let into = test.panel.edits.one().unwrap();
+            test.panel.children_folded = folded;
+            // With no conditions, Children is at y 188.
+            assert_eq!(test.tip(274.0, 202.0), "Split into 3 areas");
+            test.press(274.0, 202.0);
+            let mut parts = test.panel.edits.selected().to_vec();
+            parts.sort();
+            assert_eq!(parts, [0, 1, 2]);
+            assert!(test.saved().get(into).children.is_empty());
+            test.key(KeyCode::Z, true);
+            assert_eq!(test.panel.edits.selected(), [into]);
+            assert_eq!(test.saved().get(into).children.len(), 2);
+        }
+    }
+
+    #[test]
     fn a_failed_save_keeps_the_edit_and_offers_retry() {
         let mut test = Test::new("retry", &[&[10]]);
         let dir = test.panel.path.parent().unwrap().to_path_buf();
@@ -1244,8 +1272,12 @@ mod tests {
             (WINDOW, 260.0),
             (vec2(480.0, 360.0), 260.0),
         ] {
-            for goals in cases {
-                let test = Test::sized("sizes", goals, window, w);
+            for (goals, merged) in cases.iter().flat_map(|&g| [(g, false), (g, true)]) {
+                let mut test = Test::sized("sizes", goals, window, w);
+                if merged {
+                    test.panel.edits.merge();
+                    test.panel.selection_changed();
+                }
                 let content = Rect::new(test.r.x + 12.0, SCROLL_TOP, w - 24.0, 0.0);
                 let clip = Rect::new(test.r.x, 0.0, w, 10_000.0);
                 let mut column = Column::new(content, clip, NO_INPUT, None, &noto_measure);
