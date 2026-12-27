@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use osm_walker::cell::NodeId;
 use osm_walker::graph::node_world;
-use osm_walker::walker::Walker;
+use osm_walker::walker::{Kept, Walker};
 use osm_walker::{world_fraction, world_lat_lon};
 use serde_json::Value;
 
@@ -14,7 +14,7 @@ pub const SAVE_PATH: &str = "save.json";
 /// Euros earned for each goal reached.
 pub const EARN: u64 = 10;
 
-/// One field per key; add keys here, in `parse_save` and `save_json`, and set them in `store`.
+/// One field per key. A new one doesn't compile until `parse_save` and `save_json` have it too.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Save {
     pub money: u64,
@@ -63,16 +63,24 @@ fn parse_position(json: &Value) -> Option<(f64, f64)> {
 }
 
 pub fn save_json(save: &Save) -> String {
-    let position = save.position.map(|at| {
+    // No `..`, so a new field can't be left out of the file.
+    let Save {
+        money,
+        position,
+        goal,
+        progress,
+        goals,
+    } = save;
+    let position = position.map(|at| {
         let (lat, lon) = world_lat_lon(at);
         [lat, lon]
     });
     let json = serde_json::json!({
-        "money": save.money,
+        "money": money,
         "position": position,
-        "goal": save.goal,
-        "progress": save.progress,
-        "goals": save.goals,
+        "goal": goal,
+        "progress": progress,
+        "goals": goals,
     });
     serde_json::to_string_pretty(&json).expect("plain JSON") + "\n"
 }
@@ -106,10 +114,19 @@ impl SaveFile {
     /// in one step, so a crash never leaves half of it; after a failed write the next call tries
     /// again. False only when the write failed.
     pub fn store(&mut self, walker: &Walker) -> bool {
-        self.save.position = Some(walker.position());
-        self.save.goal = walker.goal;
-        self.save.progress = walker.progress();
-        self.save.goals = walker.locks.goals();
+        let Kept {
+            position,
+            goal,
+            progress,
+            goals,
+        } = walker.kept();
+        self.save = Save {
+            money: self.save.money,
+            position: Some(position),
+            goal,
+            progress,
+            goals,
+        };
         if !self.writes || self.save == self.saved {
             return true;
         }

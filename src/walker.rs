@@ -154,7 +154,42 @@ pub struct Walker {
     pub locks: Rc<Locks>,
 }
 
+/// What a save keeps of a `Walker`; `resume` and `set_locks` take it back.
+pub struct Kept {
+    pub position: (f64, f64),
+    pub goal: Option<NodeId>,
+    pub progress: f64,
+    pub goals: u64,
+}
+
 impl Walker {
+    /// What a save has to keep. Every field is listed, with no `..`, so a new one doesn't compile
+    /// until it is either kept or named here as something a reload gets back without the save.
+    pub fn kept(&self) -> Kept {
+        let Walker {
+            // `resume` finds the nearest node again.
+            at: _,
+            goal,
+            locks,
+            // In `position` and `progress`.
+            stands: _,
+            state: _,
+            progress_from: _,
+            // Worked out again from the goal.
+            goal_name: _,
+            name_cells: _,
+            // Set at the start, or true for one frame only.
+            tile_limit: _,
+            arrived: _,
+        } = self;
+        Kept {
+            position: self.position(),
+            goal: *goal,
+            progress: self.progress(),
+            goals: locks.goals(),
+        }
+    }
+
     pub fn new(at: NodeId) -> Self {
         Walker {
             at,

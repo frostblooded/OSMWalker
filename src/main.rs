@@ -1,3 +1,6 @@
+//! The game: the window loop, its input, and the order in which a frame is drawn. The modes that
+//! environment variables start (smoke, bench) are at the constants that name them.
+
 mod area_edits;
 mod area_map;
 mod bench;
@@ -56,8 +59,9 @@ const CACHE_DIR: &str = "cache/tiles";
 const SMOKE_ENV: &str = "OSM_WALKER_SMOKE_SCREENSHOT";
 const SMOKE_TIMEOUT: Duration = Duration::from_secs(60);
 /// With smoke mode, also draw the UI (the bar, FPS, Debug pill) and wait for a route,
-/// for design screenshots. A debug page name (`graph`, `pathfind`, `tiles`) also opens the debug window on it,
+/// for design screenshots. `panel` is only that; a debug page name also opens the debug window on it,
 /// and `menu` the Esc menu. `loading` and `load_failed` save only the loading screen, at once.
+/// Any other value exits 1 and lists the pages.
 const SMOKE_UI_ENV: &str = "OSM_WALKER_SMOKE_UI";
 /// With a smoke UI shot, `1` freezes the arrival feedback (the open, tinted bar) at `REVIEW_AGE`
 /// seconds, for design review. It never credits money.
@@ -175,6 +179,19 @@ async fn main() {
         ui::draw_loading(&font, screen, "17 / 41 tiles", marks, 1.0, OFF_WINDOW);
         get_screen_data().export_png(path);
         std::process::exit(0);
+    }
+    if let Some(page) = smoke_ui.as_deref() {
+        #[cfg(debug_assertions)]
+        let is_debug_page = debug_ui::Page::parse(page).is_some();
+        #[cfg(not(debug_assertions))]
+        let is_debug_page = false;
+        if !is_debug_page && !matches!(page, "panel" | "menu") {
+            eprintln!(
+                "{SMOKE_UI_ENV}: no page `{page}`; there are panel, menu, loading, load_failed \
+                 and in debug builds graph, pathfind, tiles, areas"
+            );
+            std::process::exit(1);
+        }
     }
     let show_fps = (smoke_screenshot.is_none() || smoke_ui.is_some()) && bench_out.is_none();
     let mut panel = show_fps.then(game_panel::GamePanel::load);

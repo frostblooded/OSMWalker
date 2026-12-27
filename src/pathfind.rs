@@ -122,6 +122,7 @@ impl Loader {
     /// search lacks: those under the snap radius of a point that found no road, else the cells
     /// around the incomplete node it stopped at. A failed tile it waits for is re-requested once
     /// (on the next search that needs it). `run` gets the latest path and message.
+    /// It ignores closed areas on purpose: they bind only the player, not the debug page.
     pub fn step(
         &mut self,
         graph: &StreetGraph,

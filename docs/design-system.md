@@ -2,7 +2,7 @@
 
 What OSM Walker's UI looks like: colours, type, shapes and components. `docs/design-guidelines.md` decides where things go; this file decides how they look. Picked on 2026-12-20 from three mockups: direction A, "Clean cards" (white rounded cards with a soft shadow, one blue accent, light map marks). The mockups are on the design canvas "OSM Walker UI redesign: 3 directions".
 
-All values are in logical pixels at the 800x600 window; Windows' display scale multiplies them. All colours live in `src/style.rs` under these names (UPPER_SNAKE in code); nothing else in the code writes a raw colour for chrome.
+All values are in logical pixels at the 800x600 window; Windows' display scale multiplies them. All colours live in `src/style.rs` under these names. `tests/repo_rules.rs` checks this table against it, the contrasts, and that chrome uses no raw colour or type size.
 
 ## Colour
 

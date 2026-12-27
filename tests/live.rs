@@ -26,6 +26,22 @@ fn window_tests_enabled() -> bool {
     on
 }
 
+/// The pause between two looks for a signal.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the loop around it waits for a signal"
+)]
+fn poll_again() {
+    std::thread::sleep(Duration::from_millis(100));
+}
+
+/// Lets the app play on for `seconds`, when that time is what the test is about (he walks on, it
+/// doesn't crash, nothing is written). To wait for something to happen, wait for its signal.
+#[allow(clippy::disallowed_methods, reason = "the time is what is tested")]
+fn let_it_run(seconds: u64) {
+    std::thread::sleep(Duration::from_secs(seconds));
+}
+
 fn fresh_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join("osm_walker_tests").join(name);
     let _ = std::fs::remove_dir_all(&dir);
@@ -134,7 +150,7 @@ impl App {
             }
             let waiting = std::time::Instant::now() < deadline;
             assert!(waiting, "still running 10 s after it was closed");
-            std::thread::sleep(Duration::from_millis(50));
+            poll_again();
         }
     }
 }
@@ -150,7 +166,7 @@ impl Drop for App {
 fn run_in(dir: &Path) {
     let mut app = App::start(dir, &[]);
     app.wait_opened();
-    std::thread::sleep(Duration::from_secs(2));
+    let_it_run(2);
     app.assert_running();
 }
 
@@ -387,7 +403,7 @@ fn app_keeps_running_in_normal_mode() {
     let mut app = App::start(&seeded_dir("normal"), &[]);
     let before = app.wait_for("map opened");
     assert!(before.iter().any(|l| l == "player spawned"), "{before:?}");
-    std::thread::sleep(Duration::from_secs(5));
+    let_it_run(5);
     app.assert_running();
 }
 
@@ -630,7 +646,7 @@ fn normal_mode_saves_ten_euros_per_goal_reached() {
     let mut text = seeded.to_string();
     // The spawn already writes the whole save, with the 120 € it had.
     while money(&text).is_none_or(|m| m == 120) && std::time::Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(100));
+        poll_again();
         app.assert_running();
         // The app may be replacing the file right now.
         text = std::fs::read_to_string(&save).unwrap_or(text);
@@ -700,7 +716,7 @@ fn closing_saves_and_the_next_start_resumes() {
         let started = std::time::Instant::now();
         let app = App::start(&dir, &[]);
         app.wait_opened();
-        std::thread::sleep(Duration::from_secs(2));
+        let_it_run(2);
         let status = app.close();
         let walked_at_most = started.elapsed().as_secs_f64() * SPEED_MPS;
         assert_eq!(status.code(), Some(0), "run {run}");
@@ -827,7 +843,7 @@ fn closing_before_the_spawn_keeps_the_save() {
     std::fs::write(&save, seeded).unwrap();
     let mut app = App::start(&dir, &[("HTTPS_PROXY", proxy)]);
     // Time for the first frames.
-    std::thread::sleep(Duration::from_secs(2));
+    let_it_run(2);
     press_key(app.child.id(), ESC.0, ESC.1);
     click_window(app.child.id(), MENU_QUIT);
     app.assert_running();
@@ -870,19 +886,19 @@ fn esc_menu_saves_pauses_and_quits() {
     let mut app = App::start(&dir, &[]);
     app.wait_opened();
     let pid = app.child.id();
-    std::thread::sleep(Duration::from_secs(1));
+    let_it_run(1);
 
     press_key(pid, ESC.0, ESC.1);
     click_window(pid, MENU_SAVE);
     let first = read();
     let walked = metres(start, place(&first));
     assert!(walked >= 1.0, "Save kept his place of {walked} m ago");
-    std::thread::sleep(Duration::from_secs(1));
+    let_it_run(1);
     click_window(pid, MENU_SAVE);
     assert_eq!(read(), first, "he walked with the menu open");
 
     press_key(pid, ESC.0, ESC.1);
-    std::thread::sleep(Duration::from_secs(1));
+    let_it_run(1);
     press_key(pid, ESC.0, ESC.1);
     press_key(pid, ENTER.0, ENTER.1);
     let second = read();
@@ -931,7 +947,7 @@ fn esc_menu_pauses_earning_and_saving() {
     press_key(app.child.id(), ESC.0, ESC.1);
     let paused = read();
     let before = money(paused.clone()).expect("the spawn saves");
-    std::thread::sleep(Duration::from_secs(20));
+    let_it_run(20);
     assert_eq!(read(), paused, "saved with the menu open");
 
     press_key(app.child.id(), ESC.0, ESC.1);
@@ -941,7 +957,7 @@ fn esc_menu_pauses_earning_and_saving() {
         app.assert_running();
         let waiting = std::time::Instant::now() < deadline;
         assert!(waiting, "no arrival after the menu closed");
-        std::thread::sleep(Duration::from_millis(100));
+        poll_again();
     }
 }
 
@@ -972,6 +988,10 @@ fn type_chars(pid: u32, text: &str) {
 /// needs focus). Mouse positions are logical pixels: this process is DPI unaware, so Windows
 /// scales them to the app's real ones.
 #[cfg(windows)]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "a pace for the strokes, as a hand has"
+)]
 fn post_to_window(pid: u32, messages: &[(u32, usize, i32)]) {
     use std::ptr::{null, null_mut};
     type Handle = *mut std::ffi::c_void;
@@ -1014,7 +1034,7 @@ fn post_to_window(pid: u32, messages: &[(u32, usize, i32)]) {
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     let mut window = find();
     while window.is_null() && std::time::Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(100));
+        poll_again();
         window = find();
     }
     assert!(!window.is_null(), "the app opened no window");
@@ -1481,7 +1501,7 @@ fn a_drag_pans_after_spawn_only_with_the_camera_free() {
             })
             .collect();
         post_to_window(app.child.id(), &strokes);
-        std::thread::sleep(Duration::from_secs(5));
+        let_it_run(5);
         app.assert_running();
         drop(app);
         std::fs::read_dir(dir.join("cache/tiles/14"))

@@ -10,6 +10,7 @@ $steps = [ordered]@{
   fmt    = "cargo fmt --check"
   clippy = "cargo clippy --all-targets -- -D warnings"
   test   = "cargo test --no-fail-fast"
+  hook   = "node .claude/hooks/ui-designer-first.test.mjs"
 }
 if ($Window -eq "all") { $steps.test = "set OSM_WALKER_WINDOW_TESTS=1&& cargo test --no-fail-fast" }
 elseif ($Window) { $steps.window = "set OSM_WALKER_WINDOW_TESTS=1&& cargo test --test live -- $Window" }
@@ -23,7 +24,7 @@ $results = $steps.GetEnumerator() | ForEach-Object -ThrottleLimit 4 -Parallel {
 }
 foreach ($r in $results | Sort-Object { @($steps.Keys).IndexOf($_.name) }) {
   "{0,-7} {1} {2,4:n0} s  {3}" -f $r.name, ($r.ok ? "ok    " : "FAILED"), $r.s, $r.log
-  $show = $r.ok ? "^test result" : "^test result|FAILED|panicked|^error|^warning|-->|left:|right:|^Diff in"
+  $show = $r.ok ? "^test result" : "^test result|FAILED|^not ok|panicked|^error|^warning|-->|left:|right:|^Diff in"
   Select-String -Path $r.log -Pattern $show | Select-Object -First 40 | ForEach-Object { "  " + $_.Line }
 }
 exit [int]($results.ok -contains $false)

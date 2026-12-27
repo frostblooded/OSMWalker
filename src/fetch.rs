@@ -1,3 +1,6 @@
+//! Downloads, caches and decodes map tiles on worker threads. A failed TileJSON answers every tile
+//! asked for before it, so being offline fails once and not tile by tile.
+
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};

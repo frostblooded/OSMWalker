@@ -1,0 +1,6 @@
+# Rules of this repo that clippy checks (`disallowed_methods`, on by default). An exception says why
+# with #[allow(clippy::disallowed_methods, reason = "...")].
+disallowed-methods = [
+  { path = "std::thread::sleep", reason = "wait for the signal that it is done, never for a guessed time" },
+  { path = "macroquad::ui::root_ui", reason = "it has no Cyrillic; draw with src/ui.rs and LabelFont" },
+]

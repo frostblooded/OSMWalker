@@ -1,3 +1,6 @@
+//! Everything that needs no window, so tests and benches can call it. This file has the map maths:
+//! Web Mercator, and the `View` with its pan and zoom.
+
 pub mod areas;
 pub mod cell;
 pub mod conditions;

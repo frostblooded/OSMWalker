@@ -41,7 +41,7 @@ Map labels slide under the chrome, like roads and buildings; never hide a label 
 ## Icons and labels
 
 - Familiar actions (show/hide, close, settings, pause, recenter) are icon buttons. Text only for the primary action or when no clear icon exists (if it takes more than a few seconds to think of one, it has none).
-- macroquad has no icon font. Icons are drawn by hand from simple shapes, or as PNGs in `assets/icons/ui/`, one icon per action across the whole app.
+- macroquad has no icon font. Icons are drawn by hand from simple shapes, one icon per action across the whole app.
 - An icon-only control shows its name in a tooltip on hover.
 - Labels are a last resort: "913 m" with a route icon, not "Route: 913 m".
 - All player-visible text goes through `LabelFont`, so Cyrillic street names render. macroquad's `root_ui` has no Cyrillic: never use it for player-facing text.
