@@ -35,7 +35,7 @@ Noto Sans, bundled in `assets/fonts/` in three weights: Regular, SemiBold and Bo
 | Style | Size | Weight | Use |
 |---|---|---|---|
 | Title | 17 | SemiBold (goal name), Bold (money, "+10 €", area names) | Goal name, money, reward, area names |
-| Body | 13 | Regular; SemiBold for the window title, the selected tab, the route distance, "Arrived" and area names | Controls, "near" and "in", route distance and time, debug values, menu rows, the loading screen's error |
+| Body | 13 | Regular; SemiBold for the window title, the selected tab, the route distance, "Arrived", area names, and in the Esc menu its page title, the reset question and "Could not reset" | Controls, "near" and "in", route distance and time, debug values, menu rows, the loading screen's error |
 | Caption | 11 | Regular; SemiBold, uppercase with 0.06 em tracking for section headings, plain for small area names and their numbers | Section headings, FPS and zoom, attribution, the Esc menu's save line (SemiBold when the last save failed), the loading screen's tile count |
 
 Numbers that change (distances, FPS, counts, coordinates) use the same advance for every digit where the font allows; at least their right edge stays put (except the money, which keeps its left edge, and the centred Esc menu save line and loading screen tile count).
@@ -86,14 +86,14 @@ Keyboard actions and values that change all the time (distance, FPS) never anima
 
 **Button.** Height 28, radius 6, Body, padding 10 sideways.
 - Secondary: `SURFACE` fill, 1 px `CONTROL_BORDER`, `TEXT`.
-- Primary: `ACCENT` fill and border, white SemiBold text. At most one per view (Start pathfind; Save in the Esc menu, which dims everything else; Retry on the loading screen).
+- Primary: `ACCENT` fill and border, white SemiBold text. At most one per view (Start pathfind; Save in the Esc menu, which dims everything else, and Cancel in its reset question; Retry on the loading screen).
 - Armed (waiting for a map click, e.g. Set end): `ACCENT_TINT` fill, `ACCENT` border, `ACCENT_STRONG` text, label "Cancel".
 - Disabled: 40% opacity, no hover.
 - Hover: secondary darkens its fill to `TRACK`; primary darkens to `ACCENT_STRONG`.
 
 A button that would do nothing is hidden, not disabled. In a row, the button that comes and goes sits last, so the others never move sideways.
 
-**Icon button.** 28x28, no fill until hover (`TRACK`), radius 6. Close (X), chevrons, split (one line that parts in two) and reset (a turning arrow). Shows its name in a tooltip.
+**Icon button.** 28x28, no fill until hover (`TRACK`), radius 6. Close (X), chevrons (left is Back), settings (a gear), split (one line that parts in two) and reset (a turning arrow). Shows its name in a tooltip.
 
 **Icon toggle.** 32x32, radius 6, an icon in the middle. Off: no fill, `TEXT_MUTED`; hover fills it with `TRACK`. On: `ACCENT_TINT` fill, `ACCENT_STRONG` icon; hover adds a 1 px `ACCENT` edge. Its name shows in a tooltip. Used in the bar.
 
@@ -117,7 +117,10 @@ A button that would do nothing is hidden, not disabled. In a row, the button tha
 
 **Attribution strip.** `SURFACE`, top-left radius 6, padding 2x8, 18 high, Caption `TEXT_MUTED`, flush bottom right, one line: "60 fps · z15.00" (the zoom always with two decimals), 12, then "© OpenFreeMap © OpenMapTiles · Data © OpenStreetMap". The credits never move; the FPS text is right-aligned beside them, and the strip grows left for a third FPS digit. Credits only when the window is narrower than the strip, and in plain smoke and bench mode.
 
-**Esc menu.** The only modal. A Card centred in the window over a `SCRIM` that dims everything, chrome included. One row of two equal buttons, 8 apart: Save (Primary) and Quit (Secondary). 8 under them the save line: Caption `TEXT_SUBTLE`, centred, "Saved 23 seconds ago"; "Could not save" in SemiBold `TEXT` when the last save failed, whoever started it, until one works. About 148x72. No title and no close button: Esc or a press outside closes it, Enter saves. Save keeps it open; Quit saves and always exits. While it is open the player stands still and nothing else takes input.
+**Esc menu.** The only modal. A Card over a `SCRIM` that dims everything, chrome included. It has three pages, all 182 wide with the same top edge; the first is centred in the window and the others grow down from there. While it is open the player stands still and nothing else takes input. A press outside closes it, and Esc goes one page back, from the first page to the game. It always opens on the first page.
+- **Menu**, 72 high: Save (Primary) and Quit (Secondary), equally wide, and a gear icon button (Settings), 8 apart. 8 under them the save line: Caption `TEXT_SUBTLE`, centred, "Saved 23 seconds ago"; "Could not save" in SemiBold `TEXT` when the last save failed, whoever started it, until one works. No title and no close button. Enter saves. Save keeps it open; Quit saves and always exits.
+- **Settings**, 88 high: a Back icon button and "Settings" (Body SemiBold), 8 under them "Reset all progress" (Secondary, full width). Enter does nothing.
+- **Reset question**, 116 high: "Reset and restart?" (Body SemiBold), "Money, place and opened areas are lost for good." on two lines (Body `TEXT_MUTED`), then Cancel (Primary) and Reset (Secondary), equally wide. Enter cancels: no key ever resets, and Reset never lies where the button before it was, so a double click can't either. If the reset fails, "Could not reset. Nothing was lost." (SemiBold `TEXT`) replaces the two lines and the game goes on as it was.
 
 ## Surfaces
 
@@ -141,4 +144,4 @@ All marks but area names keep their pixel size at every zoom. The loading screen
 - **Pathfind start and end:** white circle r 7 with a 3 wide ring in `PATH_START` or `PATH_END`; snap points are 3 r dots in the same colour with a white 1 px edge.
 - **Area name** (the debug window's Areas page and the editor, instead of the map's labels): see [`editor-design-system.md`](editor-design-system.md#areas-on-the-map).
 
-**Order, bottom to top:** map, area tones, line labels (street names), walk route, point labels (places, water, parks, POIs), debug tile and graph overlays, area names, goal ring or edge marker, debug pathfind, hover card, player, chrome, tooltips, loading screen, scrim, Esc menu.
+**Order, bottom to top:** map, area tones, line labels (street names), walk route, point labels (places, water, parks, POIs), debug tile and graph overlays, area names, goal ring or edge marker, debug pathfind, hover card, player, chrome, tooltips, loading screen, scrim, Esc menu, its tooltip.

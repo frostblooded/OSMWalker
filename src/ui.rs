@@ -8,6 +8,7 @@ use macroquad::prelude::*;
 use osm_walker::style::{self, hex, rgba};
 
 use crate::label_draw::{LabelFont, Weight};
+use crate::menu::Menu;
 use crate::pixel;
 
 /// The chrome's three type sizes.
@@ -401,9 +402,12 @@ pub fn progress(r: Rect, parts: &[(f32, u32)]) {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Icon {
     Close,
+    ChevronLeft,
     ChevronRight,
     ChevronDown,
     Sliders,
+    /// Settings: a ring with eight teeth, 14 wide.
+    Gear,
     Follow,
     Path,
     Check,
@@ -425,6 +429,10 @@ pub fn icon(icon: Icon, c: Vec2, color: Color) {
             line(-5.0, -5.0, 5.0, 5.0);
             line(-5.0, 5.0, 5.0, -5.0);
         }
+        Icon::ChevronLeft => {
+            line(2.0, -4.0, -2.0, 0.0);
+            line(-2.0, 0.0, 2.0, 4.0);
+        }
         Icon::ChevronRight => {
             line(-2.0, -4.0, 2.0, 0.0);
             line(2.0, 0.0, -2.0, 4.0);
@@ -437,6 +445,15 @@ pub fn icon(icon: Icon, c: Vec2, color: Color) {
             for (dy, knob) in [(-4.0, 3.0), (0.0, -3.0), (4.0, 1.0)] {
                 line(-7.0, dy, 7.0, dy);
                 dot(knob, dy, 2.0);
+            }
+        }
+        Icon::Gear => {
+            // The stroke grows outwards: a ring from radius 2.4 to 5.4.
+            draw_poly_lines(c.x, c.y, 32, 2.4, 0.0, 3.0, color);
+            for i in 0..8 {
+                let out = Vec2::from_angle(i as f32 * std::f32::consts::FRAC_PI_4);
+                let (a, b) = (c + 4.8 * out, c + 7.0 * out);
+                draw_line(a.x, a.y, b.x, b.y, 2.6, color);
             }
         }
         Icon::Follow => {
@@ -518,6 +535,23 @@ pub fn lerp(a: Color, b: Color, t: f32) -> Color {
 pub struct Tip {
     pub at: Vec2,
     pub label: String,
+}
+
+impl Tip {
+    /// 4 under the icon button `r` that it names.
+    fn under(r: Rect, name: &str) -> Tip {
+        Tip {
+            at: vec2(r.center().x, r.bottom() - 16.0),
+            label: name.to_string(),
+        }
+    }
+}
+
+fn icon_button(r: Rect, which: Icon, hovered: bool) {
+    if hovered {
+        rounded_rect(r, CONTROL_RADIUS, hex(style::TRACK));
+    }
+    icon(which, r.center(), hex(style::TEXT_MUTED));
 }
 
 /// The label of the tooltip on screen and when (`get_time`) it first showed.
@@ -633,19 +667,49 @@ const SAVE_LABEL: &str = "Save";
 const QUIT_LABEL: &str = "Quit";
 /// The Esc menu keeps this line's width up to 999 seconds.
 const SAVED_SAMPLE: &str = "Saved 000 seconds ago";
+const SETTINGS_LABEL: &str = "Settings";
+const BACK_LABEL: &str = "Back";
+const RESET_ALL_LABEL: &str = "Reset all progress";
+const RESET_QUESTION: &str = "Reset and restart?";
+const RESET_WARNING: [&str; 2] = ["Money, place and opened", "areas are lost for good."];
+const RESET_FAILED: [&str; 2] = ["Could not reset.", "Nothing was lost."];
+const CANCEL_LABEL: &str = "Cancel";
+const RESET_LABEL: &str = "Reset";
 const MENU_GAP: f32 = 8.0;
 const SAVE_LINE_H: f32 = 12.0;
+const TEXT_ROW_H: f32 = 16.0;
 
-/// The Esc menu: its card in the middle of the window, the two buttons and the save line.
+/// The Esc menu's first page: its card in the middle of the window, two buttons, the gear that
+/// opens the settings and the save line. The other pages are laid out from it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MenuLayout {
     pub card: Rect,
     pub save: Rect,
     pub quit: Rect,
+    pub gear: Rect,
     pub line: Rect,
 }
 
-/// The buttons are equally wide, and together at least as wide as the save line.
+/// The Esc menu's settings page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SettingsLayout {
+    pub card: Rect,
+    pub back: Rect,
+    pub title: Rect,
+    pub reset_all: Rect,
+}
+
+/// The question before a reset.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ConfirmLayout {
+    pub card: Rect,
+    pub question: Rect,
+    pub lines: [Rect; 2],
+    pub cancel: Rect,
+    pub reset: Rect,
+}
+
+/// Save and Quit are equally wide, and together at least as wide as the save line.
 pub fn menu_layout(screen: Vec2, line: &(String, Look), measure: Measure) -> MenuLayout {
     let &(ref text, Look(size, weight, _)) = line;
     let line_w = measure(SAVED_SAMPLE, CAPTION, Weight::Regular).max(measure(text, size, weight));
@@ -653,37 +717,122 @@ pub fn menu_layout(screen: Vec2, line: &(String, Look), measure: Measure) -> Men
         .max(button_width(QUIT_LABEL, ButtonKind::Secondary, measure))
         .max(((line_w - MENU_GAP) / 2.0).ceil());
     let size = vec2(
-        2.0 * w + MENU_GAP + 2.0 * PAD,
+        2.0 * w + 2.0 * MENU_GAP + CONTROL_H + 2.0 * PAD,
         CONTROL_H + MENU_GAP + SAVE_LINE_H + 2.0 * PAD,
     );
     let at = ((screen - size) / 2.0).round();
     let card = Rect::new(at.x, at.y, size.x, size.y);
     let inner = inset(card, PAD);
     let save = Rect::new(inner.x, inner.y, w, CONTROL_H);
+    let quit = Rect::new(save.right() + MENU_GAP, save.y, w, CONTROL_H);
     MenuLayout {
         card,
         save,
-        quit: Rect::new(save.right() + MENU_GAP, save.y, w, CONTROL_H),
+        quit,
+        gear: Rect::new(quit.right() + MENU_GAP, save.y, CONTROL_H, CONTROL_H),
         line: Rect::new(inner.x, save.bottom() + MENU_GAP, inner.w, SAVE_LINE_H),
     }
 }
 
-/// The Esc menu, over a scrim that dims the whole window.
+/// The settings page: as wide as `menu` and with the same top edge.
+pub fn settings_layout(menu: &MenuLayout) -> SettingsLayout {
+    let inner = inset(menu.card, PAD);
+    let back = Rect::new(inner.x, inner.y, CONTROL_H, CONTROL_H);
+    let title_x = back.right() + 4.0;
+    let reset_all = Rect::new(inner.x, back.bottom() + MENU_GAP, inner.w, CONTROL_H);
+    SettingsLayout {
+        card: Rect {
+            h: reset_all.bottom() + PAD - menu.card.y,
+            ..menu.card
+        },
+        back,
+        title: Rect::new(title_x, back.y, inner.right() - title_x, CONTROL_H),
+        reset_all,
+    }
+}
+
+/// The reset question: as wide as `menu` and with the same top edge.
+pub fn confirm_layout(menu: &MenuLayout) -> ConfirmLayout {
+    let inner = inset(menu.card, PAD);
+    let question = Rect::new(inner.x, inner.y, inner.w, TEXT_ROW_H);
+    let line = Rect {
+        y: question.bottom() + 4.0,
+        ..question
+    };
+    let second = Rect {
+        y: line.bottom(),
+        ..line
+    };
+    let w = (inner.w - MENU_GAP) / 2.0;
+    // Lower than "Reset all progress", so a double click on that never lands on Reset.
+    let cancel = Rect::new(inner.x, second.bottom() + PAD, w, CONTROL_H);
+    ConfirmLayout {
+        card: Rect {
+            h: cancel.bottom() + PAD - menu.card.y,
+            ..menu.card
+        },
+        question,
+        lines: [line, second],
+        cancel,
+        reset: Rect {
+            x: cancel.right() + MENU_GAP,
+            ..cancel
+        },
+    }
+}
+
+/// The open Esc menu's `page`, over a scrim that dims the whole window. Returns the tooltip to
+/// draw on top.
 pub fn draw_menu(
     font: &LabelFont,
     screen: Vec2,
+    page: Menu,
     menu: &MenuLayout,
     line: &(String, Look),
     mouse: Vec2,
-) {
+) -> Option<Tip> {
     let scrim = rgba(style::SCRIM, SCRIM_ALPHA);
     draw_rectangle(0.0, 0.0, screen.x, screen.y, scrim);
-    card(menu.card);
-    let hovered = menu.save.contains(mouse);
-    button(font, menu.save, SAVE_LABEL, ButtonKind::Primary, hovered);
-    let hovered = menu.quit.contains(mouse);
-    button(font, menu.quit, QUIT_LABEL, ButtonKind::Secondary, hovered);
-    text_centred(font, &line.0, menu.line, line.1);
+    let labelled = |r: Rect, label, kind| button(font, r, label, kind, r.contains(mouse));
+    let icon_only = |r: Rect, which, name| {
+        let hovered = r.contains(mouse);
+        icon_button(r, which, hovered);
+        hovered.then(|| Tip::under(r, name))
+    };
+    let row = |s, r: Rect, look| text(font, s, r.x, r.center().y, look);
+    match page {
+        Menu::Closed => None,
+        Menu::Open => {
+            card(menu.card);
+            labelled(menu.save, SAVE_LABEL, ButtonKind::Primary);
+            labelled(menu.quit, QUIT_LABEL, ButtonKind::Secondary);
+            text_centred(font, &line.0, menu.line, line.1);
+            icon_only(menu.gear, Icon::Gear, SETTINGS_LABEL)
+        }
+        Menu::Settings => {
+            let page = settings_layout(menu);
+            card(page.card);
+            row(SETTINGS_LABEL, page.title, strong(style::TEXT));
+            labelled(page.reset_all, RESET_ALL_LABEL, ButtonKind::Secondary);
+            icon_only(page.back, Icon::ChevronLeft, BACK_LABEL)
+        }
+        Menu::Confirm { failed } => {
+            let page = confirm_layout(menu);
+            card(page.card);
+            row(RESET_QUESTION, page.question, strong(style::TEXT));
+            let (lines, look) = if failed {
+                (RESET_FAILED, strong(style::TEXT))
+            } else {
+                (RESET_WARNING, body(style::TEXT_MUTED))
+            };
+            for (s, r) in lines.into_iter().zip(page.lines) {
+                row(s, r, look);
+            }
+            labelled(page.cancel, CANCEL_LABEL, ButtonKind::Primary);
+            labelled(page.reset, RESET_LABEL, ButtonKind::Secondary);
+            None
+        }
+    }
 }
 
 const LOAD_FAILED: &str = "Could not load the map";
@@ -989,16 +1138,10 @@ impl<'a> Column<'a> {
         self.controls.push((r, Control::Button));
         let hovered = self.hovered(r);
         if hovered {
-            self.tooltip = Some(Tip {
-                at: vec2(r.center().x, r.bottom() - 16.0),
-                label: name.to_string(),
-            });
+            self.tooltip = Some(Tip::under(r, name));
         }
         if self.font.is_some() {
-            if hovered {
-                rounded_rect(r, CONTROL_RADIUS, hex(style::TRACK));
-            }
-            icon(which, r.center(), hex(style::TEXT_MUTED));
+            icon_button(r, which, hovered);
         }
         self.pressed(r)
     }
@@ -1211,10 +1354,17 @@ pub mod tests {
             SAVE_LABEL,
             QUIT_LABEL,
             SAVED_SAMPLE,
+            SETTINGS_LABEL,
+            BACK_LABEL,
+            RESET_ALL_LABEL,
+            RESET_QUESTION,
+            CANCEL_LABEL,
+            RESET_LABEL,
             LOAD_FAILED,
             RETRY_LABEL,
             "0123456789 / tiles",
         ];
+        let fixed = fixed.into_iter().chain(RESET_WARNING).chain(RESET_FAILED);
         for s in fixed {
             assert!(s.chars().all(is_common), "{s}");
         }
@@ -1236,23 +1386,70 @@ pub mod tests {
         assert_eq!(
             menu,
             MenuLayout {
-                card: Rect::new(327.0, 264.0, 146.0, 72.0),
-                save: Rect::new(339.0, 276.0, 57.0, 28.0),
-                quit: Rect::new(404.0, 276.0, 57.0, 28.0),
-                line: Rect::new(339.0, 312.0, 122.0, 12.0),
+                card: Rect::new(309.0, 264.0, 182.0, 72.0),
+                save: Rect::new(321.0, 276.0, 57.0, 28.0),
+                quit: Rect::new(386.0, 276.0, 57.0, 28.0),
+                gear: Rect::new(451.0, 276.0, 28.0, 28.0),
+                line: Rect::new(321.0, 312.0, 158.0, 12.0),
+            }
+        );
+        assert_eq!(
+            settings_layout(&menu),
+            SettingsLayout {
+                card: Rect::new(309.0, 264.0, 182.0, 88.0),
+                back: Rect::new(321.0, 276.0, 28.0, 28.0),
+                title: Rect::new(353.0, 276.0, 126.0, 28.0),
+                reset_all: Rect::new(321.0, 312.0, 158.0, 28.0),
+            }
+        );
+        assert_eq!(
+            confirm_layout(&menu),
+            ConfirmLayout {
+                card: Rect::new(309.0, 264.0, 182.0, 116.0),
+                question: Rect::new(321.0, 276.0, 158.0, 16.0),
+                lines: [
+                    Rect::new(321.0, 296.0, 158.0, 16.0),
+                    Rect::new(321.0, 312.0, 158.0, 16.0),
+                ],
+                cancel: Rect::new(321.0, 340.0, 75.0, 28.0),
+                reset: Rect::new(404.0, 340.0, 75.0, 28.0),
             }
         );
         // No line up to 999 seconds changes it.
         for s in ["Saved just now", "Saved 999 seconds ago"] {
             assert_eq!(at(w800, s), menu, "{s}");
         }
+        let small = at(w480, "Not saved yet");
         assert_eq!(
-            at(w480, "Not saved yet"),
+            small,
             MenuLayout {
-                card: Rect::new(167.0, 144.0, 146.0, 72.0),
-                save: Rect::new(179.0, 156.0, 57.0, 28.0),
-                quit: Rect::new(244.0, 156.0, 57.0, 28.0),
-                line: Rect::new(179.0, 192.0, 122.0, 12.0),
+                card: Rect::new(149.0, 144.0, 182.0, 72.0),
+                save: Rect::new(161.0, 156.0, 57.0, 28.0),
+                quit: Rect::new(226.0, 156.0, 57.0, 28.0),
+                gear: Rect::new(291.0, 156.0, 28.0, 28.0),
+                line: Rect::new(161.0, 192.0, 158.0, 12.0),
+            }
+        );
+        assert_eq!(
+            settings_layout(&small),
+            SettingsLayout {
+                card: Rect::new(149.0, 144.0, 182.0, 88.0),
+                back: Rect::new(161.0, 156.0, 28.0, 28.0),
+                title: Rect::new(193.0, 156.0, 126.0, 28.0),
+                reset_all: Rect::new(161.0, 192.0, 158.0, 28.0),
+            }
+        );
+        assert_eq!(
+            confirm_layout(&small),
+            ConfirmLayout {
+                card: Rect::new(149.0, 144.0, 182.0, 116.0),
+                question: Rect::new(161.0, 156.0, 158.0, 16.0),
+                lines: [
+                    Rect::new(161.0, 176.0, 158.0, 16.0),
+                    Rect::new(161.0, 192.0, 158.0, 16.0),
+                ],
+                cancel: Rect::new(161.0, 220.0, 75.0, 28.0),
+                reset: Rect::new(244.0, 220.0, 75.0, 28.0),
             }
         );
         // A longer line widens both buttons, and the card stays centred.
@@ -1262,6 +1459,23 @@ pub mod tests {
         assert_eq!(long.quit.x, long.save.right() + 8.0);
         let text_w = noto_measure("Saved 123456 seconds ago", CAPTION, Weight::Regular);
         assert!(long.line.w >= text_w && long.line.right() + PAD == long.card.right());
+
+        for menu in [menu, small, long] {
+            let (settings, confirm) = (settings_layout(&menu), confirm_layout(&menu));
+            for (card, controls) in [
+                (menu.card, vec![menu.save, menu.quit, menu.gear]),
+                (settings.card, vec![settings.back, settings.reset_all]),
+                (confirm.card, vec![confirm.cancel, confirm.reset]),
+            ] {
+                for (i, r) in controls.iter().enumerate() {
+                    assert_eq!(inset(card, PAD).combine_with(*r), inset(card, PAD));
+                    let near = |other: &Rect| inset(*other, -3.9).overlaps(r);
+                    assert!(!controls[..i].iter().any(near), "{controls:?}");
+                }
+            }
+            // A double click on "Reset all progress" never resets.
+            assert!(confirm.reset.y >= settings.reset_all.bottom());
+        }
     }
 
     #[test]

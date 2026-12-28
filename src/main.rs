@@ -26,6 +26,7 @@ mod ui;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::LazyLock;
 use std::time::{Duration, Instant, SystemTime};
 
 use loading::Loading;
@@ -60,13 +61,15 @@ const SMOKE_ENV: &str = "OSM_WALKER_SMOKE_SCREENSHOT";
 const SMOKE_TIMEOUT: Duration = Duration::from_secs(60);
 /// With smoke mode, also draw the UI (the bar, FPS, Debug pill) and wait for a route,
 /// for design screenshots. `panel` is only that; a debug page name also opens the debug window on it,
-/// and `menu` the Esc menu. `loading` and `load_failed` save only the loading screen, at once.
+/// and `menu`, `menu_settings`, `menu_confirm` (the reset question) and `menu_tip` (the mouse on its
+/// gear) a page of the Esc menu. `loading` and `load_failed` save only the loading screen, at once.
 /// Any other value exits 1 and lists the pages.
 const SMOKE_UI_ENV: &str = "OSM_WALKER_SMOKE_UI";
 /// With a smoke UI shot, `1` freezes the arrival feedback (the open, tinted bar) at `REVIEW_AGE`
 /// seconds, for design review. It never credits money.
 const SMOKE_EARN_ENV: &str = "OSM_WALKER_SMOKE_EARN";
-/// With a smoke UI shot, `1` shows the bar and the Esc menu as after a failed save.
+/// With a smoke UI shot, `1` shows the bar and the Esc menu as after a failed save, and
+/// `menu_confirm` as after a failed reset.
 const SMOKE_SAVE_FAILED_ENV: &str = "OSM_WALKER_SMOKE_SAVE_FAILED";
 /// `1` picks goals within `NEAR_GOAL_M` of him, so a test needn't wait for a walk of kilometres.
 const NEAR_GOAL_ENV: &str = "OSM_WALKER_NEAR_GOAL";
@@ -145,11 +148,19 @@ async fn main() {
     // The loop saves first, then exits.
     prevent_quit();
     // Parsed here, so it never costs a frame while playing.
-    std::sync::LazyLock::force(&osm_walker::areas::AREAS);
+    LazyLock::force(&osm_walker::areas::AREAS);
     if editor::is_wanted() {
         editor::run().await;
         return;
     }
+    loop {
+        play().await;
+    }
+}
+
+/// One run of the game, from the loading screen on. It returns only after the player reset his
+/// progress; nothing of the run is left then, so the next call is a first start.
+async fn play() {
     let fetcher = TileFetcher::start(PathBuf::from(CACHE_DIR));
     let smoke_screenshot = std::env::var(SMOKE_ENV).ok();
     let started = Instant::now();
@@ -188,10 +199,12 @@ async fn main() {
         let is_debug_page = debug_ui::Page::parse(page).is_some();
         #[cfg(not(debug_assertions))]
         let is_debug_page = false;
-        if !is_debug_page && !matches!(page, "panel" | "menu") {
+        let is_menu_page = matches!(page, "menu" | "menu_settings" | "menu_confirm" | "menu_tip");
+        if !is_debug_page && !is_menu_page && page != "panel" {
             eprintln!(
-                "{SMOKE_UI_ENV}: no page `{page}`; there are panel, menu, loading, load_failed \
-                 and in debug builds graph, pathfind, tiles, areas"
+                "{SMOKE_UI_ENV}: no page `{page}`; there are panel, menu, menu_settings, \
+                 menu_confirm, menu_tip, loading, load_failed and in debug builds graph, \
+                 pathfind, tiles, areas"
             );
             std::process::exit(1);
         }
@@ -204,8 +217,14 @@ async fn main() {
     // The last try to save (`get_time`), which paces the autosave, and the last one that worked.
     let mut last_save = 0.0;
     let mut saved_at: Option<f64> = None;
+    let failed_review =
+        smoke_ui.is_some() && std::env::var(SMOKE_SAVE_FAILED_ENV).is_ok_and(|v| v == "1");
     let mut menu = match smoke_ui.as_deref() {
-        Some("menu") => Menu::Open,
+        Some("menu" | "menu_tip") => Menu::Open,
+        Some("menu_settings") => Menu::Settings,
+        Some("menu_confirm") => Menu::Confirm {
+            failed: failed_review,
+        },
         _ => Menu::Closed,
     };
     // The areas still closed to him, set in the editor.
@@ -222,10 +241,16 @@ async fn main() {
         .as_ref()
         .and_then(|file| Some((file.save.position?, file.save.goal, file.save.progress)));
 
-    // A new player spawns on a random node within this distance of the start, once every z14 cell
-    // in reach has loaded (or failed); a saved one where he stood.
+    // A new player spawns on a random open node within this distance of the start, once every z14
+    // cell in reach has loaded (or failed); a saved one where he stood.
     const SPAWN_RADIUS_M: f64 = 1000.0;
-    let start = resume.map_or(world_fraction(START_LAT, START_LON), |(at, ..)| at);
+    let start = resume.map_or_else(
+        || {
+            let centre = world_fraction(START_LAT, START_LON);
+            locks.nearest_open(centre).unwrap_or(centre)
+        },
+        |(at, ..)| at,
+    );
     // macroquad's default seed is fixed.
     let nanos = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -249,14 +274,17 @@ async fn main() {
     };
 
     let mut last_mouse = mouse_position();
-    let font = label_draw::LabelFont::load();
+    // Kept for the next run: deleting a font's texture while miniquad still has it bound can break
+    // the next one made.
+    static FONT: LazyLock<label_draw::LabelFont> = LazyLock::new(label_draw::LabelFont::load);
+    let font = &*FONT;
     let icons = label_draw::Icons::load();
     let map_pipeline = render::pipeline(false);
     let earn_review = smoke_ui.is_some() && std::env::var(SMOKE_EARN_ENV).is_ok_and(|v| v == "1");
     if smoke_ui.is_some()
         && let Some(panel) = &mut panel
     {
-        panel.save_failed = std::env::var(SMOKE_SAVE_FAILED_ENV).is_ok_and(|v| v == "1");
+        panel.save_failed = failed_review;
     }
     let near_goals = std::env::var(NEAR_GOAL_ENV).is_ok_and(|v| v == "1");
     // When (`get_time`) and how far from him (world) the camera last set off back to him.
@@ -394,6 +422,13 @@ async fn main() {
             // As the window's X does: the loop top saves and exits.
             miniquad::window::request_quit();
         }
+        if action == Some(menu::Action::Reset) {
+            if save.as_ref().is_none_or(save::SaveFile::reset) {
+                // At once, before anything can save the old progress again.
+                return;
+            }
+            menu = Menu::Confirm { failed: true };
+        }
         // With the menu open, or in the frame that closes it, nothing else gets any input.
         let masked = opaque || was_open || menu.is_open();
         let (pressed, wheel) = if masked {
@@ -512,11 +547,12 @@ async fn main() {
                 });
             if walker.is_none() && !lost {
                 let mut nodes = graph.nodes_within(start, SPAWN_RADIUS_M);
-                let connected = walker::largest_part(&graph, &nodes);
-                nodes.retain(|n| connected.contains(n));
-                if nodes.iter().any(|&n| !locks.is_closed(n)) {
-                    nodes.retain(|&n| !locks.is_closed(n));
+                let mut connected = walker::largest_part(&graph, &nodes, &locks);
+                // No open street in reach, and not because its tile failed: a closed one then.
+                if connected.is_empty() && !spawn_cells.iter().any(failed) {
+                    connected = walker::largest_part(&graph, &nodes, &Locks::default());
                 }
+                nodes.retain(|n| connected.contains(n));
                 walker = nodes.choose().copied().map(Walker::new);
             }
             if let Some(walker) = &mut walker {
@@ -536,7 +572,9 @@ async fn main() {
                              did not spawn; his save is kept"
                         );
                     } else {
-                        eprintln!("no street node within {SPAWN_RADIUS_M} m of the start");
+                        eprintln!(
+                            "no street node to spawn on within {SPAWN_RADIUS_M} m of the start"
+                        );
                     }
                     if smoke_screenshot.is_some() || bench_out.is_some() {
                         std::process::exit(1);
@@ -672,7 +710,7 @@ async fn main() {
                 TileState::Ready(ready) if nearby.contains(tile) => Some((tile.z, ready.as_mut())),
                 _ => None,
             });
-            render::prepare(nearby_ready, draw_view.zoom, &font);
+            render::prepare(nearby_ready, draw_view.zoom, font);
         }
 
         if !matches!(&placement, Some((zoom, _)) if *zoom == draw_view.zoom) {
@@ -744,14 +782,14 @@ async fn main() {
             }
         }
         if !show_areas {
-            label_draw::draw_labels(&line_labels, offset, &font, &icons);
+            label_draw::draw_labels(&line_labels, offset, font, &icons);
         }
         if let Some(walker) = guide {
             draw_route(&draw_view, screen, &walker.remaining());
         }
         // Over the route, so it never cuts through a place name.
         if !show_areas {
-            label_draw::draw_labels(&point_labels, offset, &font, &icons);
+            label_draw::draw_labels(&point_labels, offset, font, &icons);
         }
 
         // Under the graph overlay, which flushes macroquad's batch before drawing its own meshes.
@@ -793,7 +831,7 @@ async fn main() {
 
         #[cfg(debug_assertions)]
         if let Some(areas) = area_map.as_mut().filter(|_| show_areas) {
-            areas.draw_labels(locks.goals(), &draw_view, screen, &font);
+            areas.draw_labels(locks.goals(), &draw_view, screen, font);
         }
 
         // Over the overlays, so a node dot never lands on it; under the debug pathfind and the player.
@@ -817,20 +855,20 @@ async fn main() {
         #[cfg(debug_assertions)]
         if let Some((hover, filter, rect)) = hover_card {
             let at = mouse.into();
-            graph_overlay::draw_hover(&graph, &filter, &hover, &draw_view, screen, at, &font, rect);
+            graph_overlay::draw_hover(&graph, &filter, &hover, &draw_view, screen, at, font, rect);
         } else if let Some((area, ui)) = hovered_area.zip(debug_ui.as_ref()) {
-            area_map::draw_card(area, &properties, mouse.into(), screen_size, ui.rect, &font);
+            area_map::draw_card(area, &properties, mouse.into(), screen_size, ui.rect, font);
         }
 
         // Above the whole map, under the chrome.
         if let Some(walker) = &walker {
             ui::draw_player(draw_view.pixel(walker.position(), screen), 1.0);
         }
-        ui::draw_attribution(&font, corners.attribution, fps_text.as_deref());
+        ui::draw_attribution(font, corners.attribution, fps_text.as_deref());
         let tip = panel
             .as_mut()
             .zip(player.as_ref())
-            .and_then(|(panel, (money, text))| panel.draw(*money, text, now, &font, pointer));
+            .and_then(|(panel, (money, text))| panel.draw(*money, text, now, font, pointer));
 
         #[cfg(debug_assertions)]
         if let Some(debug_ui) = &mut debug_ui {
@@ -852,7 +890,7 @@ async fn main() {
                 &graph,
                 draw_view.zoom,
                 &counts,
-                &font,
+                font,
                 chrome,
                 screen_size,
                 input,
@@ -861,31 +899,43 @@ async fn main() {
         }
         #[cfg(debug_assertions)]
         let tip = tip.or_else(|| debug_ui.as_ref()?.tip.clone());
-        let shown = tip_fade.step(tip.as_ref().map(|tip| tip.label.as_str()), now);
-        if let Some(tip) = &tip {
-            // A smoke shot must not catch it half way.
-            let alpha = if smoke_screenshot.is_some() {
-                1.0
-            } else {
-                shown
-            };
-            ui::tooltip(&font, tip, alpha);
+        let mut draw_tip = |tip: Option<ui::Tip>| {
+            let shown = tip_fade.step(tip.as_ref().map(|tip| tip.label.as_str()), now);
+            if let Some(tip) = &tip {
+                // A smoke shot must not catch it half way.
+                let alpha = if smoke_screenshot.is_some() {
+                    1.0
+                } else {
+                    shown
+                };
+                ui::tooltip(font, tip, alpha);
+            }
+        };
+        if !menu.is_open() {
+            draw_tip(tip);
         }
 
         if let Some(loading) = &loading {
             let (caption, marks) = (loading.caption(), loading.marks(now));
             let alpha = loading.alpha(now);
-            ui::draw_loading(&font, screen_size, &caption, marks, alpha, mouse.into());
+            ui::draw_loading(font, screen_size, &caption, marks, alpha, mouse.into());
         }
 
         if menu.is_open() {
             let (layout, line) = menu_view(&panel, saved_at);
-            let mouse = if smoke_screenshot.is_some() {
-                OFF_WINDOW
-            } else {
-                mouse.into()
+            let mouse = match smoke_ui.as_deref() {
+                Some("menu_tip") => layout.gear.center(),
+                Some(_) => OFF_WINDOW,
+                None => mouse.into(),
             };
-            ui::draw_menu(&font, screen_size, &layout, &line, mouse);
+            draw_tip(ui::draw_menu(
+                font,
+                screen_size,
+                menu,
+                &layout,
+                &line,
+                mouse,
+            ));
         }
 
         if let Some(path) = &smoke_screenshot {

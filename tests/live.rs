@@ -385,6 +385,8 @@ fn no_street_node_near_the_start_fails_smoke_and_bench() {
             .current_dir(&dir)
             .env_remove("OSM_WALKER_SMOKE_SCREENSHOT")
             .env_remove("OSM_WALKER_BENCH")
+            // Every area is open, so he starts in the centre.
+            .env("OSM_WALKER_CONDITIONS", dir.join("conditions.json"))
             .env(env, &value)
             .output()
             .unwrap();
@@ -625,7 +627,7 @@ fn smoke_ui_shows_the_bar_and_never_writes_the_save() {
     // to 65% in the bar's top padding.
     let card = share_close(&menu, 340..460, 266..274, SURFACE, 4);
     assert!(card >= 0.95, "only {card} of the menu's top is white");
-    let save = share_close(&menu, 341..350, 280..300, ACCENT, 4);
+    let save = share_close(&menu, 323..332, 280..300, ACCENT, 4);
     assert!(save >= 0.95, "only {save} of Save's left end is its fill");
     let dimmed = share_close(&menu, 130..590, 14..18, 0xa6a6a6, 4);
     assert!(dimmed >= 0.95, "only {dimmed} of the bar's top is dimmed");
@@ -662,6 +664,7 @@ fn normal_mode_saves_ten_euros_per_goal_reached() {
 /// 50 s of walking at least, so no arrival in a short test. Returns his place and the goal.
 #[cfg(windows)]
 fn seed_far_goal(dir: &Path) -> ((f64, f64), u64) {
+    use osm_walker::conditions::Locks;
     use osm_walker::graph::{StreetGraph, distance_m, node_world};
     use osm_walker::{route::snap_cells, walker, world_fraction, world_lat_lon};
 
@@ -680,7 +683,9 @@ fn seed_far_goal(dir: &Path) -> ((f64, f64), u64) {
         graph.add_cell(cell.expect("a z14 tile builds a cell"));
     }
     let near = graph.nodes_within(centre, 1000.0);
-    let mut part: Vec<_> = walker::largest_part(&graph, &near).into_iter().collect();
+    let mut part: Vec<_> = walker::largest_part(&graph, &near, &Locks::default())
+        .into_iter()
+        .collect();
     let from = |n: &u64| distance_m(centre, node_world(*n));
     part.sort_by(|a, b| from(a).total_cmp(&from(b)));
     let at = node_world(part[0]);
@@ -863,9 +868,18 @@ const ESC: (usize, i32) = (0x1b, 0x01);
 const ENTER: (usize, i32) = (0x0d, 0x1c);
 /// The Esc menu's buttons: the card is centred in the window.
 #[cfg(windows)]
-const MENU_SAVE: (i32, i32) = (367, 290);
+const MENU_SAVE: (i32, i32) = (349, 290);
 #[cfg(windows)]
-const MENU_QUIT: (i32, i32) = (432, 290);
+const MENU_QUIT: (i32, i32) = (414, 290);
+#[cfg(windows)]
+const MENU_GEAR: (i32, i32) = (465, 290);
+/// "Reset all progress" on its settings page, then the buttons of the question that opens.
+#[cfg(windows)]
+const RESET_ALL: (i32, i32) = (400, 326);
+#[cfg(windows)]
+const RESET_CANCEL: (i32, i32) = (358, 354);
+#[cfg(windows)]
+const RESET: (i32, i32) = (441, 354);
 /// The loading screen's Retry button.
 #[cfg(windows)]
 const RETRY: (i32, i32) = (478, 358);
@@ -932,6 +946,114 @@ fn esc_menu_quits_even_when_saving_fails() {
     assert_eq!(app.quit().code(), Some(0));
     let after = std::fs::read_to_string(dir.join("save.json")).unwrap();
     assert_eq!(after, seeded);
+}
+
+/// Reset deletes his progress but not his settings, and starts the game again in the same process,
+/// in the only area that is open to a new player.
+#[cfg(windows)]
+#[test]
+fn esc_menu_reset_starts_a_new_game() {
+    use osm_walker::areas::{AREAS, index_of};
+    use osm_walker::conditions::{self, AreaProperties, Condition, Locks};
+    use osm_walker::graph::distance_m;
+    use osm_walker::world_fraction;
+
+    if !window_tests_enabled() {
+        return;
+    }
+    let dir = seeded_dir("menu_reset");
+    seed_far_goal(&dir);
+    let settings = "{\"show_path\":false}";
+    std::fs::write(dir.join("settings.json"), settings).unwrap();
+    // Far from the centre, where he would start with every area open.
+    let open = index_of("ж.к. Стрелбище").unwrap();
+    let mut properties = AreaProperties::default();
+    for area in (0..AREAS.len()).filter(|&area| area != open) {
+        properties.set_conditions(area, vec![Condition::GoalsCompleted(1)]);
+    }
+    conditions::save(&dir.join("conditions.json"), &properties).unwrap();
+    let mut app = App::start(&dir, &[]);
+    app.wait_opened();
+    let pid = app.child.id();
+    press_key(pid, ESC.0, ESC.1);
+    for at in [MENU_GEAR, RESET_ALL, RESET] {
+        click_window(pid, at);
+    }
+    app.wait_for("player spawned");
+    app.wait_opened();
+    app.assert_running();
+    assert_eq!(app.close().code(), Some(0));
+
+    let text = std::fs::read_to_string(dir.join("save.json")).unwrap();
+    let (money, (lat, lon), _) = whole_save(&text).expect(&text);
+    assert_eq!(money, 0);
+    // A street between two open nodes may cut a corner of the border.
+    let at = world_fraction(lat, lon);
+    let nearest = Locks::new(&properties, 0).nearest_open(at).unwrap();
+    assert!(distance_m(at, nearest) < 100.0, "{text}");
+    let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(json["goals"], 0);
+    let after = std::fs::read_to_string(dir.join("settings.json")).unwrap();
+    assert_eq!(after, settings);
+}
+
+/// Cancel, Enter, a double click on "Reset all progress" and a press outside keep his progress, and
+/// so does a reset that can't delete the save; the game goes on.
+#[cfg(windows)]
+#[test]
+fn esc_menu_keeps_progress_without_a_reset_that_works() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    if !window_tests_enabled() {
+        return;
+    }
+    let dir = seeded_dir("menu_no_reset");
+    let (_, goal) = seed_far_goal(&dir);
+    let save = dir.join("save.json");
+    let mut app = App::start(&dir, &[]);
+    app.wait_opened();
+    let pid = app.child.id();
+    // Its money and goal; the seeded file lacks the other fields until the game first saves.
+    let kept = || {
+        let text = std::fs::read_to_string(&save).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!((&json["money"], &json["goal"]), (&120.into(), &goal.into()));
+        text
+    };
+
+    press_key(pid, ESC.0, ESC.1);
+    for at in [MENU_GEAR, RESET_ALL, RESET_CANCEL, RESET_ALL] {
+        click_window(pid, at);
+    }
+    press_key(pid, ENTER.0, ENTER.1);
+    for at in [RESET_ALL, RESET_ALL, (100, 500)] {
+        click_window(pid, at);
+    }
+    kept();
+
+    press_key(pid, ESC.0, ESC.1);
+    for at in [MENU_GEAR, RESET_ALL] {
+        click_window(pid, at);
+    }
+    // Shared for reading and writing, not for deleting.
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(3)
+        .open(&save)
+        .unwrap();
+    click_window(pid, RESET);
+    app.wait_for("could not delete");
+    drop(held);
+    app.assert_running();
+    let before = kept();
+    // Back to the first page, where Save writes what the game still holds: he walked while the menu
+    // was closed.
+    for _ in 0..2 {
+        press_key(pid, ESC.0, ESC.1);
+    }
+    click_window(pid, MENU_SAVE);
+    assert_ne!(kept(), before, "Save wrote nothing");
+    assert_eq!(app.quit().code(), Some(0));
 }
 
 /// While the Esc menu is open he earns nothing and nothing is saved, though his goals are only

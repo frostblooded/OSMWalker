@@ -75,12 +75,14 @@ pub fn open_nodes(graph: &StreetGraph, from: NodeId, locks: &Locks) -> Vec<NodeI
     nodes
 }
 
-/// The largest set of nodes joined by walkable links that has one of `near` in it. He spawns in it:
-/// on a small fragment cut off from the other streets he would never find a route.
-pub fn largest_part(graph: &StreetGraph, near: &[NodeId]) -> HashSet<NodeId> {
+/// The largest set of nodes outside closed areas, joined by walkable links, that has one of `near`
+/// in it. He spawns in it: on a small fragment cut off from the other streets he would never find a
+/// route.
+pub fn largest_part(graph: &StreetGraph, near: &[NodeId], locks: &Locks) -> HashSet<NodeId> {
+    let is_open = |n| !locks.is_closed(n);
     let mut seen = HashSet::new();
     let mut largest = Vec::new();
-    for &start in near.iter().filter(|&&n| walkable(graph, n)) {
+    for &start in near.iter().filter(|&&n| walkable(graph, n) && is_open(n)) {
         if !seen.insert(start) {
             continue;
         }
@@ -88,7 +90,7 @@ pub fn largest_part(graph: &StreetGraph, near: &[NodeId]) -> HashSet<NodeId> {
         let mut next = 0;
         while next < part.len() {
             for (n, _, class) in graph.links(part[next]) {
-                if class != RoadClass::Rail && seen.insert(n) {
+                if class != RoadClass::Rail && is_open(n) && seen.insert(n) {
                     part.push(n);
                 }
             }
@@ -662,6 +664,10 @@ mod tests {
         let closed = street.iter().position(|&n| locks.is_closed(n)).unwrap();
         assert!(closed > 1 && locks.is_closed(last) && locks.any_closed());
         assert_eq!(open_nodes(&graph, first, &locks), street[..closed]);
+        // He spawns on the open part, and nowhere when only closed streets are near.
+        let open_part = street[..closed].iter().copied().collect();
+        assert_eq!(largest_part(&graph, &street, &locks), open_part);
+        assert!(largest_part(&graph, &[last], &locks).is_empty());
         // From inside he may walk out.
         assert!(open_nodes(&graph, last, &locks).contains(&first));
 
@@ -712,10 +718,11 @@ mod tests {
             ],
         )]);
         let all = [a, b, c, d, e, f];
-        assert_eq!(largest_part(&graph, &all), HashSet::from([a, b, c]));
+        let open = Locks::default();
+        assert_eq!(largest_part(&graph, &all, &open), HashSet::from([a, b, c]));
         // A larger part that is nowhere near does not count.
-        assert_eq!(largest_part(&graph, &[d, f]), HashSet::from([d, e]));
-        assert!(largest_part(&graph_of(vec![]), &all).is_empty());
+        assert_eq!(largest_part(&graph, &[d, f], &open), HashSet::from([d, e]));
+        assert!(largest_part(&graph_of(vec![]), &all, &open).is_empty());
     }
 
     #[test]

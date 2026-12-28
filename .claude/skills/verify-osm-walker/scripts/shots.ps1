@@ -1,7 +1,7 @@
 # Takes several smoke screenshots at once.
 # Usage: shots.ps1 -Out <dir> -Shots "<name>[:<ui page>[:earn|failed]],..." [-Jobs 4] [-Exe <path>] [-Cwd <dir>]
 # "plain" is a bare map shot, "p1:panel" shows the chrome, "e:panel:earn" the arrival feedback,
-# "f:panel:failed" (or menu) a failed save.
+# "f:panel:failed" (or menu) a failed save, "r:menu_confirm:failed" a failed reset.
 # Prints each shot's exit code; the app's output is in <name>.log and <name>.out. Exits 1 if any failed.
 param([Parameter(Mandatory)][string]$Out, [Parameter(Mandatory)][string]$Shots, [int]$Jobs = 4,
   [string]$Exe = "target\debug\osm_walker.exe", [string]$Cwd = (Get-Location).Path)

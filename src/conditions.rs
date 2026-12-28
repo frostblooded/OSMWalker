@@ -1,6 +1,6 @@
 //! What the editor (`cargo run editor`) decides about the areas of `areas::AREAS`: their names,
 //! which are merged into one, and the conditions that open them for the player. `Locks` tells his
-//! goal picks and routes what is still closed. An area without a condition is open from the start.
+//! start, goal picks and routes what is still closed. An area without a condition is open from the start.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::areas::{AREAS, Area, index_of};
 use crate::cell::NodeId;
-use crate::graph::node_world;
+use crate::graph::{closest_point, distance_m, node_world};
 
 /// What must be true for an area to open. A new type is a variant here plus its arms below.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -330,6 +330,28 @@ impl Locks {
         area.is_some_and(|top| self.properties.is_closed(top, self.goals()))
     }
 
+    /// The point of the open areas nearest to `world`: `world` itself in an open one, else on the
+    /// border of one. None when every area is closed.
+    pub fn nearest_open(&self, world: (f64, f64)) -> Option<(f64, f64)> {
+        let is_open = |&area: &usize| {
+            let top = self.properties.top(area);
+            !self.properties.is_closed(top, self.goals())
+        };
+        let nearest = |area: usize| {
+            let area = &AREAS[area];
+            if area.contains(world) {
+                return vec![world];
+            }
+            let lines = area.rings().flat_map(|ring| ring.windows(2));
+            lines.map(|w| closest_point(world, w[0], w[1])).collect()
+        };
+        let away = |p: &(f64, f64)| distance_m(world, *p);
+        (0..AREAS.len())
+            .filter(is_open)
+            .flat_map(nearest)
+            .min_by(|a, b| away(a).total_cmp(&away(b)))
+    }
+
     /// The shown name of the area at `world`; None outside Sofia municipality.
     pub fn area_name(&self, world: (f64, f64)) -> Option<&str> {
         let area = self.properties.area_at(world)?;
@@ -454,6 +476,36 @@ mod tests {
         assert_eq!(loaded.name(iztok), "Друг");
         let loaded = load_text("names", r#"{"ж.к. Изток": {"name": " "}}"#);
         assert_eq!(loaded, Ok(AreaProperties::default()));
+    }
+
+    #[test]
+    fn the_nearest_open_point_is_here_or_on_an_open_areas_border() {
+        let centre = crate::world_fraction(42.6977, 23.3219);
+        let mut all = AreaProperties::default();
+        assert_eq!(Locks::new(&all, 0).nearest_open(centre), Some(centre));
+
+        let [boyana, bankya] = ["кв. Бояна", "гр. Банкя"].map(area);
+        for i in 0..AREAS.len() {
+            all.set_conditions(i, vec![Condition::GoalsCompleted(1)]);
+        }
+        assert_eq!(Locks::new(&all, 0).nearest_open(centre), None);
+        assert_eq!(Locks::new(&all, 1).nearest_open(centre), Some(centre));
+        // Boyana is nearer to the centre than Bankya.
+        all.set_conditions(boyana, vec![]);
+        all.set_conditions(bankya, vec![]);
+        let at = Locks::new(&all, 0).nearest_open(centre).unwrap();
+        let corners = AREAS[boyana].rings().flatten();
+        let nearest = corners
+            .map(|&p| distance_m(centre, p))
+            .fold(f64::MAX, f64::min);
+        assert!(distance_m(centre, at) <= nearest);
+        let (min, max) = (AREAS[boyana].min, AREAS[boyana].max);
+        assert!((min.0..=max.0).contains(&at.0) && (min.1..=max.1).contains(&at.1));
+        // A merged area opens with the one it is part of.
+        let mut merged = all.clone();
+        merged.merge(boyana, &[area("Център")]);
+        let nearest = Locks::new(&merged, 0).nearest_open(centre).unwrap();
+        assert!(distance_m(centre, nearest) < distance_m(centre, at));
     }
 
     #[test]

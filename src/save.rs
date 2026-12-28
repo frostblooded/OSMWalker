@@ -139,6 +139,21 @@ impl SaveFile {
         }
         written.is_ok()
     }
+
+    /// Deletes the file, so the next `load` is a first run's; no file is fine too. False only when
+    /// that failed, and then nothing is lost.
+    pub fn reset(&self) -> bool {
+        if !self.writes {
+            return true;
+        }
+        match std::fs::remove_file(&self.path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                eprintln!("could not delete {}: {error}", self.path.display());
+                false
+            }
+            _ => true,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -308,6 +323,27 @@ mod tests {
         assert!(file.store(&walker), "tried again");
         assert_eq!(read(), Some(save_json(&at(0, Some(GOAL)))));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reset_deletes_the_file() {
+        let dir = std::env::temp_dir().join(format!("osm_walker_reset_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(SAVE_PATH);
+        std::fs::write(&path, save_json(&sofia())).unwrap();
+
+        assert!(SaveFile::load(&path, false).reset(), "read-only");
+        assert!(path.exists(), "a read-only save was deleted");
+        let file = SaveFile::load(&path, true);
+        assert!(file.reset(), "deleted");
+        assert!(!path.exists());
+        assert!(file.reset(), "no file");
+        assert_eq!(SaveFile::load(&path, true).save, Save::default());
+
+        std::fs::create_dir(&path).unwrap();
+        assert!(!file.reset(), "a folder is in the way");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
