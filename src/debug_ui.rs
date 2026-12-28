@@ -346,15 +346,17 @@ fn field_text(field: Field, settings: &PathSettings) -> String {
 /// What the window keeps clear of: the Debug pill's place, the bar when open and the attribution.
 #[derive(Clone, Copy, Debug)]
 pub struct Chrome {
+    /// Where the window's right side goes.
+    pub right: f32,
     pub pill: Rect,
     pub bar: Rect,
     pub attribution: Rect,
 }
 
-/// The open window: top right 12 in, 300 wide, as tall as its content up to the space there is;
+/// The open window: at the top, 300 wide, as tall as its content up to the space there is;
 /// 8 under the bar and 8 above the attribution when it shares columns with them.
 pub fn window_rect(screen: Vec2, content_h: f32, chrome: &Chrome) -> Rect {
-    let x = screen.x - MARGIN - WIDTH;
+    let x = chrome.right - WIDTH;
     let top = if chrome.bar.right() + 8.0 > x {
         chrome.bar.bottom() + 8.0
     } else {
@@ -493,10 +495,8 @@ impl DebugUi {
         self.listing || self.pathfind.picking.is_some() || self.focus.is_some()
     }
 
-    /// Where the window is; `None` while closed.
-    pub fn window_at(&self, screen: Vec2, chrome: &Chrome) -> Option<Rect> {
+    pub fn is_open(&self) -> bool {
         self.open
-            .then(|| window_rect(screen, self.content_h, chrome))
     }
 
     /// Back to the pill, as its X does.
@@ -711,7 +711,7 @@ fn filter_section(col: &mut Column, title: &str, values: &mut [bool], items: &[(
         ui::heading(font, title, row.x, line);
     }
     let labels = ["All", "None"].map(|label| (label, ButtonKind::Secondary));
-    let widths = labels.map(|(l, k)| button_width(l, k, col.measure) + 8.0);
+    let widths = labels.map(|(l, _)| button_width(l, col.measure) + 8.0);
     let width = widths.iter().sum::<f32>() - 8.0;
     if let Some(i) = col.buttons_at(row.right() - width, row.y, &labels) {
         for &(_, n) in items {
@@ -798,7 +798,7 @@ fn pathfind_page(
     col.heading("1 · Points");
     col.gap(4.0);
     let button_w = ["Set start", "Set end", "Cancel"]
-        .map(|l| button_width(l, ButtonKind::Secondary, col.measure))
+        .map(|l| button_width(l, col.measure))
         .into_iter()
         .fold(0.0, f32::max);
     for (end, label) in [(End::Start, "Set start"), (End::End, "Set end")] {
@@ -1018,6 +1018,7 @@ mod tests {
             pill: corners.debug,
             bar: crate::game_panel::bar_rect(screen, Some(corners.debug)),
             attribution: corners.attribution,
+            right: crate::side_panel::layout(screen, 0.0).tabs[0].x - 8.0,
         }
     }
 
@@ -1157,7 +1158,7 @@ mod tests {
         assert_eq!(
             rows(0),
             (
-                Rect::new(488.0, 92.0, 300.0, 308.0),
+                Rect::new(448.0, 92.0, 300.0, 308.0),
                 vec![164.0, 200.0, 260.0, 260.0, 320.0, 360.0]
             )
         );
@@ -1165,7 +1166,7 @@ mod tests {
             assert_eq!(
                 rows(points),
                 (
-                    Rect::new(488.0, 92.0, 300.0, 348.0),
+                    Rect::new(448.0, 92.0, 300.0, 348.0),
                     vec![164.0, 200.0, 260.0, 260.0, 320.0, 360.0, 400.0]
                 )
             );
@@ -1192,7 +1193,7 @@ mod tests {
         let [clear_all, clear_path, _filters] = before[7..] else {
             panic!("{before:?}");
         };
-        assert_eq!((clear_all.x, clear_all.y), (500.0, clear_path.y));
+        assert_eq!((clear_all.x, clear_all.y), (460.0, clear_path.y));
         assert!(clear_path.x > clear_all.right());
 
         frame(&mut ui, clear_path.center(), true, 0.0);
@@ -1243,7 +1244,7 @@ mod tests {
             let chrome = chrome_at(screen);
             for content_h in [100.0, 400.0, f32::MAX] {
                 let r = window_rect(screen, content_h, &chrome);
-                assert_eq!((r.y, r.right()), (y, screen.x - MARGIN), "{screen}");
+                assert_eq!((r.y, r.right()), (y, chrome.right), "{screen}");
                 assert!(
                     r.h <= content_h && r.bottom() <= screen.y - MARGIN,
                     "{screen}"
@@ -1252,6 +1253,26 @@ mod tests {
                     assert!(apart(r, other), "{screen}: {r:?} {other:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn beside_the_side_panel_the_window_covers_neither_it_nor_its_tab() {
+        for (screen, p) in [
+            (vec2(800.0, 600.0), 0.0),
+            (vec2(800.0, 600.0), 0.5),
+            (vec2(800.0, 600.0), 1.0),
+            (vec2(480.0, 360.0), 0.0),
+        ] {
+            let side = crate::side_panel::layout(screen, p);
+            let mut chrome = chrome_at(screen);
+            chrome.right = side.tabs[0].x - 8.0;
+            let r = window_rect(screen, f32::MAX, &chrome);
+            assert!(r.x >= 0.0, "{screen}, {p}: {r:?}");
+            assert!(
+                !side.covered().any(|c| c.overlaps(&r)),
+                "{screen}, {p}: {r:?}"
+            );
         }
     }
 

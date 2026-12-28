@@ -1281,7 +1281,7 @@ impl Panel {
             return column.text("Saved", row.x, cy, ui::caption(style::TEXT_SUBTLE));
         }
         column.text("Could not save", row.x, cy, ui::strong(style::TEXT));
-        let w = ui::button_width("Retry", ButtonKind::Secondary, column.measure);
+        let w = ui::button_width("Retry", column.measure);
         let retry = Rect::new(row.right() - w, row.y, w, row.h);
         if column.button(retry, "Retry", ButtonKind::Secondary) {
             shown.action = Some(Action::Retry);

@@ -530,7 +530,7 @@ pub async fn run() {
             area_map.draw_box(*rect, areas, &drawn, screen);
         }
         if !show_areas {
-            label_draw::draw_labels(&placed, offset, &font, &icons);
+            label_draw::draw_labels(&placed, offset, &font, &icons, |_| false);
         }
 
         #[cfg(debug_assertions)]
@@ -607,6 +607,7 @@ pub async fn run() {
                 tile_overlay::TileCounts::default()
             };
             let chrome = debug_ui::Chrome {
+                right: map.x - ui::MARGIN,
                 pill: corners.debug,
                 bar: Rect::default(),
                 attribution: corners.attribution,

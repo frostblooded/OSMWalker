@@ -108,6 +108,37 @@ pub fn outline(areas: &[usize]) -> Outline {
     Outline { min, max, rings }
 }
 
+/// Triangles that fill `area`, in world fractions.
+pub fn triangles(area: &Area) -> Vec<[(f64, f64); 3]> {
+    let size = (area.max.0 - area.min.0, area.max.1 - area.min.1);
+    let mut triangles = Vec::new();
+    for part in &area.parts {
+        let points: Vec<(f64, f64)> = part.iter().flatten().copied().collect();
+        // As shares of the box: areas are tiny in world fractions.
+        let flat: Vec<f64> = points
+            .iter()
+            .flat_map(|p| [(p.0 - area.min.0) / size.0, (p.1 - area.min.1) / size.1])
+            .collect();
+        let mut end = 0;
+        let mut holes = Vec::new();
+        for ring in part {
+            if end > 0 {
+                holes.push(end);
+            }
+            end += ring.len();
+        }
+        let corners = earcutr::earcut(&flat, &holes, 2).unwrap_or_default();
+        triangles.extend(
+            corners
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|t| [points[t[0]], points[t[1]], points[t[2]]]),
+        );
+    }
+    triangles
+}
+
 /// A point as a key: the areas share their border points to the bit.
 fn bits(point: (f64, f64)) -> (u64, u64) {
     (point.0.to_bits(), point.1.to_bits())

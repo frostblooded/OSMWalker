@@ -48,8 +48,14 @@ pub struct Save {
 impl Save {
     /// What a goal earns him now.
     pub fn earnings(&self, items: &Items) -> u64 {
-        let owned = self.owned.iter();
-        let owned = owned.filter_map(|(id, &count)| Some((items.get(id)?, count)));
+        self.earnings_with(items, [])
+    }
+
+    /// What a goal would earn him with one more of each of `extra`.
+    pub fn earnings_with(&self, items: &Items, extra: impl IntoIterator<Item = ItemId>) -> u64 {
+        let owned = self.owned.iter().map(|(&id, &count)| (id, count));
+        let owned = owned.chain(extra.into_iter().map(|id| (id, 1)));
+        let owned = owned.filter_map(|(id, count)| Some((items.get(&id)?, count)));
         let modifiers =
             owned.flat_map(|(item, count)| item.modifiers.iter().map(move |&m| (m, count)));
         items::earnings(EARN, modifiers)
@@ -64,11 +70,6 @@ impl Save {
 
     fn can_buy(&self, item: &items::Item) -> bool {
         item.sold && item.price <= self.money
-    }
-
-    /// How many of the sold items he has the money for, each on its own.
-    pub fn affordable(&self, items: &Items) -> usize {
-        items.values().filter(|item| self.can_buy(item)).count()
     }
 
     /// Pays for one of `item` and puts it in the cart. False, with nothing changed, when it is not
@@ -466,9 +467,8 @@ mod tests {
         let mut items = stock();
         let mut walker = Walker::new(GOAL);
         let mut save = money(75);
-        assert_eq!(save.affordable(&items), 2);
         assert!(save.add_to_cart(&items, SHOES) && save.add_to_cart(&items, MAP));
-        assert_eq!((save.money, save.affordable(&items)), (5, 0));
+        assert_eq!(save.money, 5);
         for refused in [MAP, OLD, ItemId(99)] {
             assert!(!save.add_to_cart(&items, refused), "{refused:?}");
         }

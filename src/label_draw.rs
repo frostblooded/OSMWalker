@@ -35,9 +35,9 @@ impl Icons {
 
 /// Every font size labels and chrome use in Regular (chrome: 11 and 13).
 const SIZES: [u16; 5] = [11, 12, 13, 15, 18];
-/// The chrome's SemiBold sizes (Caption headings, Body, Title) and its Bold one (Title).
+/// The chrome's SemiBold sizes (Caption headings, Body, Title) and its Bold ones (Body, 15, Title, 20).
 const SEMIBOLD_SIZES: [u16; 3] = [11, 13, 17];
-const BOLD_SIZES: [u16; 1] = [17];
+const BOLD_SIZES: [u16; 4] = [13, 15, 17, 20];
 
 /// Font weights; chrome uses all three, map labels only Regular.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -125,11 +125,13 @@ pub fn is_common(c: char) -> bool {
 }
 
 /// Draws placed labels, their positions in pixels from a map corner that is at `offset` on screen.
+/// A point label whose anchor on screen `is_closed` is muted as a whole, like the map under it.
 pub fn draw_labels(
     labels: &[(&LabelCandidate, Placed)],
     offset: Vec2,
     font: &LabelFont,
     icons: &Icons,
+    is_closed: impl Fn(Vec2) -> bool,
 ) {
     for &(candidate, placed) in labels {
         match placed {
@@ -141,6 +143,11 @@ pub fn draw_labels(
                 text_centre,
                 ..
             } => {
+                let shade = if is_closed(at + offset) {
+                    style::muted
+                } else {
+                    |color| color
+                };
                 match icon {
                     Some(name) => {
                         let (texture, tint) = &icons.textures[name];
@@ -149,33 +156,35 @@ pub fn draw_labels(
                             dest_size: Some(Vec2::splat(pixel::round(ICON_SIZE))),
                             ..Default::default()
                         };
-                        draw_texture_ex(texture, at.x, at.y, *tint, params);
+                        draw_texture_ex(texture, at.x, at.y, shade(*tint), params);
                     }
                     None if dot => {
                         let at = at + offset;
-                        draw_circle(at.x, at.y, labels::DOT_SIZE / 2.0, candidate.color)
+                        draw_circle(at.x, at.y, labels::DOT_SIZE / 2.0, shade(candidate.color))
                     }
                     None => {}
                 }
 
                 if let Some(centre) = text_centre {
-                    draw_halo_text(candidate, font, centre, offset, 0.0);
+                    draw_halo_text(candidate, font, centre, offset, 0.0, shade);
                 }
             }
             Placed::Line { centre, angle, .. } => {
-                draw_halo_text(candidate, font, centre, offset, angle)
+                draw_halo_text(candidate, font, centre, offset, angle, |color| color)
             }
         }
     }
 }
 
-/// Draws text centred on `centre` (from the map corner at `offset`) at `angle`, with a white halo.
+/// Draws text centred on `centre` (from the map corner at `offset`) at `angle`, with a white halo, both
+/// in their `shade`.
 fn draw_halo_text(
     candidate: &LabelCandidate,
     font: &LabelFont,
     centre: Vec2,
     offset: Vec2,
     angle: f32,
+    shade: fn(Color) -> Color,
 ) {
     let font = font.font(&candidate.text, Weight::Regular);
     let direction = vec2(angle.cos(), angle.sin());
@@ -198,10 +207,15 @@ fn draw_halo_text(
 
     for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
         let at = origin + vec2(dx, dy) * halo;
-        draw_text_ex(&candidate.text, at.x, at.y, params(WHITE));
+        draw_text_ex(&candidate.text, at.x, at.y, params(shade(WHITE)));
     }
 
-    draw_text_ex(&candidate.text, origin.x, origin.y, params(candidate.color));
+    draw_text_ex(
+        &candidate.text,
+        origin.x,
+        origin.y,
+        params(shade(candidate.color)),
+    );
 }
 
 #[cfg(test)]

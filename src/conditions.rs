@@ -293,9 +293,24 @@ impl Locks {
         self.goals.set(self.goals.get() + 1);
     }
 
+    /// Whether an area has opened since he had reached `goals` goals.
+    pub fn opened_since(&self, goals: u64) -> bool {
+        let closed = |top, goals| self.properties.is_closed(top, goals);
+        let mut locked = self.locked.iter();
+        locked.any(|&(_, top)| closed(top, goals) && !closed(top, self.goals()))
+    }
+
     pub fn any_closed(&self) -> bool {
         let closed = |&(_, top): &(_, usize)| self.properties.is_closed(top, self.goals());
         self.locked.iter().any(closed)
+    }
+
+    /// The closed areas, as indices into `AREAS`.
+    pub fn closed_areas(&self) -> Vec<usize> {
+        let mut tops = self.properties.tops();
+        tops.retain(|&top| self.properties.is_closed(top, self.goals()));
+        let members = |&top: &usize| self.properties.members(top);
+        tops.iter().flat_map(members).collect()
     }
 
     /// Whether `node` is in an area that has not opened yet.
@@ -354,6 +369,20 @@ impl Locks {
 mod tests {
     use super::*;
     use crate::cell::node_id;
+
+    #[test]
+    fn an_area_opens_at_the_goal_that_meets_its_condition() {
+        let mut all = AreaProperties::default();
+        all.set_conditions(0, vec![Condition::GoalsCompleted(2)]);
+        let locks = Locks::new(&all, 0);
+        let opens: Vec<bool> = (0..3)
+            .map(|before| {
+                locks.goal_reached();
+                locks.opened_since(before)
+            })
+            .collect();
+        assert_eq!(opens, [false, true, false]);
+    }
 
     fn area(key: &str) -> usize {
         index_of(key).unwrap()

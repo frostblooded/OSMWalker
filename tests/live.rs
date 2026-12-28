@@ -274,9 +274,9 @@ fn app_renders_streets_in_a_window() {
     let graph = graph_pixels(&image);
     assert!(graph < 50.0, "{graph} graph overlay pixels");
 
-    // The view is centred on the player, whose marker is an accent blue dot (r7) in the middle.
-    let player = player_pixels(&image, 6.0, 20);
-    assert!(player >= 40.0, "only {player} player pixels at the centre");
+    // The view is centred on the player, whose face wears an accent blue cap.
+    let player = player_pixels(&image);
+    assert!(player >= 60.0, "only {player} player pixels at the centre");
     // The goal's ring or edge marker; nothing else in plain smoke has its
     // colour. About 100 pixels, but the window edge can cut off most of a ring.
     let goal = area(&image, |pixel| close(pixel, osm_walker::style::TEXT, 8));
@@ -304,16 +304,15 @@ fn smoke_ui_shows_the_debug_window() {
 
     let bytes = std::fs::read(&screenshot).unwrap();
     let image = Image::from_file_with_format(&bytes, None).unwrap();
-    // The card's top padding, above its title row: the window spans x 488..788 from y 92.
-    let card = share_close(&image, 500..770, 94..102, osm_walker::style::SURFACE, 6);
+    // The card's top padding, above its title row: the window spans x 448..748 from y 92.
+    let card = share_close(&image, 460..730, 94..102, osm_walker::style::SURFACE, 6);
     assert!(card >= 0.8, "only {card} of the card's top is white");
 }
 
-/// Player marker area within `radius` of the image centre, every channel within `tolerance`;
-/// logical pixels.
-fn player_pixels(image: &Image, radius: f32, tolerance: u8) -> f32 {
+/// Area of the player's cap, looked for in his face's circle at the image centre; logical pixels.
+fn player_pixels(image: &Image) -> f32 {
     let scale = scale(image);
-    let radius = (radius * scale).round() as i32;
+    let radius = (12.0 * scale).round() as i32;
     let (w, h) = (image.width() as i32, image.height() as i32);
     let (cx, cy) = (w / 2, h / 2);
     let data = image.get_image_data();
@@ -322,7 +321,7 @@ fn player_pixels(image: &Image, radius: f32, tolerance: u8) -> f32 {
         for x in (cx - radius).max(0)..=(cx + radius).min(w - 1) {
             let pixel = &data[(y * w + x) as usize];
             if (x - cx).pow(2) + (y - cy).pow(2) <= radius * radius
-                && close(pixel, osm_walker::style::ACCENT, tolerance)
+                && close(pixel, osm_walker::style::ACCENT, 20)
             {
                 count += 1;
             }
@@ -355,7 +354,7 @@ fn smoke_spawns_the_player_at_a_random_node() {
         let b = shoot("b.png");
         (a.join().unwrap(), b)
     });
-    assert!(player_pixels(&a, 6.0, 20) >= 40.0 && player_pixels(&b, 6.0, 20) >= 40.0);
+    assert!(player_pixels(&a) >= 60.0 && player_pixels(&b) >= 60.0);
     assert!(
         a.get_image_data() != b.get_image_data(),
         "two runs spawned at the same spot"
@@ -658,29 +657,32 @@ fn smoke_ui_shows_the_bar_and_never_writes_the_save() {
         (a.join().unwrap(), b.join().unwrap(), menu.join().unwrap())
     });
 
-    // (A) The bar at rest, x 120..680 and y 12..60: its top padding is white right of the Shop
-    // button. The row an arrival opens under it is map.
-    let white = share_close(&a, 176..590, 14..18, SURFACE, 4);
+    // (A) The bar at rest, x 12..512 and y 12..60: its top padding is white. The row an arrival
+    // opens under it is map.
+    let white = share_close(&a, 30..494, 14..18, SURFACE, 4);
     assert!(white >= 0.95, "only {white} of the bar's top is white");
-    let under = share_close(&a, 130..590, 76..82, ACCENT_TINT, 12);
+    let under = share_close(&a, 30..494, 76..82, ACCENT_TINT, 12);
     assert!(under < 0.2, "{under} of the map under the bar is tinted");
 
     // (B) The arrival frozen at 0.6 s: the bar is open to y 84 and tinted, the money strong blue.
-    let tint = share_close(&b, 130..590, 76..82, ACCENT_TINT, 12);
+    let tint = share_close(&b, 30..494, 76..82, ACCENT_TINT, 12);
     assert!(tint >= 0.95, "only {tint} of the open bar is tinted");
-    let strong = share_close(&b, 176..251, 26..46, ACCENT_STRONG, 40) * (75.0 * 20.0);
+    let strong = share_close(&b, 48..123, 26..46, ACCENT_STRONG, 40) * (75.0 * 20.0);
     assert!(
         strong >= 30.0,
         "only {strong} ACCENT_STRONG pixels of money"
     );
 
-    // The Esc menu: the card's white top padding, Save's fill left of its label, and white dimmed
+    // The Esc menu: the card's white left of its title, Save's fill left of its label, and white dimmed
     // to 65% in the bar's top padding.
-    let card = share_close(&menu, 340..460, 266..274, SURFACE, 4);
-    assert!(card >= 0.95, "only {card} of the menu's top is white");
-    let save = share_close(&menu, 323..332, 280..300, ACCENT, 4);
+    let card = share_close(&menu, 325..360, 266..286, SURFACE, 4);
+    assert!(
+        card >= 0.95,
+        "only {card} of the menu beside its title is white"
+    );
+    let save = share_close(&menu, 323..332, 296..314, ACCENT, 4);
     assert!(save >= 0.95, "only {save} of Save's left end is its fill");
-    let dimmed = share_close(&menu, 176..590, 14..18, 0xa6a6a6, 4);
+    let dimmed = share_close(&menu, 30..494, 14..18, 0xa6a6a6, 4);
     assert!(dimmed >= 0.95, "only {dimmed} of the bar's top is dimmed");
 }
 
@@ -919,18 +921,18 @@ const ESC: (usize, i32) = (0x1b, 0x01);
 const ENTER: (usize, i32) = (0x0d, 0x1c);
 /// The Esc menu's buttons: the card is centred in the window.
 #[cfg(windows)]
-const MENU_SAVE: (i32, i32) = (349, 290);
+const MENU_SAVE: (i32, i32) = (349, 306);
 #[cfg(windows)]
-const MENU_QUIT: (i32, i32) = (414, 290);
+const MENU_QUIT: (i32, i32) = (414, 306);
 #[cfg(windows)]
-const MENU_GEAR: (i32, i32) = (465, 290);
+const MENU_GEAR: (i32, i32) = (465, 306);
 /// "Reset all progress" on its settings page, then the buttons of the question that opens.
 #[cfg(windows)]
-const RESET_ALL: (i32, i32) = (400, 326);
+const RESET_ALL: (i32, i32) = (400, 312);
 #[cfg(windows)]
-const RESET_CANCEL: (i32, i32) = (358, 354);
+const RESET_CANCEL: (i32, i32) = (358, 348);
 #[cfg(windows)]
-const RESET: (i32, i32) = (441, 354);
+const RESET: (i32, i32) = (441, 348);
 /// The loading screen's Retry button.
 #[cfg(windows)]
 const RETRY: (i32, i32) = (478, 358);
@@ -1270,7 +1272,7 @@ fn follow_tooltip_sits_under_the_bar_and_path_off_hides_the_guide() {
         .spawn()
         .unwrap();
     let moved = std::panic::catch_unwind(|| {
-        post_to_window(child.id(), &[(0x200, 0, (36 << 16) | 616)]);
+        post_to_window(child.id(), &[(0x200, 0, (36 << 16) | 448)]);
     });
     serve_proxy(proxy);
     let status = child.wait().unwrap();
@@ -1281,30 +1283,30 @@ fn follow_tooltip_sits_under_the_bar_and_path_off_hides_the_guide() {
 
     let bytes = std::fs::read(&screenshot).unwrap();
     let image = Image::from_file_with_format(&bytes, None).unwrap();
-    // 56 wide around x 616, y 64..88; the bar ends at 60. Its rows above and below the word.
+    // At least 56 wide around x 448, y 64..88; the bar ends at 60. Its rows above and below the word.
     for ys in [65..68, 84..87] {
-        let dark = share_close(&image, 596..636, ys.clone(), TEXT, 8);
+        let dark = share_close(&image, 428..468, ys.clone(), TEXT, 8);
         assert!(dark >= 0.95, "only {dark} of y {ys:?} is the tooltip");
     }
-    let gap = share_close(&image, 596..636, 61..63, TEXT, 8);
+    let gap = share_close(&image, 428..468, 61..63, TEXT, 8);
     assert!(gap < 0.1, "{gap} of the gap under the bar is tooltip");
 
-    // The map clear of the chrome (bar and tooltip, attribution).
+    // The map clear of the chrome (bar and tooltip, attribution) and of his face, which has both colours.
     let data = image.get_image_data();
     let scale = scale(&image);
     let logical = |real: usize| (real as f32 / scale) as i32;
-    let count = |rgb, off_player: i32| {
+    let count = |rgb| {
         let real = (0..data.len())
             .filter(|&i| {
                 let (x, y) = (logical(i % image.width()), logical(i / image.width()));
                 (90..580).contains(&y)
-                    && (x - 400).pow(2) + (y - 300).pow(2) >= off_player.pow(2)
+                    && (x - 400).pow(2) + (y - 300).pow(2) >= 24 * 24
                     && close(&data[i], rgb, 8)
             })
             .count();
         real as f32 / scale.powi(2)
     };
-    let (goal, route) = (count(TEXT, 0), count(ACCENT, 24));
+    let (goal, route) = (count(TEXT), count(ACCENT));
     assert!(goal < 10.0, "{goal} goal mark pixels with Path off");
     assert!(route < 20.0, "{route} route pixels with Path off");
 }
@@ -1334,7 +1336,7 @@ fn debug_window_pages_and_number_field_keys() {
     click_window(pid, (766, 16));
     assert_eq!(read(), None, "opening the window wrote the config");
     // The pages, and the first and second of the list's rows.
-    let (pages, graph, pathfind) = ((662, 120), (620, 156), (620, 184));
+    let (pages, graph, pathfind) = ((622, 120), (580, 156), (580, 184));
     click_window(pid, pages);
     assert_eq!(read(), None, "opening the list wrote the config");
     click_window(pid, pathfind);
@@ -1343,7 +1345,7 @@ fn debug_window_pages_and_number_field_keys() {
     assert_eq!(snap(&text), Some(25.0));
 
     // The Snap field: "Snap" then the 52 px field, on the "2 · Settings" row (y 260..288).
-    let field = (564, 274);
+    let field = (524, 274);
     click_window(pid, field);
     type_chars(pid, "7");
     press_key(pid, 0x1b, 0x01);
@@ -1372,7 +1374,7 @@ fn debug_window_pages_and_number_field_keys() {
 
     // Set start, then Esc: the pick is cancelled and no menu opens, so the pages work at once.
     let on_page = |page: &str| read().unwrap().contains(&format!("\"page\": \"{page}\""));
-    click_window(pid, (530, 178));
+    click_window(pid, (490, 178));
     press_key(pid, ESC.0, ESC.1);
     click_window(pid, pages);
     click_window(pid, graph);
@@ -1391,7 +1393,7 @@ fn debug_window_pages_and_number_field_keys() {
     app.assert_running();
 }
 
-/// The shop from the bar to the backpack: he buys an item, sends himself to the shop, and there gets
+/// The shop from its tab to the backpack: he buys an item, sends himself to the shop, and there gets
 /// it. The save has it at every step, and he pays once.
 #[cfg(windows)]
 #[test]
@@ -1421,15 +1423,15 @@ fn he_buys_an_item_and_fetches_it_at_the_shop() {
     let mut app = App::start(&dir, &[("OSM_WALKER_NEAR_GOAL", "1")]);
     app.wait_opened();
     let pid = app.child.id();
-    // The Shop button, then the first price.
-    click_window(pid, (144, 36));
-    click_window(pid, (312, 164));
+    // The shop's tab, then the first price, under the showcase.
+    click_window(pid, (778, 126));
+    click_window(pid, (750, 257));
     let bought = save();
     assert_eq!(bought["cart"][0]["item"], 0, "{bought}");
     assert_eq!(bought["money"].as_u64(), left(&bought), "{bought}");
     assert!(bought["trip"].is_null(), "{bought}");
 
-    click_window(pid, (246, 366));
+    click_window(pid, (662, 572));
     let sent = save();
     assert!(sent["trip"].is_string(), "{sent}");
 
@@ -1719,7 +1721,7 @@ fn clicking_the_bar_icons_toggles_and_saves_them() {
     let pid = app.child.id();
     let read = || std::fs::read_to_string(&settings).ok();
 
-    let (follow, path) = ((616, 36), (656, 36));
+    let (follow, path) = ((448, 36), (488, 36));
     let saved = |camera: &str, show_path: bool| {
         format!("{{\n  \"camera\": \"{camera}\",\n  \"show_path\": {show_path}\n}}\n")
     };

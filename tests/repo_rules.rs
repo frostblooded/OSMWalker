@@ -8,18 +8,22 @@ use osm_walker::style;
 
 const DOCS: [&str; 4] = ["CLAUDE.md", "docs", ".claude", "assets"];
 /// The files that draw chrome.
-const CHROME: [&str; 13] = [
+const CHROME: [&str; 17] = [
     "area_map",
+    "art",
     "debug_ui",
     "editor",
     "editor_panel",
+    "face",
     "game_panel",
     "graph_overlay",
     "hover",
     "loading",
+    "locked",
     "main",
     "menu",
     "shop_card",
+    "side_panel",
     "tile_overlay",
     "ui",
 ];
@@ -226,11 +230,12 @@ fn chrome_text_and_controls_have_contrast() {
         (TEXT, ACCENT_TINT),
         (SURFACE, ACCENT),
         (SURFACE, TEXT),
+        (TEXT_SUBTLE, DISABLED),
     ];
     for (text, on) in text {
         assert!(contrast(text, on) >= 4.5, "{text:06x} on {on:06x}");
     }
-    for mark in [SWITCH_OFF, ACCENT] {
+    for mark in [SWITCH_OFF, ACCENT, CONTROL_EDGE] {
         assert!(contrast(mark, SURFACE) >= 3.0, "{mark:06x}");
     }
 }

@@ -9,26 +9,31 @@ use osm_walker::shops::{ShopId, Shops};
 use osm_walker::style::{self, hex, rgba};
 
 use crate::area_map::HALO;
+use crate::face::{self, Emotion, Pose};
 use crate::label_draw::{LabelFont, Weight};
 use crate::menu::Menu;
 use crate::{OFF_WINDOW, pixel};
 
-/// The chrome's three type sizes.
+/// The chrome's type sizes. `FIGURE` and `LEAD` are only for Bold on the shop page.
+pub const FIGURE: u16 = 20;
 pub const TITLE: u16 = 17;
+pub const LEAD: u16 = 15;
 pub const BODY: u16 = 13;
 pub const CAPTION: u16 = 11;
 /// Card padding, and the margin from every window edge to cards and pills.
 pub const PAD: f32 = 12.0;
 pub const MARGIN: f32 = 12.0;
 pub const CARD_RADIUS: f32 = 12.0;
-pub const PILL_RADIUS: f32 = 8.0;
+/// Buttons and the Debug pill.
+pub const BUTTON_RADIUS: f32 = 8.0;
+/// How far the lower edge of a card, button or pill hangs below its rect.
+pub const EDGE_H: f32 = 3.0;
 pub const CONTROL_RADIUS: f32 = 6.0;
 /// Buttons, fields and switch rows.
 pub const CONTROL_H: f32 = 28.0;
 pub const SWITCH_W: f32 = 36.0;
 pub const SWITCH_H: f32 = 20.0;
-/// The segmented control: track height and its inset around the cells.
-pub const SEGMENTED_H: f32 = 32.0;
+/// How far the segmented control's cells sit inside its track.
 const SEGMENTED_INSET: f32 = 3.0;
 const CORNER_SEGMENTS: usize = 6;
 /// Sideways padding inside buttons.
@@ -89,21 +94,31 @@ pub fn shadow(r: Rect, radius: f32, layers: u32, alpha: f32) {
     }
 }
 
-/// A card: the debug window, the hover card, the Esc menu.
-pub fn card(r: Rect) {
-    filled_card(r, hex(style::SURFACE));
+/// `r` moved down by `by`.
+pub fn lower(r: Rect, by: f32) -> Rect {
+    r.offset(vec2(0.0, by))
 }
 
-/// A card in `fill`: the bar, which an arrival tints.
-pub fn filled_card(r: Rect, fill: Color) {
-    shadow(r, CARD_RADIUS, 4, 0.05);
+/// A card: the debug window, the hover card, the Esc menu, the side panel in a small window.
+pub fn card(r: Rect) {
+    filled_card(r, hex(style::SURFACE), hex(style::EDGE));
+}
+
+/// A card in `fill` with its lower edge in `edge`: the bar, which an arrival tints.
+pub fn filled_card(r: Rect, fill: Color, edge: Color) {
+    for (grown, down, alpha) in [(4.0, 7.0, 0.04), (3.0, 6.0, 0.04), (2.0, 5.0, 0.05)] {
+        let layer = lower(inset(r, -grown), down);
+        rounded_rect(layer, CARD_RADIUS + grown, rgba(style::SHADOW, alpha));
+    }
+    rounded_rect(lower(r, EDGE_H), CARD_RADIUS, edge);
     rounded_rect(r, CARD_RADIUS, fill);
 }
 
 /// A corner pill: the Debug button.
-pub fn pill(r: Rect) {
-    shadow(r, PILL_RADIUS, 2, 0.06);
-    rounded_rect(r, PILL_RADIUS, hex(style::SURFACE));
+fn pill(r: Rect) {
+    shadow(r, BUTTON_RADIUS, 2, 0.06);
+    rounded_rect(lower(r, EDGE_H), BUTTON_RADIUS, hex(style::EDGE));
+    rounded_rect(r, BUTTON_RADIUS, hex(style::SURFACE));
 }
 
 /// How a text looks: size, weight and colour.
@@ -151,6 +166,18 @@ pub fn text_right(font: &LabelFont, s: &str, right: f32, centre_y: f32, look: Lo
 pub fn text_centred(font: &LabelFont, s: &str, r: Rect, look: Look) {
     let x = r.x + (r.w - font.measure(s, look.0, look.1)) / 2.0;
     text(font, s, x, r.y + r.h / 2.0, look);
+}
+
+/// Runs `draw` with everything it draws `scale` times as large around `at`.
+pub fn grown(at: Vec2, scale: f32, draw: impl FnOnce()) {
+    let (to, from) = (at.extend(0.0), (-at).extend(0.0));
+    let scale = Mat4::from_scale(vec3(scale, scale, 1.0));
+    let matrix = Mat4::from_translation(to) * scale * Mat4::from_translation(from);
+    unsafe { get_internal_gl() }
+        .quad_gl
+        .push_model_matrix(matrix);
+    draw();
+    unsafe { get_internal_gl() }.quad_gl.pop_model_matrix();
 }
 
 /// Tracking of section headings, in ems.
@@ -234,18 +261,89 @@ pub enum ButtonKind {
     Disabled,
 }
 
+/// The colours of a raised control: a button, an icon toggle.
+#[derive(Clone, Copy)]
+pub struct Face {
+    pub fill: u32,
+    pub border: Option<u32>,
+    pub edge: Option<u32>,
+    pub ink: u32,
+}
+
 impl ButtonKind {
-    fn weight(self) -> Weight {
-        match self {
-            ButtonKind::Primary | ButtonKind::Disabled => Weight::SemiBold,
-            _ => Weight::Regular,
+    pub fn face(self) -> Face {
+        use style::*;
+        let (fill, border, edge, ink) = match self {
+            ButtonKind::Secondary => (SURFACE, Some(CONTROL_EDGE), Some(CONTROL_EDGE), TEXT),
+            ButtonKind::Primary => (ACCENT, None, Some(ACCENT_EDGE), SURFACE),
+            ButtonKind::Armed => (ACCENT_TINT, Some(ACCENT), Some(ACCENT), ACCENT_STRONG),
+            ButtonKind::Disabled => (DISABLED, None, None, TEXT_SUBTLE),
+        };
+        Face {
+            fill,
+            border,
+            edge,
+            ink,
         }
     }
 }
 
+/// How much of its light a pointed at control keeps.
+const HOVER_DIM: f32 = 0.93;
+
+/// Draws a raised control at `r`, darker when `hovered`, pressed in while the mouse is held on it.
+/// Gives where its face is now and the colour of what goes on it.
+pub fn raised(r: Rect, face: Face, hovered: bool) -> (Rect, Color) {
+    let color = |rgb| {
+        let c = hex(rgb);
+        let light = if hovered { HOVER_DIM } else { 1.0 };
+        Color {
+            r: c.r * light,
+            g: c.g * light,
+            b: c.b * light,
+            a: c.a,
+        }
+    };
+    let held = hovered && is_mouse_button_down(MouseButton::Left);
+    let mut at = r;
+    if let Some(edge) = face.edge {
+        rounded_rect(lower(r, EDGE_H), BUTTON_RADIUS, color(edge));
+        at = lower(r, if held { EDGE_H - 1.0 } else { 0.0 });
+    }
+    match face.border {
+        Some(border) => bordered_in(at, BUTTON_RADIUS, color(face.fill), color(border)),
+        None => rounded_rect(at, BUTTON_RADIUS, color(face.fill)),
+    }
+    (at, color(face.ink))
+}
+
 /// A button's width for `label`.
-pub fn button_width(label: &str, kind: ButtonKind, measure: Measure) -> f32 {
-    (measure(label, BODY, kind.weight()) + 2.0 * BUTTON_PAD).ceil()
+pub fn button_width(label: &str, measure: Measure) -> f32 {
+    (measure(label, BODY, Weight::SemiBold) + 2.0 * BUTTON_PAD).ceil()
+}
+
+/// What a badge says for `n`, and how wide it is; none for 0.
+pub fn badge(n: usize, measure: Measure) -> Option<(String, f32)> {
+    let label = match n {
+        0 => return None,
+        1..=99 => n.to_string(),
+        _ => "99+".to_string(),
+    };
+    let w = (measure(&label, CAPTION, Weight::SemiBold) + 8.0).ceil();
+    Some((label, w.max(BADGE_H)))
+}
+
+pub const BADGE_H: f32 = 18.0;
+/// The white ring around a badge's dark fill.
+const BADGE_RING: f32 = 1.5;
+
+pub fn draw_badge(font: &LabelFont, r: Rect, label: &str) {
+    let radius = r.h / 2.0;
+    rounded_rect(r, radius, hex(style::SURFACE));
+    let fill = inset(r, BADGE_RING);
+    rounded_rect(fill, radius - BADGE_RING, hex(style::TEXT));
+    let look = Look(CAPTION, Weight::SemiBold, hex(style::SURFACE));
+    text_centred(font, label, r, look);
 }
 
 /// A rounded rect with a 1 px border.
@@ -260,17 +358,9 @@ pub fn bordered_in(r: Rect, radius: f32, fill: Color, border: Color) {
 }
 
 pub fn button(font: &LabelFont, r: Rect, label: &str, kind: ButtonKind, hovered: bool) {
-    use style::*;
-    let (fill, border, ink) = match (kind, hovered) {
-        (ButtonKind::Secondary, false) => (SURFACE, CONTROL_BORDER, TEXT),
-        (ButtonKind::Secondary, true) => (TRACK, CONTROL_BORDER, TEXT),
-        (ButtonKind::Primary, false) => (ACCENT, ACCENT, SURFACE),
-        (ButtonKind::Primary, true) => (ACCENT_STRONG, ACCENT_STRONG, SURFACE),
-        (ButtonKind::Armed, _) => (ACCENT_TINT, ACCENT, ACCENT_STRONG),
-        (ButtonKind::Disabled, _) => (TRACK, TRACK, TEXT_SUBTLE),
-    };
-    bordered(r, CONTROL_RADIUS, hex(fill), border);
-    text_centred(font, label, r, Look(BODY, kind.weight(), hex(ink)));
+    let hovered = hovered && kind != ButtonKind::Disabled;
+    let (face, ink) = raised(r, kind.face(), hovered);
+    text_centred(font, label, face, Look(BODY, Weight::SemiBold, ink));
 }
 
 /// The cells of a segmented control: equal, inset 3 in the track.
@@ -301,12 +391,13 @@ pub fn segmented(
     selected: usize,
     hovered: Option<usize>,
 ) {
-    rounded_rect(track, PILL_RADIUS, hex(style::TRACK));
+    rounded_rect(track, CONTROL_RADIUS + SEGMENTED_INSET, hex(style::TRACK));
     let cells = segment_rects(track, labels.len());
     for (i, (cell, label)) in cells.into_iter().zip(labels).enumerate() {
         if i == selected {
-            shadow(cell, CONTROL_RADIUS, 1, 0.06);
-            rounded_rect(cell, CONTROL_RADIUS, hex(style::SURFACE));
+            let face = Rect::new(cell.x, cell.y, cell.w, cell.h - 2.0);
+            rounded_rect(lower(face, 2.0), CONTROL_RADIUS, hex(style::EDGE));
+            rounded_rect(face, CONTROL_RADIUS, hex(style::SURFACE));
         }
         let (weight, ink) = segment_ink(i, selected, hovered);
         text_centred(font, label, cell, Look(BODY, weight, hex(ink)));
@@ -429,8 +520,8 @@ pub enum Icon {
     Reset,
     /// A map pin, 10x14.
     Pin,
-    /// A shopping cart, 14 wide.
-    Cart,
+    /// From one amount to the next, 16 wide.
+    Arrow,
     /// A filled triangle with an exclamation mark, 16 wide.
     Warning,
 }
@@ -517,14 +608,12 @@ pub fn icon(icon: Icon, c: Vec2, color: Color) {
             line(4.2, -0.3, 0.0, 6.6);
             dot(0.0, -2.0, 1.5);
         }
-        Icon::Cart => {
-            line(-7.0, -5.0, -4.6, -5.0);
-            line(-4.8, -5.4, -2.8, 2.5);
-            line(-3.0, 2.0, 5.2, 2.0);
-            line(5.0, 2.5, 6.6, -3.0);
-            line(-4.2, -3.0, 6.9, -3.0);
-            dot(-1.7, 5.0, 1.4);
-            dot(4.0, 5.0, 1.4);
+        Icon::Arrow => {
+            let head = vec2(5.0, 0.0);
+            for from in [vec2(-5.0, 0.0), vec2(1.0, -4.0), vec2(1.0, 4.0)] {
+                let (a, b) = (c + from, c + head);
+                draw_line(a.x, a.y, b.x, b.y, 2.0, color);
+            }
         }
         Icon::Warning => {
             let corners = [vec2(0.0, -5.0), vec2(6.5, 5.5), vec2(-6.5, 5.5)].map(|p| c + p);
@@ -593,6 +682,8 @@ pub fn lerp(a: Color, b: Color, t: f32) -> Color {
 pub struct Tip {
     pub at: Vec2,
     pub label: String,
+    /// It ends at `at` instead, centred on its height.
+    pub left: bool,
 }
 
 impl Tip {
@@ -601,11 +692,21 @@ impl Tip {
         Tip {
             at: vec2(r.center().x, r.bottom() - 16.0),
             label: name.to_string(),
+            left: false,
+        }
+    }
+
+    /// 4 left of the control `r`.
+    pub fn left_of(r: Rect, name: &str) -> Tip {
+        Tip {
+            at: vec2(r.x - 4.0, r.center().y),
+            label: name.to_string(),
+            left: true,
         }
     }
 }
 
-fn icon_button(r: Rect, which: Icon, armed: bool, hovered: bool) {
+pub fn icon_button(r: Rect, which: Icon, armed: bool, hovered: bool) {
     let mut ink = style::TEXT_MUTED;
     if armed {
         bordered(r, CONTROL_RADIUS, hex(style::ACCENT_TINT), style::ACCENT);
@@ -742,15 +843,21 @@ impl TipFade {
     }
 }
 
-/// A dark box with the tip's label under its anchor, kept on screen, at opacity `alpha`.
-pub fn tooltip(font: &LabelFont, Tip { at, label }: &Tip, alpha: f32) {
+/// A dark box with the tip's label at its anchor, kept on screen, at opacity `alpha`.
+pub fn tooltip(font: &LabelFont, Tip { at, label, left }: &Tip, alpha: f32) {
     let w = font.measure(label, BODY, Weight::Regular) + 16.0;
     let h = 24.0;
-    let x = (at.x - w / 2.0).clamp(4.0, (screen_width() - w - 4.0).max(4.0));
+    let x = at.x - if *left { w } else { w / 2.0 };
+    let x = x.clamp(4.0, (screen_width() - w - 4.0).max(4.0));
     // Below `at`, else above: clamping would cover the control it names.
     let below = at.y + 20.0;
-    let fits = below + h <= screen_height() - 4.0;
-    let y = if fits { below } else { at.y - 20.0 - h };
+    let y = if *left {
+        at.y - h / 2.0
+    } else if below + h <= screen_height() - 4.0 {
+        below
+    } else {
+        at.y - 20.0 - h
+    };
     let fill = rgba(style::TEXT, alpha);
     rounded_rect(Rect::new(x, y, w, h), CONTROL_RADIUS, fill);
     let look = Look(BODY, Weight::Regular, rgba(style::SURFACE, alpha));
@@ -770,14 +877,14 @@ pub const ATTRIBUTION_H: f32 = 18.0;
 /// Between the FPS text and the credits.
 const FPS_GAP: f32 = 12.0;
 
-/// The fixed corner chrome: Debug pill top right, attribution strip bottom right.
+/// The fixed corner chrome: Debug pill top right, attribution strip bottom left.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Corners {
     pub debug: Rect,
     pub attribution: Rect,
 }
 
-/// The strip grows left for the `fps` text, unless the window is too narrow for both.
+/// The strip grows right for the `fps` text, unless the window is too narrow for both.
 pub fn corners(screen: Vec2, measure: Measure, fps: Option<&str>) -> Corners {
     let width = |s, size| measure(s, size, Weight::Regular);
     let debug_w = (PILL_PAD + ICON_W + 6.0 + width(DEBUG_LABEL, BODY) + 12.0).ceil();
@@ -789,7 +896,7 @@ pub fn corners(screen: Vec2, measure: Measure, fps: Option<&str>) -> Corners {
         .unwrap_or(credits_w);
     Corners {
         debug: Rect::new(screen.x - MARGIN - debug_w, MARGIN, debug_w, PILL_H),
-        attribution: Rect::new(screen.x - w, screen.y - h, w, h),
+        attribution: Rect::new(0.0, screen.y - h, w, h),
     }
 }
 
@@ -802,7 +909,7 @@ fn credits_width(measure: Measure) -> f32 {
 pub fn draw_debug_pill(font: &LabelFont, r: Rect, hovered: bool) {
     pill(r);
     if hovered {
-        rounded_rect(inset(r, 2.0), PILL_RADIUS - 2.0, hex(style::TRACK));
+        rounded_rect(inset(r, 2.0), BUTTON_RADIUS - 2.0, hex(style::TRACK));
     }
     let cy = r.y + r.h / 2.0;
     let at = vec2(r.x + PILL_PAD + ICON_W / 2.0, cy);
@@ -811,18 +918,19 @@ pub fn draw_debug_pill(font: &LabelFont, r: Rect, hovered: bool) {
     text(font, DEBUG_LABEL, x, cy, body(style::TEXT));
 }
 
-/// The attribution strip, flush bottom right with a rounded top-left corner: the credits, and the
-/// `fps` text left of them when `corners` made room for it.
+/// The attribution strip, flush bottom left with a rounded top-right corner: the credits, and the
+/// `fps` text right of them when `corners` made room for it.
 pub fn draw_attribution(font: &LabelFont, r: Rect, fps: Option<&str>) {
-    // Rounded top left only: the other rounded corners fall past the window edges.
-    let past = Rect::new(r.x, r.y, r.w + CONTROL_RADIUS, r.h + CONTROL_RADIUS);
-    rounded_rect(past, CONTROL_RADIUS, hex(style::SURFACE));
+    // Rounded top right only: the other rounded corners fall past the window edges.
+    let by = CONTROL_RADIUS;
+    let past = Rect::new(r.x - by, r.y, r.w + by, r.h + by);
+    rounded_rect(past, by, hex(style::SURFACE));
     let look = caption(style::TEXT_MUTED);
     let credits_w = credits_width(&font.measurer());
-    let (x, cy) = (r.right() - credits_w + 8.0, r.y + r.h / 2.0);
-    text(font, ATTRIBUTION, x, cy, look);
+    let cy = r.y + r.h / 2.0;
+    text(font, ATTRIBUTION, r.x + 8.0, cy, look);
     if let Some(fps) = fps.filter(|_| r.w > credits_w) {
-        text_right(font, fps, x - FPS_GAP, cy, look);
+        text(font, fps, r.x + credits_w - 8.0 + FPS_GAP, cy, look);
     }
 }
 
@@ -843,12 +951,16 @@ const RESET_WARNING: [&str; 2] = ["Money, place and opened", "areas are lost for
 const RESET_FAILED: [&str; 2] = ["Could not reset.", "Nothing was lost."];
 pub const CANCEL_LABEL: &str = "Cancel";
 const RESET_LABEL: &str = "Reset";
+const PAUSED: &str = "Paused";
 const MENU_GAP: f32 = 8.0;
+/// The first page's height, and how far above the window's middle its top is.
+const MENU_H: f32 = 112.0;
+const MENU_RISE: f32 = 62.0;
 const SAVE_LINE_H: f32 = 12.0;
 const TEXT_ROW_H: f32 = 16.0;
 
-/// The Esc menu's first page: its card in the middle of the window, two buttons, the gear that
-/// opens the settings and the save line. The other pages are laid out from it.
+/// The Esc menu's first page: its card in the middle of the window under his sleeping face, two
+/// buttons, the gear that opens the settings and the save line. The other pages are laid out from it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MenuLayout {
     pub card: Rect,
@@ -881,31 +993,29 @@ pub struct ConfirmLayout {
 pub fn menu_layout(screen: Vec2, line: &(String, Look), measure: Measure) -> MenuLayout {
     let &(ref text, Look(size, weight, _)) = line;
     let line_w = measure(SAVED_SAMPLE, CAPTION, Weight::Regular).max(measure(text, size, weight));
-    let w = button_width(SAVE_LABEL, ButtonKind::Primary, measure)
-        .max(button_width(QUIT_LABEL, ButtonKind::Secondary, measure))
+    let w = button_width(SAVE_LABEL, measure)
+        .max(button_width(QUIT_LABEL, measure))
         .max(((line_w - MENU_GAP) / 2.0).ceil());
-    let size = vec2(
-        2.0 * w + 2.0 * MENU_GAP + CONTROL_H + 2.0 * PAD,
-        CONTROL_H + MENU_GAP + SAVE_LINE_H + 2.0 * PAD,
-    );
-    let at = ((screen - size) / 2.0).round();
-    let card = Rect::new(at.x, at.y, size.x, size.y);
+    let card_w = 2.0 * w + 2.0 * MENU_GAP + CONTROL_H + 2.0 * PAD;
+    let x = ((screen.x - card_w) / 2.0).round();
+    let y = (screen.y / 2.0 - MENU_RISE).round();
+    let card = Rect::new(x, y, card_w, MENU_H);
     let inner = inset(card, PAD);
-    let save = Rect::new(inner.x, inner.y, w, CONTROL_H);
+    let save = Rect::new(inner.x, card.y + 54.0, w, CONTROL_H);
     let quit = Rect::new(save.right() + MENU_GAP, save.y, w, CONTROL_H);
     MenuLayout {
         card,
         save,
         quit,
         gear: Rect::new(quit.right() + MENU_GAP, save.y, CONTROL_H, CONTROL_H),
-        line: Rect::new(inner.x, save.bottom() + MENU_GAP, inner.w, SAVE_LINE_H),
+        line: Rect::new(inner.x, save.bottom() + 10.0, inner.w, SAVE_LINE_H),
     }
 }
 
 /// The settings page: as wide as `menu` and with the same top edge.
 pub fn settings_layout(menu: &MenuLayout) -> SettingsLayout {
     let inner = inset(menu.card, PAD);
-    let back = Rect::new(inner.x, inner.y, CONTROL_H, CONTROL_H);
+    let back = Rect::new(inner.x, menu.card.y + 24.0, CONTROL_H, CONTROL_H);
     let title_x = back.right() + 4.0;
     let reset_all = Rect::new(inner.x, back.bottom() + MENU_GAP, inner.w, CONTROL_H);
     SettingsLayout {
@@ -922,7 +1032,7 @@ pub fn settings_layout(menu: &MenuLayout) -> SettingsLayout {
 /// The reset question: as wide as `menu` and with the same top edge.
 pub fn confirm_layout(menu: &MenuLayout) -> ConfirmLayout {
     let inner = inset(menu.card, PAD);
-    let question = Rect::new(inner.x, inner.y, inner.w, TEXT_ROW_H);
+    let question = Rect::new(inner.x, menu.card.y + 32.0, inner.w, TEXT_ROW_H);
     let line = Rect {
         y: question.bottom() + 4.0,
         ..question
@@ -932,7 +1042,7 @@ pub fn confirm_layout(menu: &MenuLayout) -> ConfirmLayout {
         ..line
     };
     let w = (inner.w - MENU_GAP) / 2.0;
-    // Lower than "Reset all progress", so a double click on that never lands on Reset.
+    // Lower than the gear and "Reset all progress", so quick clicks on those never land on Reset.
     let cancel = Rect::new(inner.x, second.bottom() + PAD, w, CONTROL_H);
     ConfirmLayout {
         card: Rect {
@@ -968,10 +1078,13 @@ pub fn draw_menu(
         hovered.then(|| Tip::under(r, name))
     };
     let row = |s, r: Rect, look| text(font, s, r.x, r.center().y, look);
-    match page {
-        Menu::Closed => None,
+    let tip = match page {
+        Menu::Closed => return None,
         Menu::Open => {
             card(menu.card);
+            let x = menu.card.center().x - font.measure(PAUSED, TITLE, Weight::Bold) / 2.0;
+            let look = Look(TITLE, Weight::Bold, hex(style::TEXT));
+            text_on(font, PAUSED, x, menu.card.y + 43.0, look);
             labelled(menu.save, SAVE_LABEL, ButtonKind::Primary);
             labelled(menu.quit, QUIT_LABEL, ButtonKind::Secondary);
             text_centred(font, &line.0, menu.line, line.1);
@@ -1000,7 +1113,12 @@ pub fn draw_menu(
             labelled(page.reset, RESET_LABEL, ButtonKind::Secondary);
             None
         }
-    }
+    };
+    let c = vec2(menu.card.center().x, menu.card.y - 3.0);
+    draw_circle(c.x, c.y, 30.0, hex(style::SURFACE));
+    face::draw(Pose::still(Emotion::Sleep), c, 52.0, 1.0);
+    face::draw_zz(c, 52.0);
+    tip
 }
 
 const LOAD_FAILED: &str = "Could not load the map";
@@ -1022,7 +1140,7 @@ pub fn loading_layout(screen: Vec2, caption: &str, measure: Measure) -> LoadingL
     let y = c.y + 44.0;
     let caption_w = measure(caption, CAPTION, Weight::Regular);
     let message_w = measure(LOAD_FAILED, BODY, Weight::Regular);
-    let retry_w = button_width(RETRY_LABEL, ButtonKind::Primary, measure);
+    let retry_w = button_width(RETRY_LABEL, measure);
     let x = (c.x - (message_w + PAD + retry_w) / 2.0).round();
     LoadingLayout {
         route: route.map(|(x, y)| c + vec2(x, y)),
@@ -1072,7 +1190,7 @@ pub fn draw_loading(
     round_line(&layout.route, screen, 5.0, rgba(style::HAIRLINE, alpha));
     round_line(&walked, screen, 5.0, rgba(style::ACCENT, alpha));
     goal_rings(layout.route[3], GOAL_RADII, alpha);
-    draw_player(walked[walked.len() - 1], alpha);
+    face::draw_mark(walked[walked.len() - 1], Pose::CALM, alpha);
     if failed {
         let r = layout.message;
         text(font, LOAD_FAILED, r.x, r.center().y, body(style::TEXT));
@@ -1114,13 +1232,6 @@ pub fn goal_rings(c: Vec2, radii: [f32; 3], alpha: f32) {
     for (r, rgb) in radii.into_iter().zip(colors) {
         draw_circle(c.x, c.y, r, rgba(rgb, alpha));
     }
-}
-
-/// The player marker at a screen pixel, the same size at every zoom.
-pub fn draw_player(Vec2 { x, y }: Vec2, alpha: f32) {
-    draw_circle(x, y, 18.0, rgba(style::ACCENT, 0.28 * alpha));
-    draw_circle(x, y, 10.0, rgba(style::SURFACE, alpha));
-    draw_circle(x, y, 7.0, rgba(style::ACCENT, alpha));
 }
 
 /// A shop mark's radius.
@@ -1349,7 +1460,7 @@ impl<'a> Column<'a> {
     ) -> Option<usize> {
         let mut hit = None;
         for (i, &(label, kind)) in labels.iter().enumerate() {
-            let w = button_width(label, kind, self.measure);
+            let w = button_width(label, self.measure);
             if self.button(Rect::new(x, y, w, CONTROL_H), label, kind) {
                 hit = Some(i);
             }
@@ -1399,8 +1510,7 @@ impl<'a> Column<'a> {
     }
 
     /// A segmented control over `labels`; a press on a cell selects it.
-    pub fn segmented(&mut self, labels: &[&str], selected: &mut usize) -> bool {
-        let track = self.take(SEGMENTED_H);
+    pub fn segmented(&mut self, track: Rect, labels: &[&str], selected: &mut usize) -> bool {
         self.controls.push((track, Control::Segmented));
         let mut changed = false;
         let mut hovered = None;
@@ -1533,7 +1643,7 @@ pub mod tests {
 
     #[test]
     fn segments_are_equal_and_inside_the_track() {
-        let track = Rect::new(0.0, 0.0, 276.0, SEGMENTED_H);
+        let track = Rect::new(0.0, 0.0, 276.0, 32.0);
         let cells = segment_rects(track, 3);
         assert_eq!(cells.len(), 3);
         for c in &cells {
@@ -1603,6 +1713,7 @@ pub mod tests {
             SCORE_SAMPLE,
             "+0123456789 €",
             "0123456789 €",
+            PAUSED,
             SAVE_LABEL,
             QUIT_LABEL,
             SAVED_SAMPLE,
@@ -1627,15 +1738,17 @@ pub mod tests {
             "New item",
             "+ per goal",
             "× per goal",
-            "Shop: 0123456789 items you can afford",
-            "Shop: 1 item you can afford",
+            "Shop · 0123456789 in the cart",
             "Items",
             "Cart · 0123456789",
             "Close",
             "Add to cart",
             "0123456789 € more needed",
-            "0123456789 owned",
-            "per goal",
+            "a goal",
+            "Goals would pay",
+            "Still to save",
+            "Every goal pays",
+            "Every goal will pay",
             "No effect",
             "Nothing for sale",
             "Remove, get 0123456789 € back",
@@ -1670,33 +1783,33 @@ pub mod tests {
         assert_eq!(
             menu,
             MenuLayout {
-                card: Rect::new(309.0, 264.0, 182.0, 72.0),
-                save: Rect::new(321.0, 276.0, 57.0, 28.0),
-                quit: Rect::new(386.0, 276.0, 57.0, 28.0),
-                gear: Rect::new(451.0, 276.0, 28.0, 28.0),
-                line: Rect::new(321.0, 312.0, 158.0, 12.0),
+                card: Rect::new(309.0, 238.0, 182.0, 112.0),
+                save: Rect::new(321.0, 292.0, 57.0, 28.0),
+                quit: Rect::new(386.0, 292.0, 57.0, 28.0),
+                gear: Rect::new(451.0, 292.0, 28.0, 28.0),
+                line: Rect::new(321.0, 330.0, 158.0, 12.0),
             }
         );
         assert_eq!(
             settings_layout(&menu),
             SettingsLayout {
-                card: Rect::new(309.0, 264.0, 182.0, 88.0),
-                back: Rect::new(321.0, 276.0, 28.0, 28.0),
-                title: Rect::new(353.0, 276.0, 126.0, 28.0),
-                reset_all: Rect::new(321.0, 312.0, 158.0, 28.0),
+                card: Rect::new(309.0, 238.0, 182.0, 100.0),
+                back: Rect::new(321.0, 262.0, 28.0, 28.0),
+                title: Rect::new(353.0, 262.0, 126.0, 28.0),
+                reset_all: Rect::new(321.0, 298.0, 158.0, 28.0),
             }
         );
         assert_eq!(
             confirm_layout(&menu),
             ConfirmLayout {
-                card: Rect::new(309.0, 264.0, 182.0, 116.0),
-                question: Rect::new(321.0, 276.0, 158.0, 16.0),
+                card: Rect::new(309.0, 238.0, 182.0, 136.0),
+                question: Rect::new(321.0, 270.0, 158.0, 16.0),
                 lines: [
-                    Rect::new(321.0, 296.0, 158.0, 16.0),
-                    Rect::new(321.0, 312.0, 158.0, 16.0),
+                    Rect::new(321.0, 290.0, 158.0, 16.0),
+                    Rect::new(321.0, 306.0, 158.0, 16.0),
                 ],
-                cancel: Rect::new(321.0, 340.0, 75.0, 28.0),
-                reset: Rect::new(404.0, 340.0, 75.0, 28.0),
+                cancel: Rect::new(321.0, 334.0, 75.0, 28.0),
+                reset: Rect::new(404.0, 334.0, 75.0, 28.0),
             }
         );
         // No line up to 999 seconds changes it.
@@ -1707,39 +1820,39 @@ pub mod tests {
         assert_eq!(
             small,
             MenuLayout {
-                card: Rect::new(149.0, 144.0, 182.0, 72.0),
-                save: Rect::new(161.0, 156.0, 57.0, 28.0),
-                quit: Rect::new(226.0, 156.0, 57.0, 28.0),
-                gear: Rect::new(291.0, 156.0, 28.0, 28.0),
-                line: Rect::new(161.0, 192.0, 158.0, 12.0),
+                card: Rect::new(149.0, 118.0, 182.0, 112.0),
+                save: Rect::new(161.0, 172.0, 57.0, 28.0),
+                quit: Rect::new(226.0, 172.0, 57.0, 28.0),
+                gear: Rect::new(291.0, 172.0, 28.0, 28.0),
+                line: Rect::new(161.0, 210.0, 158.0, 12.0),
             }
         );
         assert_eq!(
             settings_layout(&small),
             SettingsLayout {
-                card: Rect::new(149.0, 144.0, 182.0, 88.0),
-                back: Rect::new(161.0, 156.0, 28.0, 28.0),
-                title: Rect::new(193.0, 156.0, 126.0, 28.0),
-                reset_all: Rect::new(161.0, 192.0, 158.0, 28.0),
+                card: Rect::new(149.0, 118.0, 182.0, 100.0),
+                back: Rect::new(161.0, 142.0, 28.0, 28.0),
+                title: Rect::new(193.0, 142.0, 126.0, 28.0),
+                reset_all: Rect::new(161.0, 178.0, 158.0, 28.0),
             }
         );
         assert_eq!(
             confirm_layout(&small),
             ConfirmLayout {
-                card: Rect::new(149.0, 144.0, 182.0, 116.0),
-                question: Rect::new(161.0, 156.0, 158.0, 16.0),
+                card: Rect::new(149.0, 118.0, 182.0, 136.0),
+                question: Rect::new(161.0, 150.0, 158.0, 16.0),
                 lines: [
-                    Rect::new(161.0, 176.0, 158.0, 16.0),
-                    Rect::new(161.0, 192.0, 158.0, 16.0),
+                    Rect::new(161.0, 170.0, 158.0, 16.0),
+                    Rect::new(161.0, 186.0, 158.0, 16.0),
                 ],
-                cancel: Rect::new(161.0, 220.0, 75.0, 28.0),
-                reset: Rect::new(244.0, 220.0, 75.0, 28.0),
+                cancel: Rect::new(161.0, 214.0, 75.0, 28.0),
+                reset: Rect::new(244.0, 214.0, 75.0, 28.0),
             }
         );
         // A longer line widens both buttons, and the card stays centred.
         let long = at(w800, "Saved 123456 seconds ago");
         assert!(long.card.w > menu.card.w && long.save.w == long.quit.w);
-        assert!((long.card.center() - w800 / 2.0).abs().max_element() <= 0.5);
+        assert!((long.card.center().x - w800.x / 2.0).abs() <= 0.5);
         assert_eq!(long.quit.x, long.save.right() + 8.0);
         let text_w = noto_measure("Saved 123456 seconds ago", CAPTION, Weight::Regular);
         assert!(long.line.w >= text_w && long.line.right() + PAD == long.card.right());
@@ -1757,8 +1870,6 @@ pub mod tests {
                     assert!(!controls[..i].iter().any(near), "{controls:?}");
                 }
             }
-            // A double click on "Reset all progress" never resets.
-            assert!(confirm.reset.y >= settings.reset_all.bottom());
         }
     }
 
@@ -1775,8 +1886,8 @@ pub mod tests {
                 assert_eq!((row.y, row.h), (c.y + 44.0, 28.0));
                 assert_eq!(l.retry.x, l.message.right() + 12.0);
                 assert!((row.center().x - c.x).abs() <= 0.5);
-                // Everywhere the player's halo (r 18) can be along the route.
-                let halo = Rect::new(c.x - 138.0, c.y - 38.0, 276.0, 76.0);
+                // Everywhere the player's halo (r 21) can be along the route.
+                let halo = Rect::new(c.x - 141.0, c.y - 41.0, 282.0, 82.0);
                 for r in [l.caption, row, halo] {
                     assert!(r.x >= 0.0 && r.right() <= screen.x, "{r:?} at {screen}");
                     assert!(r.y >= 0.0 && r.bottom() <= screen.y, "{r:?} at {screen}");
@@ -1840,7 +1951,7 @@ pub mod tests {
                     );
                 }
                 assert!(!c.debug.overlaps(&c.attribution));
-                assert_eq!(c.attribution.right(), screen.x);
+                assert_eq!(c.attribution.x, 0.0);
                 assert_eq!(c.attribution.bottom(), screen.y);
             }
         }
@@ -1852,16 +1963,16 @@ pub mod tests {
         );
     }
 
-    /// The credits hang off the strip's right edge, so the strip may only ever grow left.
+    /// The credits hang off the window's left edge, so the strip may only ever grow right.
     #[test]
-    fn the_attribution_strip_grows_left_for_the_fps() {
+    fn the_attribution_strip_grows_right_for_the_fps() {
         let strip = |w: f32, fps| corners(vec2(w, 600.0), &fake_measure, fps).attribution;
         let credits = strip(800.0, None);
         let two = strip(800.0, Some("9 fps · z2.00"));
         assert_eq!(two, strip(800.0, Some("60 fps · z15.00")));
         let three = strip(800.0, Some("144 fps · z15.00"));
         for (r, fps) in [(two, "60 fps · z15.00"), (three, "144 fps · z15.00")] {
-            assert_eq!((r.right(), r.y, r.h), (800.0, credits.y, credits.h));
+            assert_eq!((r.x, r.y, r.h), (0.0, credits.y, credits.h));
             // 8 px of padding, the text, then 12 to the credits' own 8 px padding.
             let fps_w = fake_measure(fps, CAPTION, Weight::Regular).ceil();
             assert_eq!(r.w, credits.w + 12.0 + fps_w);

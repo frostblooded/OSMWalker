@@ -1,8 +1,8 @@
-//! The player's bar, top centre, shown once he has spawned: the Shop button with a badge that counts
-//! the items he can afford, the money, the goal ("near" or "in", its name, the route's distance and
-//! time left, and a progress line), and the Follow and Path toggles; a warning sign after the money
-//! while the last save has failed. On an arrival it opens to 72 px for about a second and says what
-//! he earned, or at a shop what he received. Drawn by hand with the label font (Cyrillic street
+//! The player's bar, top left, shown once he has spawned: a coin and the money, the goal ("near" or "in", its
+//! name, the route's distance and time left, and his face on the way there), and the Follow and Path toggles; a
+//! warning sign after the money while the last save has failed. On an arrival it opens to 72 px for
+//! about a second and says what he earned, or at a shop what he received. It keeps clear of the open
+//! side panel's place, so it never moves. Drawn by hand with the label font (Cyrillic street
 //! names). The settings are saved to `settings.json` in the working directory whenever they change.
 
 use macroquad::prelude::*;
@@ -10,30 +10,32 @@ use osm_walker::style::{self, hex, rgba};
 use osm_walker::walker::{GoalKind, Walker, distance_text, time_text};
 use serde_json::Value;
 
+use crate::face::{self, Emotion, Pose};
 use crate::label_draw::{LabelFont, Weight};
-use crate::pixel;
-use crate::ui::{self, BODY, CAPTION, Icon, Look, MARGIN, Measure, TITLE, Tip, ease_out, lerp};
+use crate::ui::{
+    self, BODY, ButtonKind, Face, Icon, Look, MARGIN, Measure, TITLE, Tip, ease_out, lerp,
+};
+use crate::{art, pixel, side_panel};
 
 const SETTINGS_PATH: &str = "settings.json";
-const MAX_W: f32 = 560.0;
+const MAX_W: f32 = 500.0;
 /// One row of text and the progress line; an arrival, and a bar under `TWO_ROWS_W`, has two.
 const REST_H: f32 = 48.0;
 const OPEN_H: f32 = 72.0;
-const TWO_ROWS_W: f32 = 480.0;
+const TWO_ROWS_W: f32 = 460.0;
 /// With less room than this the goal hides.
 const GOAL_MIN_W: f32 = 104.0;
 /// The money's left edge.
-const MONEY_X: f32 = 56.0;
-/// The Shop button's side, and its gap to the bar's edges.
-const SHOP: f32 = 40.0;
-const SHOP_INSET: f32 = 4.0;
+const MONEY_X: f32 = 36.0;
 /// The toggles, drawn and hit.
-const TOGGLE: f32 = 32.0;
+const TOGGLE: Vec2 = vec2(32.0, 31.0);
+/// Where he is on the way to the goal: the radius of the white circle around him.
+const WAY_MARK: f32 = 10.0;
 const NO_GOAL: &str = "No goal";
 const FINDING: &str = "Finding route…";
 const ARRIVED: &str = "Arrived";
 /// Where the text after the check mark starts.
-const ARRIVED_X: f32 = 24.0;
+const ARRIVED_X: f32 = 33.0;
 pub const SAVE_FAILED: &str = "Could not save";
 /// How far the warning sign pushes the goal right.
 const WARNING_W: f32 = 24.0;
@@ -119,13 +121,12 @@ pub fn text(walker: &Walker) -> PanelText {
     }
 }
 
-/// The bar's place, open: top centre, left of the Debug `pill` when there is one. Nothing else
-/// moves or resizes it.
+/// The bar's place, open: top left, left of the Debug `pill` when there is one and of the open side
+/// panel. Nothing else moves or resizes it.
 pub fn bar_rect(screen: Vec2, pill: Option<Rect>) -> Rect {
     let limit = pill.map_or(screen.x - MARGIN, |pill| pill.x - 8.0);
-    let w = MAX_W.min(limit - MARGIN);
-    let x = ((screen.x - w) / 2.0).min(limit - w).round();
-    Rect::new(x, MARGIN, w, OPEN_H)
+    let limit = limit.min(side_panel::free_width(screen) - MARGIN);
+    Rect::new(MARGIN, MARGIN, MAX_W.min(limit - MARGIN), OPEN_H)
 }
 
 /// Where the goal goes on the bar.
@@ -146,7 +147,6 @@ struct BarLayout {
     bar: Rect,
     /// Whether the distance and time have a second row.
     two_rows: bool,
-    shop: Rect,
     /// The warning sign's hover area, while the last save has failed.
     warning: Option<Rect>,
     /// `None` without room for it.
@@ -210,11 +210,10 @@ fn layout(
         Some(_) if two_rows => OPEN_H,
         Some(_) => REST_H + (OPEN_H - REST_H) * open,
     };
-    let toggle = |x: f32| Rect::new(x, rect.y + 8.0, TOGGLE, TOGGLE);
+    let toggle = |x: f32| Rect::new(x, rect.y + 7.0, TOGGLE.x, TOGGLE.y);
     BarLayout {
         bar: Rect { h, ..rect },
         two_rows,
-        shop: Rect::new(rect.x + SHOP_INSET, rect.y + SHOP_INSET, SHOP, SHOP),
         warning,
         goal,
         follow: toggle(rect.right() - 80.0),
@@ -231,44 +230,34 @@ pub enum Arrived {
     Shop { received: usize, per_goal: u64 },
 }
 
-/// The opened bar's second row, `w` wide: what happened, then the euros and what they are at the
-/// right (empty for none).
-fn arrival_row(arrived: Arrived, w: f32, measure: Measure) -> (String, String, &'static str) {
+/// The opened bar's second row, `w` wide: what happened, then at the right the euros (empty for none)
+/// and their type size.
+fn arrival_row(arrived: Arrived, w: f32, measure: Measure) -> (String, String, u16) {
     let (received, per_goal) = match arrived {
-        Arrived::Goal { earned } => return (ARRIVED.to_string(), format!("+{earned} €"), ""),
+        Arrived::Goal { earned } => return (ARRIVED.to_string(), format!("+{earned} €"), TITLE),
         Arrived::Shop { received: 0, .. } => {
-            return ("Nothing to pick up".to_string(), String::new(), "");
+            return ("Nothing to pick up".to_string(), String::new(), BODY);
         }
         Arrived::Shop { received, per_goal } => (received, per_goal),
     };
-    let left = match received {
-        1 => "1 item received".to_string(),
-        n => format!("{n} items received"),
+    let items = match received {
+        1 => "1 item".to_string(),
+        n => format!("{n} items"),
     };
-    let (money, unit) = (money_text(per_goal), " per goal");
-    let left_w = measure(&left, BODY, Weight::SemiBold);
-    let free = w - ARRIVED_X - left_w - 12.0 - measure(&money, TITLE, Weight::Bold);
-    if free >= measure(unit, BODY, Weight::Regular) {
-        (left, money, unit)
-    } else if free >= 0.0 {
-        (left, money, "")
+    let left = format!("{items} received");
+    let money = money_text(per_goal);
+    let fits = |left: &str, gain: &str| {
+        let texts = measure(left, BODY, Weight::SemiBold) + measure(gain, BODY, Weight::Bold);
+        ARRIVED_X + texts + 12.0 <= w
+    };
+    let per_goal = format!("{money} per goal");
+    if fits(&left, &per_goal) {
+        (left, per_goal, BODY)
+    } else if fits(&left, &money) {
+        (left, money, BODY)
     } else {
-        (left, String::new(), "")
+        (items, money, BODY)
     }
-}
-
-/// The Shop button's badge: its text, and its rect beside the button's top right corner.
-fn badge(affordable: usize, shop: Rect, measure: Measure) -> Option<(String, Rect)> {
-    let label = match affordable {
-        0 => return None,
-        1..=99 => affordable.to_string(),
-        _ => "99+".to_string(),
-    };
-    let w = (measure(&label, CAPTION, Weight::SemiBold) + 8.0)
-        .ceil()
-        .max(16.0);
-    let r = Rect::new(shop.right() + 6.0 - w, shop.y - 3.0, w, 16.0);
-    Some((label, r))
 }
 
 /// The last time he reached a goal, by `get_time`.
@@ -346,11 +335,6 @@ impl GamePanel {
         }
     }
 
-    /// The Shop button; `None` while the bar is hidden.
-    pub fn shop_button(&self) -> Option<Rect> {
-        self.layout.map(|l| l.shop)
-    }
-
     fn open(&self, now: f64) -> f32 {
         self.arrival.as_ref().map_or(0.0, |a| a.open(now))
     }
@@ -397,13 +381,12 @@ impl GamePanel {
     }
 
     /// Draws at the last layout (`mouse` for hover), then saves the settings if they changed.
-    /// `affordable` is how many items he can buy, and `shop_open` whether the shop card is open.
     /// Returns the tooltip under the mouse.
     pub fn draw(
         &mut self,
         money: u64,
         text: &PanelText,
-        (affordable, shop_open): (usize, bool),
+        (pose, pulse): (Pose, f32),
         now: f64,
         font: &LabelFont,
         mouse: Vec2,
@@ -414,23 +397,28 @@ impl GamePanel {
             ui::filled_card(
                 l.bar,
                 lerp(hex(style::SURFACE), hex(style::ACCENT_TINT), open),
+                lerp(hex(style::EDGE), hex(style::TINT_EDGE), open),
             );
             let rolled = self.arrival.as_ref().map(|a| (now - a.since) / ROLL_S);
             let rolls = self.arrival.as_ref().map_or(0, |a| a.rolls);
             let rolled = rolled.unwrap_or(1.0) as f32;
-            draw_shop_button(font, l.shop, affordable, shop_open, mouse, open);
-            draw_money(font, l.bar, (money, rolls), rolled, open);
+            let coin = Rect::new(l.bar.x + 12.0, l.bar.y + 15.0, 18.0, 18.0);
+            art::draw_coin(coin);
+            ui::grown(vec2(l.bar.x + MONEY_X, coin.center().y), pulse, || {
+                draw_money(font, l.bar, (money, rolls), rolled, open);
+            });
             if let Some(warning) = l.warning {
                 ui::icon(Icon::Warning, warning.center(), hex(style::TEXT));
             }
             if let Some(goal) = l.goal {
                 let arrived = self.arrival.as_ref().map(|a| a.arrived);
-                draw_goal(font, &l, goal, text, (held.is_some(), arrived), open);
+                let arrived = (held.is_some(), arrived);
+                draw_goal(font, &l, goal, text, arrived, (open, pose.awake()));
             }
             let follow = self.settings.camera == Camera::Follow;
-            draw_toggle(l.follow, Icon::Follow, follow, mouse, open);
-            draw_toggle(l.path, Icon::Path, self.settings.show_path, mouse, open);
-            tip_at(&l, text, affordable, mouse)
+            draw_toggle(l.follow, Icon::Follow, follow, mouse);
+            draw_toggle(l.path, Icon::Path, self.settings.show_path, mouse);
+            tip_at(&l, text, self.settings, mouse)
         });
         if self.settings != self.saved {
             self.saved = self.settings;
@@ -442,26 +430,28 @@ impl GamePanel {
     }
 }
 
-/// The tooltip for what is under `mouse`, 4 below the bar: a button's name, the failed save,
-/// or a cut goal name.
-fn tip_at(l: &BarLayout, t: &PanelText, affordable: usize, mouse: Vec2) -> Option<Tip> {
+/// The tooltip for what is under `mouse`, 4 below the bar: a toggle's name and state, the
+/// failed save, or a cut goal name.
+fn tip_at(l: &BarLayout, t: &PanelText, settings: Settings, mouse: Vec2) -> Option<Tip> {
     let tip = |x: f32, label: &str| Tip {
         at: vec2(x, l.bar.bottom() - 16.0),
         label: label.to_string(),
+        left: false,
     };
-    if l.shop.contains(mouse) {
-        let label = match affordable {
-            0 => "Shop".to_string(),
-            1 => "Shop: 1 item you can afford".to_string(),
-            n => format!("Shop: {n} items you can afford"),
-        };
-        return Some(tip(l.shop.center().x, &label));
-    }
     if l.follow.contains(mouse) {
-        return Some(tip(l.follow.center().x, "Follow"));
+        let label = match settings.camera {
+            Camera::Follow => "Follow: on",
+            Camera::Free => "Follow: off",
+        };
+        return Some(tip(l.follow.center().x, label));
     }
     if l.path.contains(mouse) {
-        return Some(tip(l.path.center().x, "Path"));
+        let label = if settings.show_path {
+            "Path: on"
+        } else {
+            "Path: off"
+        };
+        return Some(tip(l.path.center().x, label));
     }
     if let Some(warning) = l.warning.filter(|r| r.contains(mouse)) {
         return Some(tip(warning.center().x, SAVE_FAILED));
@@ -525,16 +515,33 @@ fn draw_goal(
     g: GoalColumn,
     t: &PanelText,
     (held, arrived): (bool, Option<Arrived>),
-    open: f32,
+    (open, pose): (f32, Pose),
 ) {
-    let (y, first, second) = (l.bar.y, l.bar.y + 25.0, l.bar.y + 61.0);
+    let first = l.bar.y + if l.two_rows { 22.0 } else { 23.0 };
+    let (y, second) = (l.bar.y, l.bar.y + 61.0);
     let line = pixel::round_rect(Rect::new(g.left - 13.0, y + 12.0, 1.0, 24.0));
     let hairline = hex(style::HAIRLINE);
     draw_rectangle(line.x, line.y, pixel::hairline(), line.h, hairline);
 
     let done = if held { 1.0 } else { t.progress as f32 };
-    let parts = [(done, style::ACCENT), (1.0 - done, style::HAIRLINE)];
-    ui::progress(Rect::new(g.left, y + 34.0, g.right - g.left, 4.0), &parts);
+    let way = Rect::new(g.left, y + 34.0, g.right - g.left, 6.0);
+    let track = lerp(hex(style::BAR_TRACK), hex(style::BAR_TRACK_TINT), open);
+    ui::rounded_rect(way, 3.0, track);
+    if done > 0.0 {
+        let behind = Rect {
+            w: way.w * done,
+            ..way
+        };
+        ui::rounded_rect(behind, 3.0, hex(style::ACCENT));
+    }
+    let cy = way.center().y;
+    ui::goal_rings(vec2(g.right - 5.0, cy), [5.0, 5.0, 2.0], 1.0);
+    let (nearest, farthest) = (g.left + WAY_MARK, g.right - WAY_MARK);
+    let c = vec2((g.left + way.w * done).clamp(nearest, farthest), cy);
+    if !held {
+        draw_circle(c.x, c.y, WAY_MARK, hex(style::SURFACE));
+        face::draw(pose, c, 18.0, 1.0);
+    }
 
     // Draws `s` ending at `right`; returns where it starts.
     let ending = |s: &str, right: f32, line: f32, look: Look| {
@@ -557,15 +564,19 @@ fn draw_goal(
     // It comes in once the bar has room for it.
     let reward = (2.0 * open - 1.0).max(0.0);
     if let Some(arrived) = arrived.filter(|_| reward > 0.0) {
-        let c = vec2(g.left + 8.0, y + 56.0);
-        draw_circle(c.x, c.y, 8.0, rgba(style::ACCENT, reward));
-        ui::icon(Icon::Check, c, rgba(style::SURFACE, reward));
+        let c = vec2(g.left + 13.0, y + 57.0);
+        let felt = match arrived {
+            Arrived::Goal { .. } => Emotion::Happy,
+            Arrived::Shop { received: 0, .. } => Emotion::Calm,
+            Arrived::Shop { .. } => Emotion::Proud,
+        };
+        face::draw(Pose::still(felt), c, 26.0, reward);
         let ink = rgba(style::ACCENT_STRONG, reward);
         let look = Look(BODY, Weight::SemiBold, ink);
-        let (left, money, unit) = arrival_row(arrived, g.right - g.left, &font.measurer());
-        ui::text_on(font, &left, g.left + ARRIVED_X, second, look);
-        let unit_x = ending(unit, g.right, second, Look(BODY, Weight::Regular, ink));
-        ending(&money, unit_x, second, Look(TITLE, Weight::Bold, ink));
+        let (left, gain, size) = arrival_row(arrived, g.right - g.left, &font.measurer());
+        let line = y + 62.0;
+        ui::text_on(font, &left, g.left + ARRIVED_X, line, look);
+        ending(&gain, g.right, line, Look(size, Weight::Bold, ink));
     }
 
     if held || (l.two_rows && reward > 0.0) {
@@ -580,57 +591,22 @@ fn draw_goal(
     }
 }
 
-/// The Shop button and its badge; `open` is how far the bar is tinted.
-fn draw_shop_button(
-    font: &LabelFont,
-    r: Rect,
-    affordable: usize,
-    shop_open: bool,
-    mouse: Vec2,
-    open: f32,
-) {
-    let ink = if shop_open {
-        // As a toggle's, the fill turns white on a tinted bar.
-        let fill = lerp(hex(style::ACCENT_TINT), hex(style::SURFACE), open);
-        ui::bordered(r, ui::PILL_RADIUS, fill, style::ACCENT);
-        style::ACCENT_STRONG
-    } else {
-        let fill = if r.contains(mouse) {
-            style::ACCENT_STRONG
-        } else {
-            style::ACCENT
-        };
-        ui::rounded_rect(r, ui::PILL_RADIUS, hex(fill));
-        style::SURFACE
-    };
-    ui::shop_icon(r.center(), hex(ink), 1.5);
-    if let Some((label, badge)) = badge(affordable, r, &font.measurer()) {
-        ui::rounded_rect(ui::inset(badge, -1.5), 9.5, hex(style::SURFACE));
-        ui::rounded_rect(badge, 8.0, hex(style::TEXT));
-        let look = Look(CAPTION, Weight::SemiBold, hex(style::SURFACE));
-        ui::text_centred(font, &label, badge, look);
-    }
-}
-
-fn draw_toggle(r: Rect, icon: Icon, on: bool, mouse: Vec2, open: f32) {
-    let hovered = r.contains(mouse);
-    if on {
-        // On a tinted bar the fill turns white, so it still shows.
-        let fill = lerp(hex(style::ACCENT_TINT), hex(style::SURFACE), open);
-        if hovered {
-            ui::bordered(r, ui::CONTROL_RADIUS, fill, style::ACCENT);
-        } else {
-            ui::rounded_rect(r, ui::CONTROL_RADIUS, fill);
+fn draw_toggle(r: Rect, icon: Icon, on: bool, mouse: Vec2) {
+    let face = if on {
+        Face {
+            fill: style::ACCENT_TINT,
+            border: Some(style::TINT_EDGE),
+            edge: Some(style::TINT_EDGE),
+            ink: style::ACCENT_STRONG,
         }
-    } else if hovered {
-        ui::rounded_rect(r, ui::CONTROL_RADIUS, hex(style::TRACK));
-    }
-    let ink = if on {
-        style::ACCENT_STRONG
     } else {
-        style::TEXT_MUTED
+        Face {
+            ink: style::TEXT_MUTED,
+            ..ButtonKind::Secondary.face()
+        }
     };
-    ui::icon(icon, r.center(), hex(ink));
+    let (at, ink) = ui::raised(r, face, r.contains(mouse));
+    ui::icon(icon, at.center(), ink);
 }
 
 #[cfg(test)]
@@ -728,65 +704,30 @@ mod tests {
     fn layouts_are_pinned() {
         // Window width; the bar's x, width and resting height; the goal's left edge with up to
         // 999 € and with 12345 €, and its right one; the toggles.
-        for (width, (x, w, h), lefts, right, follow, path) in [
-            (
-                800.0,
-                (120.0, 560.0, 48.0),
-                [245.0, 264.0],
-                588.0,
-                600.0,
-                640.0,
-            ),
-            (
-                700.0,
-                (37.0, 560.0, 48.0),
-                [162.0, 181.0],
-                505.0,
-                517.0,
-                557.0,
-            ),
-            (
-                595.0,
-                (12.0, 480.0, 48.0),
-                [137.0, 156.0],
-                400.0,
-                412.0,
-                452.0,
-            ),
-            (
-                594.0,
-                (12.0, 479.0, 72.0),
-                [137.0, 156.0],
-                399.0,
-                411.0,
-                451.0,
-            ),
-            (
-                480.0,
-                (12.0, 365.0, 72.0),
-                [137.0, 156.0],
-                285.0,
-                297.0,
-                337.0,
-            ),
+        for (width, (w, h), lefts, right, follow, path) in [
+            (800.0, (500.0, 48.0), [117.0, 136.0], 420.0, 432.0, 472.0),
+            (767.0, (500.0, 48.0), [117.0, 136.0], 420.0, 432.0, 472.0),
+            (575.0, (460.0, 48.0), [117.0, 136.0], 380.0, 392.0, 432.0),
+            (574.0, (459.0, 72.0), [117.0, 136.0], 379.0, 391.0, 431.0),
+            (480.0, (365.0, 72.0), [117.0, 136.0], 285.0, 297.0, 337.0),
         ] {
             for (money, left) in [(0, lefts[0]), (999, lefts[0]), (12345, lefts[1])] {
                 let case = format!("{width} wide, {money} €");
                 let l = laid_out(width, money, 0.0);
-                assert_eq!(l.bar, Rect::new(x, 12.0, w, h), "{case}");
+                assert_eq!(l.bar, Rect::new(12.0, 12.0, w, h), "{case}");
                 let goal = l.goal.expect("a goal column");
                 assert_eq!((goal.left, goal.right), (left, right), "{case}");
-                assert_eq!(l.follow, Rect::new(follow, 20.0, 32.0, 32.0), "{case}");
-                assert_eq!(l.path, Rect::new(path, 20.0, 32.0, 32.0), "{case}");
+                assert_eq!(l.follow, Rect::new(follow, 19.0, 32.0, 31.0), "{case}");
+                assert_eq!(l.path, Rect::new(path, 19.0, 32.0, 31.0), "{case}");
                 assert_eq!(l.two_rows, h == 72.0, "{case}");
                 let open = laid_out(width, money, 1.0);
                 assert_eq!(open.bar, place(vec2(width, 600.0)), "{case}");
                 assert_eq!((open.goal, open.follow), (l.goal, l.follow), "{case}");
             }
         }
-        // Without a pill it is centred, down to the margins.
+        // Without a pill it grows to the margin.
         let bar = |w| bar_rect(vec2(w, 600.0), None);
-        assert_eq!(bar(800.0), Rect::new(120.0, 12.0, 560.0, 72.0));
+        assert_eq!(bar(800.0), Rect::new(12.0, 12.0, 500.0, 72.0));
         assert_eq!(bar(480.0), Rect::new(12.0, 12.0, 456.0, 72.0));
     }
 
@@ -796,7 +737,13 @@ mod tests {
             let screen = vec2(width as f32, 600.0);
             let rect = place(screen);
             let clear = rect.right() + 8.0 <= pill(screen).x;
-            assert!(rect.x >= 12.0 && clear, "{width}");
+            assert!(rect.x == 12.0 && clear, "{width}");
+            // It has one place, clear of the panel at every moment of its slide.
+            for p in [0.0, 0.5, 1.0] {
+                for r in side_panel::layout(screen, p).covered() {
+                    assert!(!ui::inset(rect, -7.9).overlaps(&r), "{width}, {p}: {r:?}");
+                }
+            }
             let none = PanelText {
                 word: "",
                 goal: None,
@@ -826,20 +773,33 @@ mod tests {
         let screen = vec2(800.0, 600.0);
         let at = |t: &PanelText, mouse| {
             let l = layout(place(screen), 12345, false, t, 0.0, &noto_measure);
-            (l.goal.unwrap(), tip_at(&l, t, 3, mouse))
+            (l.goal.unwrap(), tip_at(&l, t, Settings::default(), mouse))
         };
-        let on_name = vec2(300.0, 28.0);
+        let on_name = vec2(200.0, 28.0);
         let (goal, tip) = at(&walking("near", LONG), on_name);
-        assert!(goal.cut && goal.name_w > 150.0, "{goal:?}");
+        assert!(goal.cut && goal.name_w > 100.0, "{goal:?}");
         let tip = tip.expect("the full name");
         assert_eq!((tip.label.as_str(), tip.at.y), (LONG, 44.0));
         let (goal, tip) = at(&walking("", "ул. А"), on_name);
         assert!(!goal.cut && tip.is_none());
 
         let label = |mouse| at(&walking("near", LONG), mouse).1.map(|tip| tip.label);
-        assert_eq!(label(vec2(616.0, 36.0)).as_deref(), Some("Follow"));
-        assert_eq!(label(vec2(656.0, 36.0)).as_deref(), Some("Path"));
-        for elsewhere in [vec2(200.0, 28.0), vec2(636.0, 36.0), vec2(300.0, 100.0)] {
+        assert_eq!(label(vec2(448.0, 36.0)).as_deref(), Some("Follow: on"));
+        assert_eq!(label(vec2(488.0, 36.0)).as_deref(), Some("Path: on"));
+        let l = layout(
+            place(screen),
+            0,
+            false,
+            &walking("", "ул. А"),
+            0.0,
+            &noto_measure,
+        );
+        for (x, state) in [(448.0, "Follow: off"), (488.0, "Path: off")] {
+            let off = settings(false, Camera::Free);
+            let tip = tip_at(&l, &walking("", "ул. А"), off, vec2(x, 36.0));
+            assert_eq!(tip.unwrap().label, state);
+        }
+        for elsewhere in [vec2(80.0, 28.0), vec2(468.0, 36.0), vec2(200.0, 100.0)] {
             assert_eq!(label(elsewhere), None, "{elsewhere}");
         }
         // Longer figures than their slot take the name's room instead of running into it.
@@ -853,9 +813,9 @@ mod tests {
         let t = walking("near", LONG);
         // Window width, money; the sign's centre, the goal's left edge without and with the sign.
         for (width, money, sign, left) in [
-            (800.0, 40, 236.0, [245.0, 269.0]),
-            (800.0, 12345, 255.0, [264.0, 288.0]),
-            (480.0, 12345, 147.0, [156.0, 180.0]),
+            (800.0, 40, 108.0, [117.0, 141.0]),
+            (800.0, 12345, 127.0, [136.0, 160.0]),
+            (480.0, 12345, 127.0, [136.0, 160.0]),
         ] {
             let rect = place(vec2(width, 600.0));
             let [fine, failed] =
@@ -869,9 +829,14 @@ mod tests {
             assert_eq!(goals[0].right, goals[1].right, "{case}");
             assert_eq!((fine.bar, fine.follow), (failed.bar, failed.follow));
 
-            let tip = tip_at(&failed, &t, 0, warning.center()).expect("a tooltip");
+            let tip =
+                tip_at(&failed, &t, Settings::default(), warning.center()).expect("a tooltip");
             assert_eq!((tip.label.as_str(), tip.at.x), (SAVE_FAILED, sign));
-            assert_eq!(tip_at(&fine, &t, 0, vec2(sign, 36.0)), None, "{case}");
+            assert_eq!(
+                tip_at(&fine, &t, Settings::default(), vec2(sign, 36.0)),
+                None,
+                "{case}"
+            );
         }
         // It shows without room for the goal, and a press on it does nothing.
         let mut panel = GamePanel::new(Settings::default());
@@ -897,6 +862,7 @@ mod tests {
                     pill: pill(screen),
                     bar,
                     attribution: c.attribution,
+                    right: side_panel::layout(screen, 0.0).tabs[0].x - 8.0,
                 },
             );
             for debug in [pill(screen), window] {
@@ -917,16 +883,14 @@ mod tests {
 
     #[test]
     fn a_press_changes_only_its_own_setting() {
-        let (follow, path) = (vec2(616.0, 36.0), vec2(656.0, 36.0));
-        // The Shop button, the money, the name, the gap between the toggles, and beside and under
-        // the resting bar.
+        let (follow, path) = (vec2(448.0, 36.0), vec2(488.0, 36.0));
+        // The money, the name, the gap between the toggles, and beside and under the resting bar.
         let nothing = [
-            vec2(140.0, 28.0),
+            vec2(60.0, 28.0),
             vec2(200.0, 28.0),
-            vec2(300.0, 28.0),
-            vec2(636.0, 36.0),
-            vec2(110.0, 28.0),
-            vec2(616.0, 66.0),
+            vec2(468.0, 36.0),
+            vec2(6.0, 28.0),
+            vec2(448.0, 66.0),
         ];
         let mut panel = GamePanel::new(Settings::default());
         // Hidden: nothing to press.
@@ -992,33 +956,10 @@ mod tests {
     }
 
     #[test]
-    fn the_shop_button_names_and_counts_what_he_can_afford() {
-        let t = walking("", "ул. А");
-        let l = laid_out(800.0, 0, 0.0);
-        assert_eq!(l.shop, Rect::new(124.0, 16.0, 40.0, 40.0));
-        for (n, name, count) in [
-            (0, "Shop", None),
-            (1, "Shop: 1 item you can afford", Some("1")),
-            (3, "Shop: 3 items you can afford", Some("3")),
-            (99, "Shop: 99 items you can afford", Some("99")),
-            (100, "Shop: 100 items you can afford", Some("99+")),
-        ] {
-            let tip = tip_at(&l, &t, n, l.shop.center()).expect("a tooltip");
-            assert_eq!((tip.label.as_str(), tip.at), (name, vec2(144.0, 44.0)));
-            let badge = badge(n, l.shop, &noto_measure);
-            assert_eq!(badge.as_ref().map(|b| b.0.as_str()), count);
-            if let Some((_, r)) = badge {
-                assert_eq!((r.right(), r.y, r.h), (170.0, 13.0, 16.0), "{n}");
-                assert!(r.w >= 16.0 && r.right() < l.bar.x + MONEY_X, "{n}: {r:?}");
-            }
-        }
-    }
-
-    #[test]
     fn an_arrival_says_what_it_brought() {
         let row = |arrived, w| {
-            let (left, money, unit) = arrival_row(arrived, w, &noto_measure);
-            format!("{left}|{money}{unit}")
+            let (left, gain, _) = arrival_row(arrived, w, &noto_measure);
+            format!("{left}|{gain}")
         };
         let shop = |received| Arrived::Shop {
             received,
@@ -1030,8 +971,8 @@ mod tests {
         assert_eq!(row(shop(0), 300.0), "Nothing to pick up|");
         assert_eq!(row(shop(2), 200.0), "2 items received|36 €");
         // As narrow as the goal is at 480x360.
-        assert_eq!(row(shop(2), 148.0), "2 items received|");
-        assert_eq!(row(shop(1), 148.0), "1 item received|");
+        assert_eq!(row(shop(2), 148.0), "2 items|36 €");
+        assert_eq!(row(shop(1), 148.0), "1 item|36 €");
     }
 
     #[test]

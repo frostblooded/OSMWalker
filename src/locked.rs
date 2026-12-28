@@ -1,0 +1,164 @@
+//! Closed areas on the map: everything drawn so far turns grayer and darker inside them, with a
+//! line around them. Blending can't mix a pixel's own channels, so the pass draws from a copy of
+//! the window.
+
+use macroquad::miniquad::{self, Pipeline};
+use macroquad::prelude::*;
+use osm_walker::View;
+use osm_walker::areas::{self, AREAS, Outline};
+use osm_walker::conditions::Locks;
+use osm_walker::style::{self, hex};
+
+use crate::area_map;
+use crate::render::{self, GpuMesh};
+
+const LINE_WIDTH: f32 = 2.0;
+
+pub struct Locked {
+    pipeline: Pipeline,
+    /// The window as drawn so far, in real pixels.
+    copy: Option<Texture2D>,
+    closed: Closed,
+    /// All of `closed` as one, in world fractions from `corner`.
+    mesh: Option<GpuMesh>,
+    outline: Option<Outline>,
+}
+
+impl Locked {
+    pub fn new() -> Self {
+        let [r, g, b] = style::LUMA;
+        let (gray, light) = (style::LOCKED_GRAY, style::LOCKED_LIGHT);
+        // `style::muted`, for the map.
+        let fragment = format!(
+            r#"#version 100
+precision highp float;
+varying vec2 uv;
+uniform sampler2D map;
+
+void main() {{
+    vec3 c = texture2D(map, uv).rgb;
+    float l = dot(c, vec3({r:?}, {g:?}, {b:?}));
+    gl_FragColor = vec4(mix(c, vec3(l), {gray:?}) * {light:?}, 1.0);
+}}"#
+        );
+        Locked {
+            pipeline: render::image_pipeline(&fragment),
+            copy: None,
+            closed: Closed::default(),
+            mesh: None,
+            outline: None,
+        }
+    }
+
+    /// Grays what is drawn so far in the closed areas and draws the line around them.
+    pub fn draw(&mut self, locks: &Locks, view: &View, screen: (f64, f64)) {
+        if self.closed.update(locks) {
+            self.mesh = mesh(&self.closed.areas);
+            self.outline = (self.mesh.is_some()).then(|| areas::outline(&self.closed.areas));
+        }
+        let (Some(mesh), Some(outline)) = (&mut self.mesh, &self.outline) else {
+            return;
+        };
+
+        let (width, height) = miniquad::window::screen_size();
+        let size = vec2(width, height);
+        if self.copy.as_ref().is_none_or(|copy| copy.size() != size) {
+            let texture =
+                Texture2D::from_image(&Image::gen_image_color(width as u16, height as u16, BLACK));
+            texture.set_filter(FilterMode::Nearest);
+            self.copy = Some(texture);
+        }
+        let copy = self.copy.as_ref().expect("made above");
+        unsafe { get_internal_gl() }.flush();
+        copy.grab_screen();
+        mesh.set_image(copy);
+        let origin = view.pixel(corner(), screen);
+        let scale = view.world_pixels() as f32;
+        let mesh = &self.mesh;
+        render::mesh_pass(&self.pipeline, |draw| draw(mesh, 0, origin, scale));
+
+        let window = Rect::new(0.0, 0.0, screen.0 as f32, screen.1 as f32);
+        for ring in &outline.rings {
+            for w in area_map::pixels(ring, view, screen).windows(2) {
+                let (min, max) = (w[0].min(w[1]) - LINE_WIDTH, w[0].max(w[1]) + LINE_WIDTH);
+                if window.overlaps(&Rect::new(min.x, min.y, max.x - min.x, max.y - min.y)) {
+                    let color = hex(style::TEXT_SUBTLE);
+                    draw_line(w[0].x, w[0].y, w[1].x, w[1].y, LINE_WIDTH, color);
+                }
+            }
+        }
+    }
+}
+
+/// The closed areas, as of a goal count.
+#[derive(Default)]
+struct Closed {
+    goals: Option<u64>,
+    /// Indices into `AREAS`.
+    areas: Vec<usize>,
+}
+
+impl Closed {
+    /// Whether the areas changed since the last call.
+    fn update(&mut self, locks: &Locks) -> bool {
+        if self.goals == Some(locks.goals()) {
+            return false;
+        }
+        self.goals = Some(locks.goals());
+        let areas = locks.closed_areas();
+        let changed = areas != self.areas;
+        self.areas = areas;
+        changed
+    }
+}
+
+/// North-west of every area. World fractions are too fine for `f32`; what is left from here is not.
+fn corner() -> (f64, f64) {
+    AREAS.iter().fold((f64::MAX, f64::MAX), |corner, area| {
+        (corner.0.min(area.min.0), corner.1.min(area.min.1))
+    })
+}
+
+fn mesh(closed: &[usize]) -> Option<GpuMesh> {
+    let corner = corner();
+    let vertices: Vec<[f32; 2]> = closed
+        .iter()
+        .flat_map(|&area| areas::triangles(&AREAS[area]))
+        .flatten()
+        .map(|p| [(p.0 - corner.0) as f32, (p.1 - corner.1) as f32])
+        .collect();
+    let indices: Vec<u32> = (0..vertices.len() as u32).collect();
+    let starts = vec![0, indices.len() as i32];
+    GpuMesh::from_buffers(&vertices, &indices, starts)
+}
+
+#[cfg(test)]
+mod tests {
+    use osm_walker::conditions::{AreaProperties, Condition};
+
+    use super::*;
+
+    #[test]
+    fn the_mesh_changes_only_when_the_closed_areas_change() {
+        let mut properties = AreaProperties::default();
+        properties.set_conditions(0, vec![Condition::GoalsCompleted(2)]);
+        properties.set_conditions(1, vec![Condition::GoalsCompleted(4)]);
+        let locks = Locks::new(&properties, 0);
+        let mut closed = Closed::default();
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            seen.push((closed.update(&locks), closed.areas.clone()));
+            assert!(!closed.update(&locks));
+            locks.goal_reached();
+        }
+        let expected = [
+            (true, vec![0, 1]),
+            (false, vec![0, 1]),
+            (true, vec![1]),
+            (false, vec![1]),
+            (true, vec![]),
+            (false, vec![]),
+        ];
+        assert_eq!(seen, expected);
+    }
+}

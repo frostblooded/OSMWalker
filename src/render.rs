@@ -143,6 +143,11 @@ impl GpuMesh {
             starts,
         })
     }
+
+    /// The image that the shader of an `image_pipeline` reads.
+    pub fn set_image(&mut self, texture: &Texture2D) {
+        self.bindings.images = vec![texture.raw_miniquad_id()];
+    }
 }
 
 impl Drop for GpuMesh {
@@ -197,17 +202,51 @@ pub fn pipeline(offset: bool) -> Pipeline {
         attributes.insert(1, VertexAttribute::new("offset", VertexFormat::Float2));
         declaration = "attribute vec2 offset";
     }
-    let source = ShaderSource::Glsl {
-        vertex: &VERTEX_SHADER.replace("OFFSET", declaration),
-        fragment: FRAGMENT_SHADER,
-    };
+    let vertex = VERTEX_SHADER.replace("OFFSET", declaration);
+    new_pipeline(&vertex, FRAGMENT_SHADER, &attributes, Vec::new())
+}
+
+/// Places `position` like `VERTEX_SHADER`; `uv` is where that is in a picture of the window.
+const IMAGE_VERTEX_SHADER: &str = r#"#version 100
+attribute vec2 position;
+
+uniform vec2 origin;
+uniform float scale;
+uniform vec2 screen;
+
+varying vec2 uv;
+
+void main() {
+    vec2 n = (origin + position * scale) / screen;
+    gl_Position = vec4(n.x * 2.0 - 1.0, 1.0 - n.y * 2.0, 0.0, 1.0);
+    uv = vec2(n.x, 1.0 - n.y);
+}"#;
+
+/// The pipeline for meshes of positions alone, whose `fragment` shader reads the image `map` at `uv`.
+pub fn image_pipeline(fragment: &str) -> Pipeline {
+    let attributes = [VertexAttribute::new("position", VertexFormat::Float2)];
+    new_pipeline(
+        IMAGE_VERTEX_SHADER,
+        fragment,
+        &attributes,
+        vec!["map".to_string()],
+    )
+}
+
+fn new_pipeline(
+    vertex: &str,
+    fragment: &str,
+    attributes: &[VertexAttribute],
+    images: Vec<String>,
+) -> Pipeline {
+    let source = ShaderSource::Glsl { vertex, fragment };
     let uniforms = vec![
         UniformDesc::new("origin", UniformType::Float2),
         UniformDesc::new("scale", UniformType::Float1),
         UniformDesc::new("screen", UniformType::Float2),
     ];
     let meta = ShaderMeta {
-        images: Vec::new(),
+        images,
         uniforms: UniformBlockLayout { uniforms },
     };
     // The same blending as macroquad's own pipeline.
@@ -222,7 +261,7 @@ pub fn pipeline(offset: bool) -> Pipeline {
     };
     let context = unsafe { get_internal_gl() }.quad_context;
     let shader = context.new_shader(source, meta).expect("map shader");
-    context.new_pipeline(&[BufferLayout::default()], &attributes, shader, params)
+    context.new_pipeline(&[BufferLayout::default()], attributes, shader, params)
 }
 
 /// Draws a part of a mesh at an origin and scale.

@@ -46,11 +46,7 @@ impl Menu {
     /// Goes to the page the input leads to and says which button was used. Only a press on Reset
     /// resets, never a key.
     pub fn step(&mut self, input: Input, layout: &MenuLayout) -> Option<Action> {
-        // The bottom edge is out: "Reset all progress" ends where the question's Reset starts.
-        let pressed = |r: Rect| {
-            let hit = |at: Vec2| r.contains(at) && at.y < r.bottom();
-            input.press.is_some_and(hit)
-        };
+        let pressed = |r: Rect| input.press.is_some_and(|at| r.contains(at));
         let outside = |card: Rect| input.press.is_some() && !pressed(card);
         let mut action = None;
         *self = match *self {
@@ -196,21 +192,22 @@ mod tests {
     #[test]
     fn presses_and_enter_in_the_open_menu() {
         let menu = Menu::Open;
-        let (save, quit) = (press(349.0, 290.0), press(414.0, 290.0));
+        let (save, quit) = (press(349.0, 306.0), press(414.0, 306.0));
         assert_eq!(step(menu, save), (menu, Some(Action::Save)));
         assert_eq!(step(menu, ENTER), (menu, Some(Action::Save)));
         assert_eq!(step(menu, quit), (menu, Some(Action::Quit)));
-        assert_eq!(step(menu, press(465.0, 290.0)), (Menu::Settings, None));
-        // On the card: its padding, the gaps between the buttons, the line.
+        assert_eq!(step(menu, press(465.0, 306.0)), (Menu::Settings, None));
+        // On the card: its padding, its title, the gaps between the buttons, the line.
         for (x, y) in [
             (312.0, 270.0),
-            (382.0, 290.0),
-            (447.0, 290.0),
-            (400.0, 318.0),
+            (400.0, 276.0),
+            (382.0, 306.0),
+            (447.0, 306.0),
+            (400.0, 336.0),
         ] {
             assert_eq!(step(menu, press(x, y)), (menu, None), "{x} {y}");
         }
-        for (x, y) in [(308.0, 300.0), (400.0, 337.0), (0.0, 0.0)] {
+        for (x, y) in [(308.0, 300.0), (400.0, 351.0), (0.0, 0.0)] {
             assert_eq!(step(menu, press(x, y)), (Menu::Closed, None), "{x} {y}");
         }
         assert_eq!(step(menu, Input::default()), (menu, None));
@@ -219,13 +216,13 @@ mod tests {
     #[test]
     fn presses_and_enter_on_the_settings_page() {
         let menu = Menu::Settings;
-        assert_eq!(step(menu, press(335.0, 290.0)), (Menu::Open, None));
-        assert_eq!(step(menu, press(400.0, 326.0)), (ASKING, None));
+        assert_eq!(step(menu, press(335.0, 276.0)), (Menu::Open, None));
+        assert_eq!(step(menu, press(400.0, 312.0)), (ASKING, None));
         // Its title, a gap and its padding.
-        for (x, y) in [(380.0, 290.0), (400.0, 308.0), (400.0, 346.0)] {
+        for (x, y) in [(380.0, 276.0), (400.0, 294.0), (400.0, 332.0)] {
             assert_eq!(step(menu, press(x, y)), (menu, None), "{x} {y}");
         }
-        for (x, y) in [(308.0, 300.0), (400.0, 353.0)] {
+        for (x, y) in [(308.0, 300.0), (400.0, 339.0)] {
             assert_eq!(step(menu, press(x, y)), (Menu::Closed, None), "{x} {y}");
         }
         assert_eq!(step(menu, ENTER), (menu, None));
@@ -235,15 +232,15 @@ mod tests {
     #[test]
     fn presses_and_enter_in_the_reset_question() {
         for menu in [ASKING, FAILED] {
-            let reset = press(441.0, 354.0);
+            let reset = press(441.0, 348.0);
             assert_eq!(step(menu, reset), (menu, Some(Action::Reset)));
-            assert_eq!(step(menu, press(358.0, 354.0)), (Menu::Settings, None));
+            assert_eq!(step(menu, press(358.0, 348.0)), (Menu::Settings, None));
             assert_eq!(step(menu, ENTER), (Menu::Settings, None));
             // The question, its lines and the gap between the buttons.
-            for (x, y) in [(380.0, 284.0), (400.0, 312.0), (400.0, 354.0)] {
+            for (x, y) in [(380.0, 278.0), (400.0, 306.0), (400.0, 348.0)] {
                 assert_eq!(step(menu, press(x, y)), (menu, None), "{x} {y}");
             }
-            for (x, y) in [(308.0, 300.0), (400.0, 381.0)] {
+            for (x, y) in [(308.0, 300.0), (400.0, 375.0)] {
                 assert_eq!(step(menu, press(x, y)), (Menu::Closed, None), "{x} {y}");
             }
             assert_eq!(step(menu, Input::default()), (menu, None));
@@ -251,7 +248,7 @@ mod tests {
     }
 
     #[test]
-    fn no_key_and_no_double_click_resets() {
+    fn no_key_and_no_quick_presses_reset() {
         let reset = ui::confirm_layout(&layout()).reset.center();
         for menu in PAGES {
             for (esc, press) in [(false, None), (false, Some(reset)), (true, Some(reset))] {
@@ -264,12 +261,16 @@ mod tests {
                 assert_ne!(action, Some(Action::Reset), "{menu:?} {input:?}");
             }
         }
-        let button = ui::settings_layout(&layout()).reset_all;
-        for x in button.left() as u32..=button.right() as u32 {
-            for y in button.top() as u32..=button.bottom() as u32 {
-                let at = press(x as f32, y as f32);
-                let (menu, _) = step(Menu::Settings, at);
-                assert_ne!(step(menu, at).1, Some(Action::Reset), "{x} {y}");
+        let reset_all = ui::settings_layout(&layout()).reset_all;
+        for (page, button) in [(Menu::Open, layout().gear), (Menu::Settings, reset_all)] {
+            for x in button.left() as u32..=button.right() as u32 {
+                for y in button.top() as u32..=button.bottom() as u32 {
+                    let mut menu = page;
+                    for _ in 0..5 {
+                        let action = menu.step(press(x as f32, y as f32), &layout());
+                        assert_ne!(action, Some(Action::Reset), "{x} {y}");
+                    }
+                }
             }
         }
     }

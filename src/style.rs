@@ -28,6 +28,20 @@ pub fn level_rgb(level: i64) -> u32 {
         1.. => GRAPH_BRIDGE,
     }
 }
+
+/// Closed areas: how far their colours go towards their own gray, then how much light is left.
+pub const LOCKED_GRAY: f32 = 0.72;
+pub const LOCKED_LIGHT: f32 = 0.92;
+/// How much red, green and blue count in a colour's gray.
+pub const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
+
+/// `color` as it looks in a closed area. `locked.rs` does the same to the map.
+pub fn muted(color: Color) -> Color {
+    let gray = LUMA[0] * color.r + LUMA[1] * color.g + LUMA[2] * color.b;
+    let mix = |c: f32| (c + (gray - c) * LOCKED_GRAY) * LOCKED_LIGHT;
+    Color::new(mix(color.r), mix(color.g), mix(color.b), color.a)
+}
+
 /// Hex colour with `alpha` (0..1).
 pub const fn rgba(rgb: u32, alpha: f32) -> Color {
     Color::new(
@@ -49,12 +63,35 @@ pub const CONTROL_BORDER: u32 = 0xcfd5dc;
 /// Switch track when off (3:1 on white).
 pub const SWITCH_OFF: u32 = 0x8a96a3;
 pub const TRACK: u32 = 0xeef1f4;
-/// Walk route, edge goal marker wedge, player, switch on, primary button, progress fill, arrival
-/// check, edge of a hovered icon toggle that is on.
+/// Walk route, edge goal marker wedge, the player's halo, switch on, primary button, progress fill,
+/// the shop's awning.
 pub const ACCENT: u32 = 0x1a73e8;
 pub const ACCENT_STRONG: u32 = 0x0b57d0;
 /// Armed button fill (waiting for a map click), icon toggles that are on, the bar on arrival.
 pub const ACCENT_TINT: u32 = 0xe8f0fe;
+/// Lower edge of cards and of the selected segment, the side panel's left edge.
+pub const EDGE: u32 = 0xb6c2cf;
+/// Border and lower edge of white buttons (3:1 on white).
+pub const CONTROL_EDGE: u32 = 0x7f8b98;
+/// Lower edge of blue buttons.
+pub const ACCENT_EDGE: u32 = 0x0b47a8;
+/// Border and lower edge of an icon toggle that is on, lower edge of the bar on arrival.
+pub const TINT_EDGE: u32 = 0x9dbdf0;
+/// Fill of a button that does nothing.
+pub const DISABLED: u32 = 0xe6ebf0;
+/// The way to the goal in the bar: its track at rest and on arrival.
+pub const BAR_TRACK: u32 = 0xdde3ea;
+pub const BAR_TRACK_TINT: u32 = 0xc4d8f7;
+/// Behind item pictures; behind the picture of one he can't pay for; the shadow of the showcase's
+/// stand.
+pub const WALL: u32 = 0xdfeafb;
+pub const WALL_GRAY: u32 = 0xe1e6ec;
+pub const WALL_SHADE: u32 = 0xa8bfdf;
+/// A shop row and its lower edge.
+pub const ROW: u32 = 0xf3f6fa;
+pub const ROW_EDGE: u32 = 0xd5dde6;
+/// How much of a price he has, filled with `TEXT_SUBTLE`.
+pub const SAVINGS_TRACK: u32 = 0xcdd5de;
 /// Faked shadow layers, drawn at low alpha.
 pub const SHADOW: u32 = 0x000000;
 /// Dims the window behind the Esc menu, at `ui::SCRIM_ALPHA`.
@@ -313,3 +350,17 @@ const TRANSPORT: u32 = 0x0092da;
 const AMENITY: u32 = 0x734a08;
 const RELIGIOUS: u32 = 0x000000;
 const LEISURE: u32 = 0x0e8517;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn muted_colours_are_grayer_and_darker() {
+        for (rgb, expected) in [(0xffffff, 0xebebeb), (WATER, 0xb2bdc0), (HEALTH, 0x4c1b1b)] {
+            let (muted, expected) = (muted(hex(rgb)), hex(expected));
+            let off = (muted.to_vec() - expected.to_vec()).abs().max_element();
+            assert!(off <= 0.5 / 255.0 + 1e-6, "{rgb:06x}: {muted:?}");
+        }
+    }
+}

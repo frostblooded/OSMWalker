@@ -11,7 +11,7 @@ The look and parts of the editor (`cargo run editor`, `src/editor.rs`; the panel
 
 ## Window
 
-1280x720, resizable. The map is left, the panel right, full height, `SURFACE`, no shadow. The Debug button, the debug window and the bottom line ("60 fps · z12.00" and the credits) keep to the map's right edge.
+1280x720, resizable. The map is left, the panel right, full height, `SURFACE`, no shadow. The Debug button and the debug window keep to the map's right edge, the bottom line (the credits and "60 fps · z12.00") to its left one.
 
 - **Panel width:** 300 at the start, at least 260, at most half the window. The map keeps 324. Under 584 px of window the panel stays at 260 and the map and its credits get cut.
 - **Splitter:** the panel's left edge, grabbed within 4 px. A 1 px `HAIRLINE` line and a 3x24 grip in `SWITCH_OFF`. Under the mouse or dragged: a 2 px `ACCENT` line, `ACCENT` grip and the resize cursor.

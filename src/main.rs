@@ -3,22 +3,26 @@
 
 mod area_edits;
 mod area_map;
+mod art;
 mod bench;
 mod budget;
 #[cfg(debug_assertions)]
 mod debug_ui;
 mod editor;
 mod editor_panel;
+mod face;
 mod game_panel;
 #[cfg(debug_assertions)]
 mod graph_overlay;
 mod label_draw;
 mod loading;
+mod locked;
 mod menu;
 mod pixel;
 mod render;
 mod shop_card;
 mod shop_review;
+mod side_panel;
 mod text_field;
 #[cfg(debug_assertions)]
 mod tile_overlay;
@@ -30,8 +34,10 @@ use std::rc::Rc;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant, SystemTime};
 
+use face::{Emotion, Mood, Pose};
 use game_panel::Arrived;
 use loading::Loading;
+use locked::Locked;
 use macroquad::prelude::*;
 use macroquad::rand::ChooseRandom;
 use menu::Menu;
@@ -51,6 +57,7 @@ use osm_walker::walker::{self, Arrival, Trip, Walker};
 use osm_walker::{MAX_TILE_ZOOM, TILE_SIZE, TileId, View, world_fraction};
 use render::{ReadyTile, TileTransform};
 use shop_card::{Shop, ShopCard};
+use side_panel::SidePanel;
 
 /// Sofia centre.
 const START_LAT: f64 = 42.6977;
@@ -70,7 +77,7 @@ const SMOKE_TIMEOUT: Duration = Duration::from_secs(60);
 /// With smoke mode, also draw the UI (the bar, FPS, Debug pill) and wait for a route,
 /// for design screenshots. `panel` is only that; a debug page name also opens the debug window on it,
 /// and `menu`, `menu_settings`, `menu_confirm` (the reset question) and `menu_tip` (the mouse on its
-/// gear) a page of the Esc menu. The `shop` pages (`shop_review::PAGES`) show the shop card and his
+/// gear) a page of the Esc menu. The `shop` pages (`shop_review::PAGES`) show the side panel and his
 /// trip with a sample player, items and shops, and none of the user's. `loading` and `load_failed`
 /// save only the loading screen, at once. Any other value exits 1 and lists the pages.
 const SMOKE_UI_ENV: &str = "OSM_WALKER_SMOKE_UI";
@@ -276,17 +283,21 @@ async fn play() {
         },
         _ => Menu::Closed,
     };
-    let (properties, shops, items, mut shop_card, review) = match review {
+    let (properties, shops, items, mut side_panel, mut shop_card, review) = match review {
         Some(review) => {
-            let shot = (review.trip, review.received, review.mouse);
+            let properties = shop_review::closed_areas();
+            let shot = (review.trip, review.received, (review.mouse, review.held));
             let (shops, items) = (review.shops, review.items);
-            (Default::default(), shops, items, review.card, Some(shot))
+            let (panel, card) = (review.panel, review.card);
+            (properties, shops, items, panel, card, Some(shot))
         }
         None => {
             let (properties, shops, items) = load_data(save.as_mut());
-            (properties, shops, items, ShopCard::default(), None)
+            let (panel, card) = (SidePanel::default(), ShopCard::default());
+            (properties, shops, items, panel, card, None)
         }
     };
+    let mut mood = Mood::default();
     let locks = Rc::new(Locks::new(
         &properties,
         save.as_ref().map_or(0, |file| file.save.goals),
@@ -337,6 +348,7 @@ async fn play() {
     let font = &*FONT;
     let icons = label_draw::Icons::load();
     let map_pipeline = render::pipeline(false);
+    let mut locked = Locked::new();
     let earn_review = smoke_ui.is_some() && std::env::var(SMOKE_EARN_ENV).is_ok_and(|v| v == "1");
     if smoke_ui.is_some()
         && let Some(panel) = &mut panel
@@ -400,14 +412,18 @@ async fn play() {
         }
 
         let screen = (screen_width() as f64, screen_height() as f64);
+        let screen_size = vec2(screen.0 as f32, screen.1 as f32);
+        let now = get_time();
+        let side = side_panel::layout(screen_size, side_panel.p(now));
+        // The view's centre shows in the middle of what the panel leaves free of the map.
+        let shift = side.shift(screen_size) as f64;
         // As drawn: in whole-pixel steps, so panning never changes how lines and text rasterise.
-        let as_drawn = |view: &View| view.snapped(screen, screen_dpi_scale() as f64);
+        let as_drawn =
+            |view: &View| shifted(*view, shift).snapped(screen, screen_dpi_scale() as f64);
         let mouse = mouse_position();
         let mouse_pixel = (mouse.0 as f64, mouse.1 as f64);
         let centre = (screen.0 / 2.0, screen.1 / 2.0);
-        let screen_size = vec2(screen.0 as f32, screen.1 as f32);
         let measure = font.measurer();
-        let now = get_time();
         if loading.as_mut().is_some_and(|l| l.frame_started(now)) {
             // The window tests wait for this line before they click or press a key.
             eprintln!("map opened");
@@ -472,7 +488,7 @@ async fn play() {
         if playing && !opaque {
             let esc = is_key_pressed(KeyCode::Escape) && !esc_taken;
             let input = menu::Input {
-                esc: esc && (menu.is_open() || !shop_card.take_esc()),
+                esc: esc && (menu.is_open() || !side_panel.take_esc(now)),
                 enter: is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter),
                 press: pressed.then_some(mouse.into()),
             };
@@ -501,7 +517,7 @@ async fn play() {
         let pointer = if masked {
             OFF_WINDOW
         } else {
-            review.map_or(mouse.into(), |(.., mouse)| mouse)
+            review.map_or(mouse.into(), |(.., (mouse, _))| mouse)
         };
 
         // The page list of the debug window takes every press while it is open.
@@ -509,39 +525,36 @@ async fn play() {
         let debug_covers = debug_ui.as_ref().is_some_and(|ui| ui.covers());
         #[cfg(not(debug_assertions))]
         let debug_covers = false;
-        let shop_layout = shop_card::layout(bar, corners.attribution);
-        let on_shop_button = pressed
-            && !debug_covers
-            && panel
-                .as_ref()
-                .and_then(game_panel::GamePanel::shop_button)
-                .is_some_and(|button| button.contains(mouse.into()));
-        if on_shop_button {
-            shop_card.toggle();
+        let shop_layout = shop_card::layout(side.panel, side.wide);
+        // The tabs show once he has spawned.
+        let has_tabs = panel.is_some() && walker.is_some();
+        let opened = has_tabs && !debug_covers && {
+            let input = ui::Input {
+                mouse: mouse.into(),
+                pressed,
+            };
+            side_panel.input(&side, input, now)
+        };
+        if opened {
+            shop_card = ShopCard::default();
         }
         #[cfg(debug_assertions)]
-        if let Some(ui) = &mut debug_ui {
-            let window = ui.window_at(
-                screen_size,
-                &debug_ui::Chrome {
-                    pill: corners.debug,
-                    bar,
-                    attribution: corners.attribution,
-                },
-            );
-            if shop_card.yields(shop_layout.card, window, on_shop_button) {
-                ui.close();
-            }
+        if let Some(ui) = &mut debug_ui
+            && side_panel.yields(&side, ui.is_open(), opened, now)
+        {
+            ui.close();
         }
 
         // Every chrome rect (the debug window's from last frame): the map ignores the mouse over them.
         let chrome = [
             Some(corners.attribution),
-            shop_card.is_open().then_some(shop_layout.card),
             #[cfg(debug_assertions)]
             debug_ui.as_ref().map(|ui| ui.rect),
         ];
-        let chrome: Vec<_> = chrome.into_iter().flatten().collect();
+        let mut chrome: Vec<_> = chrome.into_iter().flatten().collect();
+        if has_tabs {
+            chrome.extend(side.covered());
+        }
         let over_panel = panel
             .as_ref()
             .is_some_and(|p| p.is_mouse_over(mouse.into()));
@@ -565,18 +578,24 @@ async fn play() {
             }
         }
         // Before the walker moves on, so what he adds now he gets at the shop he reaches now.
-        let bought = match (&mut save, &mut walker) {
-            (Some(file), Some(walker)) if !masked && !debug_covers => {
+        let done = match (&mut save, &mut walker) {
+            (Some(file), Some(walker)) if side.p > 0.0 && !masked && !debug_covers => {
                 let input = ui::Input {
                     mouse: mouse.into(),
                     pressed,
                 };
                 let his = (&mut file.save, &items, walker);
-                shop_card.input(&shop_layout, his, input, wheel, &measure)
+                shop_card.input(&shop_layout, his, input, wheel, now, &measure)
             }
-            _ => false,
+            _ => None,
         };
-        if bought && let Some(panel) = &mut panel {
+        match done {
+            Some(shop_card::Action::Add(_)) => mood.feel(Emotion::Wink, now),
+            Some(shop_card::Action::TooDear) => mood.feel(Emotion::Worried, now),
+            _ => {}
+        }
+        let changed = done.is_some_and(|done| done != shop_card::Action::TooDear);
+        if changed && let Some(panel) = &mut panel {
             panel.end_roll();
         }
         // The click is taken before this frame pans, so it lands where the user saw it.
@@ -611,7 +630,11 @@ async fn play() {
         if wheel != 0.0 && !over_ui {
             let new_zoom = view.zoom + ZOOM_STEP * wheel.signum() as f64;
             // Around the player the camera follows, else around the cursor.
-            let anchor = if follow { centre } else { mouse_pixel };
+            let anchor = if follow {
+                centre
+            } else {
+                (mouse_pixel.0 + shift, mouse_pixel.1)
+            };
             view.zoom_at(new_zoom.clamp(MIN_ZOOM, MAX_ZOOM), anchor, screen);
         }
 
@@ -641,7 +664,7 @@ async fn play() {
             graph.add_cell(cell);
         });
 
-        let mut save_now = action == Some(menu::Action::Save) || bought;
+        let mut save_now = action == Some(menu::Action::Save) || changed;
         let failed = |tile: &TileId| matches!(tiles.get(tile), Some(TileState::Failed));
         // Once: after a failed try only Retry gives another.
         if walker.is_none()
@@ -720,6 +743,7 @@ async fn play() {
         // which waits for his route.
         if let Some(walker) = &mut walker {
             if !menu.is_open() || smoke_screenshot.is_some() {
+                let goals = locks.goals();
                 let fetch = walker.update(
                     &graph,
                     |t| cell_state(&tiles, &graph, t),
@@ -757,9 +781,17 @@ async fn play() {
                             }
                         }
                     };
+                    match arrived {
+                        Arrived::Goal { earned } => mood.earn(earned, now),
+                        Arrived::Shop { received: 0, .. } => {}
+                        Arrived::Shop { .. } => mood.feel(Emotion::Proud, now),
+                    }
                     if let (Some(panel), Some((_, text))) = (&mut panel, before) {
                         panel.arrive(now, text, arrived);
                     }
+                }
+                if locks.opened_since(goals) {
+                    mood.feel(Emotion::Wow, now);
                 }
                 save_now |= walker.arrived.is_some() || now - last_save >= AUTOSAVE_S;
             }
@@ -786,15 +818,18 @@ async fn play() {
             && let (Some(panel), Some(walker), Some(save)) = (&mut panel, &walker, &save)
         {
             let per_goal = save.save.earnings(&items);
+            let since = now - REVIEW_AGE;
             let arrived = if received {
+                mood.feel(Emotion::Proud, since);
                 Arrived::Shop {
                     received: 2,
                     per_goal,
                 }
             } else {
+                mood.earn(per_goal, since);
                 Arrived::Goal { earned: per_goal }
             };
-            panel.arrive(now - REVIEW_AGE, game_panel::text(walker), arrived);
+            panel.arrive(since, game_panel::text(walker), arrived);
         }
         if let (Some((Trip::Queued, ..)), Some(walker)) = (review, &mut walker)
             && walker.remaining_m().is_some()
@@ -938,14 +973,18 @@ async fn play() {
             }
         }
         if !show_areas {
-            label_draw::draw_labels(&line_labels, offset, font, &icons);
+            label_draw::draw_labels(&line_labels, offset, font, &icons, |_| false);
+            locked.draw(&locks, &draw_view, screen);
         }
         if let Some(walker) = guide {
             draw_route(&draw_view, screen, &walker.remaining());
         }
         // Over the route, so it never cuts through a place name.
         if !show_areas {
-            label_draw::draw_labels(&point_labels, offset, font, &icons);
+            label_draw::draw_labels(&point_labels, offset, font, &icons, |at| {
+                let at = (at.x as f64, at.y as f64);
+                locks.is_closed_at(draw_view.screen_to_world(at, screen))
+            });
         }
 
         // Under the graph overlay, which flushes macroquad's batch before drawing its own meshes.
@@ -1017,7 +1056,8 @@ async fn play() {
                 Some(shop) => (to_screen(shop), ui::SHOP_MARK),
                 None => (to_screen(node), GOAL_RING),
             };
-            match goal_marker(screen_size, at, r, &blocked) {
+            let from = vec2(centre.0 as f32 - shift as f32, centre.1 as f32);
+            match goal_marker(screen_size, from, at, r, &blocked) {
                 Some(marker) => draw_marker(marker),
                 None if shop.is_none() => ui::goal_rings(at, ui::GOAL_RADII, 1.0),
                 None => {}
@@ -1044,29 +1084,33 @@ async fn play() {
             area_map::draw_card(area, &properties, mouse.into(), screen_size, ui.rect, font);
         }
 
+        let mut pose = mood.pose(menu.is_open(), now);
+        // A smoke shot must not catch it half way.
+        if smoke_screenshot.is_some() {
+            pose = Pose::still(pose.emotion);
+        }
         // Above the whole map, under the chrome.
         if let Some(walker) = &walker {
-            ui::draw_player(draw_view.pixel(walker.position(), screen), 1.0);
+            let at = draw_view.pixel(walker.position(), screen);
+            // Its picture blurs between two pixels.
+            let at = vec2(pixel::round(at.x), pixel::round(at.y));
+            face::draw_mark(at, pose, 1.0);
+            if let Some(gain) = mood.gain(now) {
+                face::draw_gain(font, at, gain);
+            }
+        }
+        if smoke_ui.as_deref() == Some("shop_faces") {
+            shop_review::draw_faces();
         }
         ui::draw_attribution(font, corners.attribution, fps_text.as_deref());
         let bar_pointer = if debug_covers { OFF_WINDOW } else { pointer };
-        let affordable = save.as_ref().map_or(0, |file| file.save.affordable(&items));
-        let tip = panel
+        let bar_tip = panel
             .as_mut()
             .zip(player.as_ref())
             .and_then(|(panel, (money, text))| {
-                let shop = (affordable, shop_card.is_open());
-                panel.draw(*money, text, shop, now, font, bar_pointer)
+                let his = (pose, shop_card.pulse(now));
+                panel.draw(*money, text, his, now, font, bar_pointer)
             });
-        let card_tip = save
-            .as_ref()
-            .zip(walker.as_ref())
-            .and_then(|(file, walker)| {
-                let shop = Shop::new(&file.save, &items, walker);
-                shop_card.draw(&shop_layout, &shop, font, bar_pointer)
-            });
-        let tip = tip.or(card_tip);
-
         #[cfg(debug_assertions)]
         if let Some(debug_ui) = &mut debug_ui {
             let counts = if debug_ui.wants_tile_counts() {
@@ -1075,13 +1119,20 @@ async fn play() {
                 tile_overlay::TileCounts::default()
             };
             let chrome = debug_ui::Chrome {
+                right: side.tabs[0].x - 8.0,
                 pill: corners.debug,
                 bar,
                 attribution: corners.attribution,
             };
-            let input = ui::Input {
-                mouse: pointer,
-                pressed,
+            // An open wide panel covers the pill.
+            let covered = side.covered().any(|r| r.contains(pointer));
+            let input = if has_tabs && covered && !debug_covers {
+                ui::NO_INPUT
+            } else {
+                ui::Input {
+                    mouse: pointer,
+                    pressed,
+                }
             };
             debug_ui.draw(
                 &graph,
@@ -1094,6 +1145,22 @@ async fn play() {
                 wheel,
             );
         }
+        let side_tip = save
+            .as_ref()
+            .zip(walker.as_ref())
+            .and_then(|(file, walker)| {
+                let in_cart = file.save.cart.len();
+                let label = shop_card::tab_label(in_cart);
+                let held = review.map_or(is_mouse_button_down(MouseButton::Left), |(.., m)| m.1);
+                let tabs = [(in_cart, label.as_str())];
+                let tip = side_panel.draw(&side, tabs, font, bar_pointer, held);
+                if side.p == 0.0 {
+                    return tip;
+                }
+                let shop = Shop::new(&file.save, &items, walker, pose.awake());
+                tip.or(shop_card.draw(&shop_layout, &shop, now, font, bar_pointer))
+            });
+        let tip = bar_tip.or(side_tip);
         #[cfg(debug_assertions)]
         let tip = tip.or_else(|| debug_ui.as_ref()?.tip.clone());
         let mut draw_tip = |tip: Option<ui::Tip>| {
@@ -1236,30 +1303,41 @@ fn glide_offset(from: (f64, f64), age: f64) -> (f64, f64) {
     (from.0 * left, from.1 * left)
 }
 
+/// `view` with its centre drawn `by` pixels further left.
+fn shifted(mut view: View, by: f64) -> View {
+    view.center.0 += by / view.world_pixels();
+    view
+}
+
 /// The edge goal marker's box, which includes its clearance from the window edges and chrome.
 const MARKER_BOX: f32 = 56.0;
-/// The nearest it comes to the window centre, in whole pixels: clear of the player in Follow.
+/// The nearest it comes to where its line starts, in whole pixels: clear of the player in Follow.
 const MARKER_MIN: u32 = 48;
 const GOAL_RING: f32 = ui::GOAL_RADII[0];
 
 /// Where the edge marker for a goal at screen point `goal` goes, and the unit direction it points
-/// in: on the line from the window centre to the goal, as far out as its box stays in the window
-/// and off `chrome`, never past the goal. None when the goal's whole mark, `r` in radius, shows or no
-/// place is free.
-fn goal_marker(screen: Vec2, goal: Vec2, r: f32, chrome: &[Rect]) -> Option<(Vec2, Vec2)> {
+/// in: on the line from `from`, the middle of the map's free part, to the goal, as far out as its box
+/// stays in the window and off `chrome`, never past the goal. None when the goal's whole mark, `r` in
+/// radius, shows or no place is free.
+fn goal_marker(
+    screen: Vec2,
+    from: Vec2,
+    goal: Vec2,
+    r: f32,
+    chrome: &[Rect],
+) -> Option<(Vec2, Vec2)> {
     let window = Rect::new(0.0, 0.0, screen.x, screen.y);
     if ui::inset(window, r).contains(goal)
         && !chrome.iter().any(|&c| ui::inset(c, -r).contains(goal))
     {
         return None;
     }
-    let centre = screen / 2.0;
-    let distance = centre.distance(goal);
-    let direction = (goal - centre) / distance;
-    let farthest = distance.min(centre.length()) as u32;
+    let distance = from.distance(goal);
+    let direction = (goal - from) / distance;
+    let farthest = distance.min(screen.length()) as u32;
     (MARKER_MIN..=farthest)
         .rev()
-        .map(|t| centre + direction * t as f32)
+        .map(|t| from + direction * t as f32)
         .find(|at| {
             let half = MARKER_BOX / 2.0;
             let r = Rect::new(at.x - half, at.y - half, MARKER_BOX, MARKER_BOX);
@@ -1408,42 +1486,54 @@ mod tests {
         }
     }
 
-    /// The real app's chrome at `screen` (`WIDE` or `SMALL`), with the Debug pill or, at the
-    /// window's usual place, the open debug window.
-    fn chrome(screen: Vec2, debug_open: bool) -> Vec<Rect> {
-        let (bar_x, bar_w, debug) = match (screen == WIDE, debug_open) {
-            (true, false) => (120.0, 560.0, Rect::new(705.0, 12.0, 83.0, 32.0)),
-            (true, true) => (120.0, 560.0, Rect::new(488.0, 92.0, 300.0, 348.0)),
-            (false, false) => (12.0, 365.0, Rect::new(385.0, 12.0, 83.0, 32.0)),
-            (false, true) => (12.0, 365.0, Rect::new(168.0, 92.0, 300.0, 242.0)),
+    /// The real app's chrome at `screen` (`WIDE` or `SMALL`) with the Debug pill or the open debug
+    /// window, and the side panel out (`p` 1) or away (0).
+    fn chrome(screen: Vec2, debug_open: bool, p: f32) -> Vec<Rect> {
+        let side = side_panel::layout(screen, p);
+        let (bar_w, debug) = match (screen == WIDE, debug_open) {
+            (true, false) => (500.0, Rect::new(705.0, 12.0, 83.0, 32.0)),
+            (false, false) => (365.0, Rect::new(385.0, 12.0, 83.0, 32.0)),
+            (wide, true) => {
+                let (w, h) = (300.0, if wide { 348.0 } else { 242.0 });
+                (
+                    if wide { 500.0 } else { 365.0 },
+                    Rect::new(side.tabs[0].x - 8.0 - w, 92.0, w, h),
+                )
+            }
         };
-        vec![
-            Rect::new(bar_x, 12.0, bar_w, 72.0),
-            Rect::new(screen.x - 408.0, screen.y - 18.0, 408.0, 18.0),
+        let mut chrome = vec![
+            Rect::new(12.0, 12.0, bar_w, 72.0),
+            Rect::new(0.0, screen.y - 18.0, 408.0, 18.0),
             debug,
-        ]
+        ];
+        chrome.extend(side.covered());
+        chrome
+    }
+
+    /// The middle of what the side panel leaves free of the map.
+    fn middle(screen: Vec2, p: f32) -> Vec2 {
+        screen / 2.0 - vec2(side_panel::layout(screen, p).shift(screen), 0.0)
     }
 
     #[test]
     fn goal_marker_places_are_pinned() {
-        for (screen, debug_open, goal, want) in [
-            (WIDE, false, (2000.0, 300.0), Some((772.0, 300.0))),
-            (WIDE, false, (400.0, 2000.0), Some((400.0, 554.0))),
-            (WIDE, false, (400.0, -1000.0), Some((400.0, 113.0))),
-            (WIDE, false, (-600.0, 1300.0), Some((128.0, 572.0))),
-            (WIDE, false, (1400.0, 1300.0), Some((654.0, 554.0))),
-            (WIDE, true, (2000.0, 300.0), Some((460.0, 300.0))),
-            // Under the debug window: the marker stays on the near side.
-            (WIDE, true, (500.0, 340.0), Some((459.0, 324.0))),
-            // Under the bar.
-            (WIDE, false, (200.0, 28.0), Some((262.0, 112.0))),
-            (WIDE, false, (500.0, 200.0), None),
-            (SMALL, false, (2000.0, 180.0), Some((452.0, 180.0))),
-            (SMALL, false, (240.0, 1000.0), Some((240.0, 314.0))),
-            (SMALL, true, (240.0, 1000.0), None),
+        for (screen, debug_open, p, goal, want) in [
+            (WIDE, false, 0.0, (2000.0, 300.0), Some((772.0, 300.0))),
+            (WIDE, false, 0.0, (400.0, 2000.0), Some((400.0, 554.0))),
+            (WIDE, false, 0.0, (400.0, -1000.0), Some((400.0, 113.0))),
+            (WIDE, true, 0.0, (2000.0, 300.0), None),
+            (WIDE, false, 0.0, (500.0, 200.0), None),
+            // Out from the middle of the free part, up to the panel.
+            (WIDE, false, 1.0, (2000.0, 300.0), Some((496.0, 300.0))),
+            (WIDE, false, 1.0, (262.0, 2000.0), Some((262.0, 554.0))),
+            // Under the panel.
+            (WIDE, false, 1.0, (700.0, 300.0), Some((496.0, 300.0))),
+            (SMALL, false, 0.0, (2000.0, 180.0), Some((452.0, 180.0))),
+            (SMALL, false, 1.0, (116.0, 1000.0), Some((116.0, 314.0))),
         ] {
-            let got = goal_marker(screen, goal.into(), GOAL_RING, &chrome(screen, debug_open));
-            let case = format!("{goal:?} at {screen}: {got:?}, want {want:?}");
+            let chrome = chrome(screen, debug_open, p);
+            let got = goal_marker(screen, middle(screen, p), goal.into(), GOAL_RING, &chrome);
+            let case = format!("{goal:?} at {screen}, {p}: {got:?}, want {want:?}");
             assert_eq!(got.is_some(), want.is_some(), "{case}");
             if let (Some((at, _)), Some(want)) = (got, want) {
                 let off = (at - Vec2::from(want)).abs();
@@ -1451,37 +1541,65 @@ mod tests {
             }
         }
         // The goal's centre shows, but the bar or the window edge would cut its ring.
-        for goal in [(300.0, 90.0), (2.0, 286.0)] {
-            let got = goal_marker(WIDE, goal.into(), GOAL_RING, &chrome(WIDE, false));
-            assert!(got.is_some(), "a cut ring at {goal:?}");
+        let chrome = chrome(WIDE, false, 0.0);
+        let mark = |goal, r| goal_marker(WIDE, WIDE / 2.0, goal, r, &chrome);
+        for goal in [vec2(300.0, 90.0), vec2(2.0, 286.0)] {
+            assert!(mark(goal, GOAL_RING).is_some(), "a cut ring at {goal:?}");
         }
         // A shop's mark is larger than the ring, so it is cut where the ring still shows whole.
         let edge = vec2(GOAL_RING + 1.0, 286.0);
-        let marked = |r| goal_marker(WIDE, edge, r, &chrome(WIDE, false)).is_some();
+        let marked = |r| mark(edge, r).is_some();
         assert_eq!((marked(GOAL_RING), marked(ui::SHOP_MARK)), (false, true));
         // A goal right at the centre has no direction to point in.
         let over = [Rect::new(0.0, 0.0, 800.0, 600.0)];
-        assert_eq!(goal_marker(WIDE, WIDE / 2.0, GOAL_RING, &over), None);
+        let centre = WIDE / 2.0;
+        assert_eq!(goal_marker(WIDE, centre, centre, GOAL_RING, &over), None);
+    }
+
+    #[test]
+    fn the_point_under_the_mouse_stays_while_zooming_with_the_panel_open() {
+        let screen = (WIDE.x as f64, WIDE.y as f64);
+        let shift = side_panel::layout(WIDE, 1.0).shift(WIDE) as f64;
+        let mut view = View {
+            center: (0.57, 0.37),
+            zoom: 15.0,
+        };
+        let mouse = (120.0, 450.0);
+        let under = shifted(view, shift).screen_to_world(mouse, screen);
+        view.zoom_at(16.5, (mouse.0 + shift, mouse.1), screen);
+        let (x, y) = shifted(view, shift).world_to_screen(under, screen);
+        assert!((x - mouse.0).abs() < 1e-3 && (y - mouse.1).abs() < 1e-3);
+        // The centre shows in the middle of the free part.
+        let (x, _) = shifted(view, shift).world_to_screen(view.center, screen);
+        assert!((x as f32 - middle(WIDE, 1.0).x).abs() < 1e-2);
     }
 
     #[test]
     fn goal_marker_is_always_clear_and_points_at_the_goal() {
-        for (screen, debug_open) in [(WIDE, false), (WIDE, true), (SMALL, false), (SMALL, true)] {
-            let chrome = chrome(screen, debug_open);
-            let centre = screen / 2.0;
+        for (screen, debug_open, p) in [
+            (WIDE, false, 0.0),
+            (WIDE, true, 0.0),
+            (WIDE, false, 1.0),
+            (SMALL, false, 0.0),
+            (SMALL, true, 0.0),
+            (SMALL, false, 1.0),
+        ] {
+            let chrome = chrome(screen, debug_open, p);
+            let centre = middle(screen, p);
             for angle in (0..360).step_by(5) {
                 for distance in [100.0, 200.0, 300.0, 600.0, 3000.0] {
                     let goal = centre + distance * Vec2::from_angle((angle as f32).to_radians());
-                    let case = format!("{angle}° {distance} at {screen}, open {debug_open}");
+                    let case = format!("{angle}° {distance} at {screen}, open {debug_open}, {p}");
                     let shows = goal.cmpge(Vec2::splat(9.0)).all()
                         && goal.cmplt(screen - 9.0).all()
                         && !chrome.iter().any(|r| {
                             let (x, y) = (r.x - 9.0..r.right() + 9.0, r.y - 9.0..r.bottom() + 9.0);
                             x.contains(&goal.x) && y.contains(&goal.y)
                         });
-                    let Some((at, direction)) = goal_marker(screen, goal, GOAL_RING, &chrome)
+                    let Some((at, direction)) =
+                        goal_marker(screen, centre, goal, GOAL_RING, &chrome)
                     else {
-                        let far = screen == WIDE && distance == 3000.0;
+                        let far = screen == WIDE && !debug_open && distance == 3000.0;
                         assert!(!far, "{case}: a far goal has a marker at 800x600");
                         continue;
                     };

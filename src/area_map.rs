@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use macroquad::prelude::*;
 use osm_walker::View;
-use osm_walker::areas::{self, AREAS, Area, Outline, Ring};
+use osm_walker::areas::{self, AREAS, Outline, Ring};
 use osm_walker::conditions::{AreaProperties, Condition};
 use osm_walker::style::{self, hex, rgba};
 
@@ -135,7 +135,7 @@ impl AreaMap {
             singles: (0..AREAS.len())
                 .map(|area| Rc::new(geometry(&[area])))
                 .collect(),
-            triangles: AREAS.iter().map(triangles).collect(),
+            triangles: AREAS.iter().map(areas::triangles).collect(),
             colors: area_colors(&neighbours),
             neighbours,
             selected: Marked::default(),
@@ -737,36 +737,6 @@ fn mark(outline: &Outline, view: &View, screen: (f64, f64), strokes: [(f32, u32)
     }
 }
 
-fn triangles(area: &Area) -> Vec<[(f64, f64); 3]> {
-    let size = (area.max.0 - area.min.0, area.max.1 - area.min.1);
-    let mut triangles = Vec::new();
-    for part in &area.parts {
-        let points: Vec<(f64, f64)> = part.iter().flatten().copied().collect();
-        // As shares of the box: areas are tiny in world fractions.
-        let flat: Vec<f64> = points
-            .iter()
-            .flat_map(|p| [(p.0 - area.min.0) / size.0, (p.1 - area.min.1) / size.1])
-            .collect();
-        let mut end = 0;
-        let mut holes = Vec::new();
-        for ring in part {
-            if end > 0 {
-                holes.push(end);
-            }
-            end += ring.len();
-        }
-        let corners = earcutr::earcut(&flat, &holes, 2).unwrap_or_default();
-        triangles.extend(
-            corners
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .map(|t| [points[t[0]], points[t[1]], points[t[2]]]),
-        );
-    }
-    triangles
-}
-
 /// The form of `areas` (indices into `AREAS`) as one.
 fn geometry(areas: &[usize]) -> Geometry {
     let outline = areas::outline(areas);
@@ -832,7 +802,7 @@ fn bounds(outline: &Outline, view: &View, screen: (f64, f64)) -> Rect {
 }
 
 /// `ring` in pixels, without points closer than a pixel to the last one.
-fn pixels(ring: &Ring, view: &View, screen: (f64, f64)) -> Vec<Vec2> {
+pub fn pixels(ring: &Ring, view: &View, screen: (f64, f64)) -> Vec<Vec2> {
     let mut out: Vec<Vec2> = Vec::new();
     for (i, &p) in ring.iter().enumerate() {
         let p = view.pixel(p, screen);
