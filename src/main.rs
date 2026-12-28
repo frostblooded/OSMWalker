@@ -242,8 +242,10 @@ async fn play() {
         .and_then(|file| Some((file.save.position?, file.save.goal, file.save.progress)));
 
     // A new player spawns on a random open node within this distance of the start, once every z14
-    // cell in reach has loaded (or failed); a saved one where he stood.
-    const SPAWN_RADIUS_M: f64 = 1000.0;
+    // cell in reach has loaded (or failed); a saved one where he stood. The distance doubles while no
+    // open street is in reach, up to one that covers all of Sofia municipality.
+    let mut spawn_radius_m = 1000.0;
+    const MAX_SPAWN_RADIUS_M: f64 = 64_000.0;
     let start = resume.map_or_else(
         || {
             let centre = world_fraction(START_LAT, START_LON);
@@ -258,7 +260,7 @@ async fn play() {
         .as_nanos();
     rand::srand(nanos as u64);
     // The cells to wait for before spawning.
-    let mut spawn_cells = route::snap_cells(start, SPAWN_RADIUS_M);
+    let mut spawn_cells = route::snap_cells(start, spawn_radius_m);
     if let Some((_, Some(goal), _)) = resume {
         // So the saved goal gets its street name at once.
         spawn_cells.extend(route::snap_cells(node_world(goal), walker::NAME_RADIUS_M));
@@ -545,12 +547,24 @@ async fn play() {
                 && resume.is_some_and(|(at, ..)| {
                     route::snap_cells(at, walker::SNAP_M).iter().any(failed)
                 });
+            let mut widened = false;
             if walker.is_none() && !lost {
-                let mut nodes = graph.nodes_within(start, SPAWN_RADIUS_M);
+                let mut nodes = graph.nodes_within(start, spawn_radius_m);
                 let mut connected = walker::largest_part(&graph, &nodes, &locks);
-                // No open street in reach, and not because its tile failed: a closed one then.
+                // No open street in reach, and not because its tile failed.
                 if connected.is_empty() && !spawn_cells.iter().any(failed) {
-                    connected = walker::largest_part(&graph, &nodes, &Locks::default());
+                    widened =
+                        spawn_radius_m < MAX_SPAWN_RADIUS_M && locks.nearest_open(start).is_some();
+                    if widened {
+                        spawn_radius_m *= 2.0;
+                        spawn_cells = route::snap_cells(start, spawn_radius_m);
+                        for &tile in &spawn_cells {
+                            request_tile(&mut tiles, &fetcher, tile);
+                        }
+                    } else {
+                        // There is none at all.
+                        connected = walker::largest_part(&graph, &nodes, &Locks::default());
+                    }
                 }
                 nodes.retain(|n| connected.contains(n));
                 walker = nodes.choose().copied().map(Walker::new);
@@ -565,6 +579,7 @@ async fn play() {
                     // The window tests wait for this line.
                     eprintln!("player spawned");
                 }
+                None if widened => {}
                 None => {
                     if lost {
                         eprintln!(
@@ -573,7 +588,7 @@ async fn play() {
                         );
                     } else {
                         eprintln!(
-                            "no street node to spawn on within {SPAWN_RADIUS_M} m of the start"
+                            "no street node to spawn on within {spawn_radius_m} m of the start"
                         );
                     }
                     if smoke_screenshot.is_some() || bench_out.is_some() {

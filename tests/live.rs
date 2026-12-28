@@ -359,7 +359,51 @@ fn smoke_spawns_the_player_at_a_random_node() {
     );
 }
 
-/// With no street node within the spawn radius, smoke and bench mode exit 1 and say why.
+/// Locks every area but `open` for the app started in `dir`.
+fn lock_all_but(dir: &Path, open: &[&str]) -> osm_walker::conditions::AreaProperties {
+    use osm_walker::areas::{AREAS, index_of};
+    use osm_walker::conditions::{self, AreaProperties, Condition};
+
+    let open: Vec<usize> = open.iter().map(|name| index_of(name).unwrap()).collect();
+    let mut properties = AreaProperties::default();
+    for area in (0..AREAS.len()).filter(|area| !open.contains(area)) {
+        properties.set_conditions(area, vec![Condition::GoalsCompleted(1)]);
+    }
+    conditions::save(&dir.join("conditions.json"), &properties).unwrap();
+    properties
+}
+
+/// The save in `dir` has him in an open area.
+fn assert_in_open_area(dir: &Path, properties: &osm_walker::conditions::AreaProperties) {
+    let text = std::fs::read_to_string(dir.join("save.json")).unwrap();
+    let (_, (lat, lon), _) = whole_save(&text).expect(&text);
+    // A street between two open nodes may cut a corner of the border.
+    let at = osm_walker::world_fraction(lat, lon);
+    let locks = osm_walker::conditions::Locks::new(properties, 0);
+    let nearest = locks.nearest_open(at).unwrap();
+    assert!(osm_walker::graph::distance_m(at, nearest) < 100.0, "{text}");
+}
+
+/// With no open street near the start, a new player starts on one farther away.
+#[test]
+fn a_new_player_starts_in_an_open_area_however_far() {
+    if !window_tests_enabled() {
+        return;
+    }
+    let dir = seeded_dir("far_open");
+    let properties = lock_all_but(&dir, &["Център", "ж.к. Стрелбище"]);
+    // The start is in the open centre, but no street is near it.
+    let centre = osm_walker::world_fraction(42.6977, 23.3219);
+    for tile in osm_walker::route::snap_cells(centre, 1000.0) {
+        std::fs::write(cache_path(&dir.join("cache/tiles"), tile), []).unwrap();
+    }
+    let app = App::start(&dir, &[]);
+    app.wait_opened();
+    assert_eq!(app.close().code(), Some(0));
+    assert_in_open_area(&dir, &properties);
+}
+
+/// With every area closed and no street node within the spawn radius, smoke and bench mode exit 1 and say why.
 /// The tiles around the start are served from the cache as empty tiles.
 #[test]
 fn no_street_node_near_the_start_fails_smoke_and_bench() {
@@ -367,6 +411,7 @@ fn no_street_node_near_the_start_fails_smoke_and_bench() {
         return;
     }
     let dir = fresh_dir("no_node");
+    lock_all_but(&dir, &[]);
     // Every z14 tile within 1 km of the start, and the rest of the start view.
     for x in 9251..=9255 {
         for y in 6037..=6040 {
@@ -385,7 +430,6 @@ fn no_street_node_near_the_start_fails_smoke_and_bench() {
             .current_dir(&dir)
             .env_remove("OSM_WALKER_SMOKE_SCREENSHOT")
             .env_remove("OSM_WALKER_BENCH")
-            // Every area is open, so he starts in the centre.
             .env("OSM_WALKER_CONDITIONS", dir.join("conditions.json"))
             .env(env, &value)
             .output()
@@ -953,11 +997,6 @@ fn esc_menu_quits_even_when_saving_fails() {
 #[cfg(windows)]
 #[test]
 fn esc_menu_reset_starts_a_new_game() {
-    use osm_walker::areas::{AREAS, index_of};
-    use osm_walker::conditions::{self, AreaProperties, Condition, Locks};
-    use osm_walker::graph::distance_m;
-    use osm_walker::world_fraction;
-
     if !window_tests_enabled() {
         return;
     }
@@ -966,12 +1005,7 @@ fn esc_menu_reset_starts_a_new_game() {
     let settings = "{\"show_path\":false}";
     std::fs::write(dir.join("settings.json"), settings).unwrap();
     // Far from the centre, where he would start with every area open.
-    let open = index_of("ж.к. Стрелбище").unwrap();
-    let mut properties = AreaProperties::default();
-    for area in (0..AREAS.len()).filter(|&area| area != open) {
-        properties.set_conditions(area, vec![Condition::GoalsCompleted(1)]);
-    }
-    conditions::save(&dir.join("conditions.json"), &properties).unwrap();
+    let properties = lock_all_but(&dir, &["ж.к. Стрелбище"]);
     let mut app = App::start(&dir, &[]);
     app.wait_opened();
     let pid = app.child.id();
@@ -985,12 +1019,8 @@ fn esc_menu_reset_starts_a_new_game() {
     assert_eq!(app.close().code(), Some(0));
 
     let text = std::fs::read_to_string(dir.join("save.json")).unwrap();
-    let (money, (lat, lon), _) = whole_save(&text).expect(&text);
-    assert_eq!(money, 0);
-    // A street between two open nodes may cut a corner of the border.
-    let at = world_fraction(lat, lon);
-    let nearest = Locks::new(&properties, 0).nearest_open(at).unwrap();
-    assert!(distance_m(at, nearest) < 100.0, "{text}");
+    assert_eq!(whole_save(&text).expect(&text).0, 0);
+    assert_in_open_area(&dir, &properties);
     let json: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(json["goals"], 0);
     let after = std::fs::read_to_string(dir.join("settings.json")).unwrap();
