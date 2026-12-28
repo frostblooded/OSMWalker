@@ -17,7 +17,8 @@ mod loading;
 mod menu;
 mod pixel;
 mod render;
-mod save;
+mod shop_card;
+mod shop_review;
 mod text_field;
 #[cfg(debug_assertions)]
 mod tile_overlay;
@@ -29,6 +30,7 @@ use std::rc::Rc;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant, SystemTime};
 
+use game_panel::Arrived;
 use loading::Loading;
 use macroquad::prelude::*;
 use macroquad::rand::ChooseRandom;
@@ -38,13 +40,17 @@ use osm_walker::fetch::TileFetcher;
 use osm_walker::graph::{StreetGraph, distance_m, node_world};
 #[cfg(debug_assertions)]
 use osm_walker::hover::hit_test;
+use osm_walker::items::{self, Items};
 use osm_walker::labels::{self, Placed, Placement};
 use osm_walker::pathfind::CellState;
 use osm_walker::route;
+use osm_walker::save;
+use osm_walker::shops::{self, Shops};
 use osm_walker::style;
-use osm_walker::walker::{self, Walker};
+use osm_walker::walker::{self, Arrival, Trip, Walker};
 use osm_walker::{MAX_TILE_ZOOM, TILE_SIZE, TileId, View, world_fraction};
 use render::{ReadyTile, TileTransform};
+use shop_card::{Shop, ShopCard};
 
 /// Sofia centre.
 const START_LAT: f64 = 42.6977;
@@ -58,12 +64,15 @@ const CACHE_DIR: &str = "cache/tiles";
 /// Smoke mode: set to a PNG path, the app saves a screenshot there once every
 /// tile in or near the window (`labels::TILE_MARGIN`) has loaded, then exits (code 1 on a failed tile or timeout).
 const SMOKE_ENV: &str = "OSM_WALKER_SMOKE_SCREENSHOT";
+/// With smoke mode, the window's logical size, as `480x360`, for the game and the editor.
+const SMOKE_SIZE_ENV: &str = "OSM_WALKER_SMOKE_SIZE";
 const SMOKE_TIMEOUT: Duration = Duration::from_secs(60);
 /// With smoke mode, also draw the UI (the bar, FPS, Debug pill) and wait for a route,
 /// for design screenshots. `panel` is only that; a debug page name also opens the debug window on it,
 /// and `menu`, `menu_settings`, `menu_confirm` (the reset question) and `menu_tip` (the mouse on its
-/// gear) a page of the Esc menu. `loading` and `load_failed` save only the loading screen, at once.
-/// Any other value exits 1 and lists the pages.
+/// gear) a page of the Esc menu. The `shop` pages (`shop_review::PAGES`) show the shop card and his
+/// trip with a sample player, items and shops, and none of the user's. `loading` and `load_failed`
+/// save only the loading screen, at once. Any other value exits 1 and lists the pages.
 const SMOKE_UI_ENV: &str = "OSM_WALKER_SMOKE_UI";
 /// With a smoke UI shot, `1` freezes the arrival feedback (the open, tinted bar) at `REVIEW_AGE`
 /// seconds, for design review. It never credits money.
@@ -126,6 +135,14 @@ fn window_conf() -> Conf {
     } else {
         ("OSM Walker", (800.0, 600.0))
     };
+    let small = std::env::var(SMOKE_SIZE_ENV)
+        .ok()
+        .filter(|_| std::env::var_os(SMOKE_ENV).is_some());
+    let size = small.map_or(size, |small| {
+        let (w, h) = small.split_once('x').expect("<width>x<height>");
+        let number = |s: &str| s.parse().expect("a number");
+        (number(w), number(h))
+    });
     let (window_width, window_height) = window_size(size);
 
     Conf {
@@ -156,6 +173,33 @@ async fn main() {
     loop {
         play().await;
     }
+}
+
+/// The game's own data, set in the editor: the areas still closed to him, the shops, and the items,
+/// for which the `save` gives back what no longer exists. A file that can't be read counts as empty.
+fn load_data(save: Option<&mut save::SaveFile>) -> (conditions::AreaProperties, Shops, Items) {
+    let properties = conditions::load(&conditions::path()).unwrap_or_else(|error| {
+        eprintln!("area properties ignored: {error}");
+        Default::default()
+    });
+    let shops = shops::load(&shops::path()).unwrap_or_else(|error| {
+        eprintln!("shops ignored: {error}");
+        Default::default()
+    });
+    let items = match items::load(&items::path()) {
+        Ok(items) => {
+            if let Some(file) = save {
+                file.save.refund_missing(&items);
+            }
+            items
+        }
+        // Its items still exist, so he keeps his cart.
+        Err(error) => {
+            eprintln!("items ignored: {error}");
+            Default::default()
+        }
+    };
+    (properties, shops, items)
 }
 
 /// One run of the game, from the loading screen on. It returns only after the player reset his
@@ -200,38 +244,49 @@ async fn play() {
         #[cfg(not(debug_assertions))]
         let is_debug_page = false;
         let is_menu_page = matches!(page, "menu" | "menu_settings" | "menu_confirm" | "menu_tip");
-        if !is_debug_page && !is_menu_page && page != "panel" {
+        let is_shop_page = shop_review::PAGES.contains(&page);
+        if !is_debug_page && !is_menu_page && !is_shop_page && page != "panel" {
             eprintln!(
                 "{SMOKE_UI_ENV}: no page `{page}`; there are panel, menu, menu_settings, \
-                 menu_confirm, menu_tip, loading, load_failed and in debug builds graph, \
-                 pathfind, tiles, areas"
+                 menu_confirm, menu_tip, {}, loading, load_failed and in debug builds graph, \
+                 pathfind, tiles, areas, shops",
+                shop_review::PAGES.join(", ")
             );
             std::process::exit(1);
         }
     }
     let show_fps = (smoke_screenshot.is_none() || smoke_ui.is_some()) && bench_out.is_none();
     let mut panel = show_fps.then(game_panel::GamePanel::load);
+    let review = smoke_ui.as_deref().and_then(shop_review::Review::page);
     // The player's save, with the panel; smoke UI shots read it but never write it.
-    let mut save =
-        show_fps.then(|| save::SaveFile::load(save::SAVE_PATH, smoke_screenshot.is_none()));
+    let mut save = show_fps.then(|| match &review {
+        Some(review) => save::SaveFile::unwritten(review.save.clone()),
+        None => save::SaveFile::load(save::SAVE_PATH, smoke_screenshot.is_none()),
+    });
     // The last try to save (`get_time`), which paces the autosave, and the last one that worked.
     let mut last_save = 0.0;
     let mut saved_at: Option<f64> = None;
     let failed_review =
         smoke_ui.is_some() && std::env::var(SMOKE_SAVE_FAILED_ENV).is_ok_and(|v| v == "1");
     let mut menu = match smoke_ui.as_deref() {
-        Some("menu" | "menu_tip") => Menu::Open,
+        Some("menu" | "menu_tip" | "shop_menu") => Menu::Open,
         Some("menu_settings") => Menu::Settings,
         Some("menu_confirm") => Menu::Confirm {
             failed: failed_review,
         },
         _ => Menu::Closed,
     };
-    // The areas still closed to him, set in the editor.
-    let properties = conditions::load(&conditions::path()).unwrap_or_else(|error| {
-        eprintln!("area properties ignored: {error}");
-        Default::default()
-    });
+    let (properties, shops, items, mut shop_card, review) = match review {
+        Some(review) => {
+            let shot = (review.trip, review.received, review.mouse);
+            let (shops, items) = (review.shops, review.items);
+            (Default::default(), shops, items, review.card, Some(shot))
+        }
+        None => {
+            let (properties, shops, items) = load_data(save.as_mut());
+            (properties, shops, items, ShopCard::default(), None)
+        }
+    };
     let locks = Rc::new(Locks::new(
         &properties,
         save.as_ref().map_or(0, |file| file.save.goals),
@@ -298,9 +353,12 @@ async fn play() {
         let mut ui = debug_ui::DebugUi::load();
         if let Some(page) = smoke_ui.as_deref().and_then(debug_ui::Page::parse) {
             ui.open_on(page);
+        } else if smoke_ui.as_deref() == Some("shop_debug") {
+            ui.open_on(debug_ui::Page::Shops);
         }
         ui.closed_areas = area_map::closed_count(&properties);
         ui.areas = properties.tops().len();
+        ui.count_shops(&shops);
         ui
     });
     #[cfg(debug_assertions)]
@@ -412,8 +470,9 @@ async fn play() {
         let was_open = menu.is_open();
         let mut action = None;
         if playing && !opaque {
+            let esc = is_key_pressed(KeyCode::Escape) && !esc_taken;
             let input = menu::Input {
-                esc: is_key_pressed(KeyCode::Escape) && !esc_taken,
+                esc: esc && (menu.is_open() || !shop_card.take_esc()),
                 enter: is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter),
                 press: pressed.then_some(mouse.into()),
             };
@@ -439,11 +498,46 @@ async fn play() {
             (pressed, mouse_wheel().1)
         };
         // Where the chrome sees the mouse.
-        let pointer = if masked { OFF_WINDOW } else { mouse.into() };
+        let pointer = if masked {
+            OFF_WINDOW
+        } else {
+            review.map_or(mouse.into(), |(.., mouse)| mouse)
+        };
+
+        // The page list of the debug window takes every press while it is open.
+        #[cfg(debug_assertions)]
+        let debug_covers = debug_ui.as_ref().is_some_and(|ui| ui.covers());
+        #[cfg(not(debug_assertions))]
+        let debug_covers = false;
+        let shop_layout = shop_card::layout(bar, corners.attribution);
+        let on_shop_button = pressed
+            && !debug_covers
+            && panel
+                .as_ref()
+                .and_then(game_panel::GamePanel::shop_button)
+                .is_some_and(|button| button.contains(mouse.into()));
+        if on_shop_button {
+            shop_card.toggle();
+        }
+        #[cfg(debug_assertions)]
+        if let Some(ui) = &mut debug_ui {
+            let window = ui.window_at(
+                screen_size,
+                &debug_ui::Chrome {
+                    pill: corners.debug,
+                    bar,
+                    attribution: corners.attribution,
+                },
+            );
+            if shop_card.yields(shop_layout.card, window, on_shop_button) {
+                ui.close();
+            }
+        }
 
         // Every chrome rect (the debug window's from last frame): the map ignores the mouse over them.
         let chrome = [
             Some(corners.attribution),
+            shop_card.is_open().then_some(shop_layout.card),
             #[cfg(debug_assertions)]
             debug_ui.as_ref().map(|ui| ui.rect),
         ];
@@ -451,14 +545,15 @@ async fn play() {
         let over_panel = panel
             .as_ref()
             .is_some_and(|p| p.is_mouse_over(mouse.into()));
-        let over_ui = over_panel || chrome.iter().any(|r| r.contains(mouse.into()));
+        // So does the open list of debug pages, wherever the mouse is.
+        let over_ui = debug_covers || over_panel || chrome.iter().any(|r| r.contains(mouse.into()));
 
         if masked {
             press = None;
         }
         if pressed {
             press = (!over_ui).then_some(mouse.into());
-            if let Some(panel) = &mut panel {
+            if let Some(panel) = panel.as_mut().filter(|_| !debug_covers) {
                 let camera = panel.settings.camera;
                 panel.input(mouse.into());
                 if panel.settings.camera != camera && smoke_screenshot.is_none() {
@@ -468,6 +563,21 @@ async fn play() {
                         .map(|offset| (now, offset));
                 }
             }
+        }
+        // Before the walker moves on, so what he adds now he gets at the shop he reaches now.
+        let bought = match (&mut save, &mut walker) {
+            (Some(file), Some(walker)) if !masked && !debug_covers => {
+                let input = ui::Input {
+                    mouse: mouse.into(),
+                    pressed,
+                };
+                let his = (&mut file.save, &items, walker);
+                shop_card.input(&shop_layout, his, input, wheel, &measure)
+            }
+            _ => false,
+        };
+        if bought && let Some(panel) = &mut panel {
+            panel.end_roll();
         }
         // The click is taken before this frame pans, so it lands where the user saw it.
         #[cfg(debug_assertions)]
@@ -531,7 +641,7 @@ async fn play() {
             graph.add_cell(cell);
         });
 
-        let mut save_now = action == Some(menu::Action::Save);
+        let mut save_now = action == Some(menu::Action::Save) || bought;
         let failed = |tile: &TileId| matches!(tiles.get(tile), Some(TileState::Failed));
         // Once: after a failed try only Retry gives another.
         if walker.is_none()
@@ -571,6 +681,10 @@ async fn play() {
             }
             if let Some(walker) = &mut walker {
                 walker.set_locks(&graph, locks.clone());
+                let trip = save
+                    .as_ref()
+                    .map_or_else(Default::default, |file| file.save.trip);
+                walker.set_shops(&shops, trip);
             }
             match &walker {
                 Some(walker) => {
@@ -629,15 +743,25 @@ async fn play() {
                     },
                 );
                 load(&mut tiles, &fetcher, fetch);
-                if walker.arrived
-                    && let Some(save) = &mut save
-                {
-                    save.save.earn();
+                if let (Some(arrival), Some(save)) = (walker.arrived, &mut save) {
+                    let arrived = match arrival {
+                        Arrival::Goal => Arrived::Goal {
+                            earned: save.save.earn(&items),
+                        },
+                        Arrival::Shop => {
+                            let received = save.save.cart.len();
+                            save.save.receive_cart();
+                            Arrived::Shop {
+                                received,
+                                per_goal: save.save.earnings(&items),
+                            }
+                        }
+                    };
                     if let (Some(panel), Some((_, text))) = (&mut panel, before) {
-                        panel.arrive(now, text);
+                        panel.arrive(now, text, arrived);
                     }
                 }
-                save_now |= walker.arrived || now - last_save >= AUTOSAVE_S;
+                save_now |= walker.arrived.is_some() || now - last_save >= AUTOSAVE_S;
             }
             if save_now && let Some(save) = &mut save {
                 let stored = save.store(walker);
@@ -657,8 +781,25 @@ async fn play() {
                 view.center = (x + dx, y + dy);
             }
         }
-        if earn_review && let (Some(panel), Some(walker)) = (&mut panel, &walker) {
-            panel.arrive(now - REVIEW_AGE, game_panel::text(walker));
+        let received = review.is_some_and(|(_, received, _)| received);
+        if (earn_review || received)
+            && let (Some(panel), Some(walker), Some(save)) = (&mut panel, &walker, &save)
+        {
+            let per_goal = save.save.earnings(&items);
+            let arrived = if received {
+                Arrived::Shop {
+                    received: 2,
+                    per_goal,
+                }
+            } else {
+                Arrived::Goal { earned: per_goal }
+            };
+            panel.arrive(now - REVIEW_AGE, game_panel::text(walker), arrived);
+        }
+        if let (Some((Trip::Queued, ..)), Some(walker)) = (review, &mut walker)
+            && walker.remaining_m().is_some()
+        {
+            walker.queue_trip();
         }
 
         let draw_view = as_drawn(&view);
@@ -849,10 +990,38 @@ async fn play() {
             areas.draw_labels(locks.goals(), &draw_view, screen, font);
         }
 
+        #[cfg(debug_assertions)]
+        let show_shops = debug_ui.as_ref().is_some_and(|ui| ui.settings.show_shops);
+        #[cfg(not(debug_assertions))]
+        let show_shops = false;
+        let to_screen = |world| draw_view.pixel(world, screen);
+        if show_shops {
+            #[cfg(debug_assertions)]
+            ui::draw_all_shops(&shops, |_| false, to_screen, font);
+        } else if let Some(walker) = walker.as_ref().filter(|_| show_fps) {
+            for (_, world) in walker.open_shops() {
+                ui::draw_shop(to_screen(world), false);
+            }
+        }
+
         // Over the overlays, so a node dot never lands on it; under the debug pathfind and the player.
-        if let Some(goal) = guide.and_then(Walker::goal) {
-            let at = draw_view.pixel(node_world(goal), screen);
-            draw_goal(at, goal_marker(screen_size, at, &blocked));
+        if let Some((walker, goal)) = guide.and_then(|w| Some((w, w.goal()?))) {
+            let node = node_world(goal);
+            // A shop's own mark, which may stand off the street, takes the place of the ring.
+            let shop = (walker.trip() == Trip::Going).then(|| {
+                let away = |at: &(f64, f64)| distance_m(node, *at);
+                let shops = walker.open_shops().map(|(_, at)| at);
+                shops.min_by(|a, b| away(a).total_cmp(&away(b)))
+            });
+            let (at, r) = match shop.flatten() {
+                Some(shop) => (to_screen(shop), ui::SHOP_MARK),
+                None => (to_screen(node), GOAL_RING),
+            };
+            match goal_marker(screen_size, at, r, &blocked) {
+                Some(marker) => draw_marker(marker),
+                None if shop.is_none() => ui::goal_rings(at, ui::GOAL_RADII, 1.0),
+                None => {}
+            }
         }
 
         // At every zoom, whatever page the debug window shows.
@@ -880,10 +1049,23 @@ async fn play() {
             ui::draw_player(draw_view.pixel(walker.position(), screen), 1.0);
         }
         ui::draw_attribution(font, corners.attribution, fps_text.as_deref());
+        let bar_pointer = if debug_covers { OFF_WINDOW } else { pointer };
+        let affordable = save.as_ref().map_or(0, |file| file.save.affordable(&items));
         let tip = panel
             .as_mut()
             .zip(player.as_ref())
-            .and_then(|(panel, (money, text))| panel.draw(*money, text, now, font, pointer));
+            .and_then(|(panel, (money, text))| {
+                let shop = (affordable, shop_card.is_open());
+                panel.draw(*money, text, shop, now, font, bar_pointer)
+            });
+        let card_tip = save
+            .as_ref()
+            .zip(walker.as_ref())
+            .and_then(|(file, walker)| {
+                let shop = Shop::new(&file.save, &items, walker);
+                shop_card.draw(&shop_layout, &shop, font, bar_pointer)
+            });
+        let tip = tip.or(card_tip);
 
         #[cfg(debug_assertions)]
         if let Some(debug_ui) = &mut debug_ui {
@@ -965,8 +1147,11 @@ async fn play() {
             }
 
             // The screenshot shows the player and the view centred on him.
-            let routed =
-                smoke_ui.is_none() || walker.as_ref().is_some_and(|w| w.remaining_m().is_some());
+            let routed = smoke_ui.is_none()
+                || walker.as_ref().is_some_and(|w| {
+                    let trip = review.is_none_or(|(trip, ..)| w.trip() == trip);
+                    trip && w.remaining_m().is_some()
+                });
             if all_ready && walker.is_some() && routed {
                 get_screen_data().export_png(path);
                 std::process::exit(0);
@@ -1059,13 +1244,12 @@ const GOAL_RING: f32 = ui::GOAL_RADII[0];
 
 /// Where the edge marker for a goal at screen point `goal` goes, and the unit direction it points
 /// in: on the line from the window centre to the goal, as far out as its box stays in the window
-/// and off `chrome`, never past the goal. None when the whole goal ring shows or no place is free.
-fn goal_marker(screen: Vec2, goal: Vec2, chrome: &[Rect]) -> Option<(Vec2, Vec2)> {
+/// and off `chrome`, never past the goal. None when the goal's whole mark, `r` in radius, shows or no
+/// place is free.
+fn goal_marker(screen: Vec2, goal: Vec2, r: f32, chrome: &[Rect]) -> Option<(Vec2, Vec2)> {
     let window = Rect::new(0.0, 0.0, screen.x, screen.y);
-    if ui::inset(window, GOAL_RING).contains(goal)
-        && !chrome
-            .iter()
-            .any(|&r| ui::inset(r, -GOAL_RING).contains(goal))
+    if ui::inset(window, r).contains(goal)
+        && !chrome.iter().any(|&c| ui::inset(c, -r).contains(goal))
     {
         return None;
     }
@@ -1086,13 +1270,8 @@ fn goal_marker(screen: Vec2, goal: Vec2, chrome: &[Rect]) -> Option<(Vec2, Vec2)
         .map(|at| (at, direction))
 }
 
-/// The player's goal: the edge `marker` (centre and direction) when there is one, else a ring at
-/// `at`.
-fn draw_goal(at: Vec2, marker: Option<(Vec2, Vec2)>) {
-    let Some((c, d)) = marker else {
-        ui::goal_rings(at, ui::GOAL_RADII, 1.0);
-        return;
-    };
+/// The edge goal marker at `c`, pointing in direction `d`.
+fn draw_marker((c, d): (Vec2, Vec2)) {
     let surface = style::hex(style::SURFACE);
     let base = c + 6.0 * d;
     let wedge = [c + 21.0 * d, base + 10.0 * d.perp(), base - 10.0 * d.perp()];
@@ -1263,7 +1442,7 @@ mod tests {
             (SMALL, false, (240.0, 1000.0), Some((240.0, 314.0))),
             (SMALL, true, (240.0, 1000.0), None),
         ] {
-            let got = goal_marker(screen, goal.into(), &chrome(screen, debug_open));
+            let got = goal_marker(screen, goal.into(), GOAL_RING, &chrome(screen, debug_open));
             let case = format!("{goal:?} at {screen}: {got:?}, want {want:?}");
             assert_eq!(got.is_some(), want.is_some(), "{case}");
             if let (Some((at, _)), Some(want)) = (got, want) {
@@ -1273,12 +1452,16 @@ mod tests {
         }
         // The goal's centre shows, but the bar or the window edge would cut its ring.
         for goal in [(300.0, 90.0), (2.0, 286.0)] {
-            let got = goal_marker(WIDE, goal.into(), &chrome(WIDE, false));
+            let got = goal_marker(WIDE, goal.into(), GOAL_RING, &chrome(WIDE, false));
             assert!(got.is_some(), "a cut ring at {goal:?}");
         }
+        // A shop's mark is larger than the ring, so it is cut where the ring still shows whole.
+        let edge = vec2(GOAL_RING + 1.0, 286.0);
+        let marked = |r| goal_marker(WIDE, edge, r, &chrome(WIDE, false)).is_some();
+        assert_eq!((marked(GOAL_RING), marked(ui::SHOP_MARK)), (false, true));
         // A goal right at the centre has no direction to point in.
         let over = [Rect::new(0.0, 0.0, 800.0, 600.0)];
-        assert_eq!(goal_marker(WIDE, WIDE / 2.0, &over), None);
+        assert_eq!(goal_marker(WIDE, WIDE / 2.0, GOAL_RING, &over), None);
     }
 
     #[test]
@@ -1296,7 +1479,8 @@ mod tests {
                             let (x, y) = (r.x - 9.0..r.right() + 9.0, r.y - 9.0..r.bottom() + 9.0);
                             x.contains(&goal.x) && y.contains(&goal.y)
                         });
-                    let Some((at, direction)) = goal_marker(screen, goal, &chrome) else {
+                    let Some((at, direction)) = goal_marker(screen, goal, GOAL_RING, &chrome)
+                    else {
                         let far = screen == WIDE && distance == 3000.0;
                         assert!(!far, "{case}: a far goal has a marker at 800x600");
                         continue;

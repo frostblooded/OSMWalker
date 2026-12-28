@@ -1,5 +1,5 @@
 //! Debug builds only: a "Debug" pill in the top right that opens the debug window, a hand-drawn
-//! card (`ui`) whose body scrolls when taller than the window. A segmented control at its top
+//! card (`ui`) whose body scrolls when taller than the window. A dropdown at its top
 //! picks the page; the Graph page has the street graph overlay switch, the graph's node and edge
 //! counts, a colour legend and level and road class filters (in a collapsible Filters row). The
 //! page, the switches, the filters and whether Filters is open are saved to `debug_config.json` in
@@ -9,6 +9,7 @@
 //! per press); its snap distance, tile limit and filter are saved too.
 //! The Tiles page switches the z14 tile state overlay (`tile_overlay`), shows a colour legend
 //! with a count per state, and loads every z14 tile on screen; its switch is saved too.
+//! The Areas and Shops pages switch what they show on the map and count it.
 
 use macroquad::prelude::*;
 use osm_walker::TileId;
@@ -19,6 +20,7 @@ use osm_walker::pathfind::{
     CellState, LOADING, Loader, PathSettings, Run, Step, partial, run_pathfind,
 };
 use osm_walker::route::Stop;
+use osm_walker::shops::Shops;
 use osm_walker::style::{self, hex};
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
@@ -26,7 +28,9 @@ use std::collections::HashSet;
 use crate::label_draw::LabelFont;
 use crate::pixel;
 use crate::tile_overlay::{MAX_ON_SCREEN, TileCounts};
-use crate::ui::{self, ButtonKind, CONTROL_H, Column, Icon, Input, MARGIN, Measure, PAD, Tip};
+use crate::ui::{
+    self, ButtonKind, CONTROL_H, Column, Icon, Input, List, MARGIN, Measure, NO_INPUT, PAD, Tip,
+};
 use crate::ui::{body, button_width};
 
 /// The debug window's width.
@@ -50,10 +54,17 @@ pub enum Page {
     Pathfind,
     Tiles,
     Areas,
+    Shops,
 }
 
 impl Page {
-    const ALL: [Page; 4] = [Page::Graph, Page::Pathfind, Page::Tiles, Page::Areas];
+    const ALL: [Page; 5] = [
+        Page::Graph,
+        Page::Pathfind,
+        Page::Tiles,
+        Page::Areas,
+        Page::Shops,
+    ];
 
     /// A page from its label, any case.
     pub fn parse(name: &str) -> Option<Page> {
@@ -68,6 +79,7 @@ impl Page {
             Page::Pathfind => "Pathfind",
             Page::Tiles => "Tiles",
             Page::Areas => "Areas",
+            Page::Shops => "Shops",
         }
     }
 }
@@ -84,6 +96,8 @@ pub struct Settings {
     pub show_tiles: bool,
     /// Whether the areas are shown in place of the map's labels.
     pub show_areas: bool,
+    /// Whether every shop is on the map with its number, not only those the player can walk to.
+    pub show_shops: bool,
     /// Whether the Filters row is open (on both pages).
     pub filters_open: bool,
 }
@@ -128,6 +142,7 @@ pub fn config_json(settings: &Settings) -> String {
     json["show_graph"] = settings.show_graph.into();
     json["show_tiles"] = settings.show_tiles.into();
     json["show_areas"] = settings.show_areas.into();
+    json["show_shops"] = settings.show_shops.into();
     json["filters_open"] = settings.filters_open.into();
     json["pathfind"] = filter_json(&settings.pathfind.filter);
     json["pathfind"]["snap_m"] = settings.pathfind.snap_m.into();
@@ -155,6 +170,7 @@ pub fn parse_config(text: &str) -> Settings {
     settings.show_graph = flag(&json["show_graph"], settings.show_graph);
     settings.show_tiles = flag(&json["show_tiles"], settings.show_tiles);
     settings.show_areas = flag(&json["show_areas"], settings.show_areas);
+    settings.show_shops = flag(&json["show_shops"], settings.show_shops);
     settings.filters_open = flag(&json["filters_open"], settings.filters_open);
     read_filter(&json, &mut settings.filter);
     let pathfind = &json["pathfind"];
@@ -354,6 +370,8 @@ pub fn window_rect(screen: Vec2, content_h: f32, chrome: &Chrome) -> Rect {
 
 pub struct DebugUi {
     open: bool,
+    /// Whether the list of pages is open.
+    listing: bool,
     pub settings: Settings,
     /// The settings last read from or written to the config file.
     saved: Settings,
@@ -363,6 +381,8 @@ pub struct DebugUi {
     pub closed_areas: usize,
     /// How many areas there are, merged ones as one.
     pub areas: usize,
+    /// How many shops have a position and how many have none.
+    pub shops: [usize; 2],
     /// Start and end as clicked, and the last pathfind result, for drawing on the map.
     pub pathfind: Pathfind,
     /// "Load visible z14" was pressed and not yet taken.
@@ -388,11 +408,13 @@ impl DebugUi {
             .unwrap_or_default();
         DebugUi {
             open: false,
+            listing: false,
             settings,
             saved: settings,
             saves: true,
             closed_areas: 0,
             areas: 0,
+            shops: [0, 0],
             pathfind: Pathfind::default(),
             load_visible: false,
             scroll: 0.0,
@@ -417,7 +439,23 @@ impl DebugUi {
         self.open = true;
         self.settings.page = page;
         self.settings.show_areas |= page == Page::Areas;
+        self.settings.show_shops |= page == Page::Shops;
         self.saved = self.settings;
+    }
+
+    /// Opens the list of pages, for screenshots.
+    pub fn list_pages(&mut self) {
+        self.listing = true;
+    }
+
+    pub fn count_shops(&mut self, shops: &Shops) {
+        let placed = shops.values().filter(|s| s.position.is_some()).count();
+        self.shops = [placed, shops.len() - placed];
+    }
+
+    /// Whether its open list keeps the mouse and the wheel from everything else.
+    pub fn covers(&self) -> bool {
+        self.listing
     }
 
     /// Turns every display on the map off and clears the pathfind.
@@ -425,6 +463,7 @@ impl DebugUi {
         self.settings.show_graph = false;
         self.settings.show_tiles = false;
         self.settings.show_areas = false;
+        self.settings.show_shops = false;
         self.pathfind.clear_all();
     }
 
@@ -448,15 +487,32 @@ impl DebugUi {
         self.pathfind.step(graph, state)
     }
 
-    /// Whether Esc is this window's: it cancels a pick or leaves a number field.
+    /// Whether Esc is this window's: it closes the list of pages, cancels a pick or leaves
+    /// a number field.
     pub fn wants_esc(&self) -> bool {
-        self.pathfind.picking.is_some() || self.focus.is_some()
+        self.listing || self.pathfind.picking.is_some() || self.focus.is_some()
+    }
+
+    /// Where the window is; `None` while closed.
+    pub fn window_at(&self, screen: Vec2, chrome: &Chrome) -> Option<Rect> {
+        self.open
+            .then(|| window_rect(screen, self.content_h, chrome))
+    }
+
+    /// Back to the pill, as its X does.
+    pub fn close(&mut self) {
+        self.open = false;
+        self.listing = false;
+        self.pathfind.picking = None;
     }
 
     /// Takes this frame's input for picking: Esc or a right press cancels, `map_click` (a world
     /// point clicked on the map, if any) sets the point being picked. Call before drawing the
     /// pathfind, so a new marker shows the same frame.
     pub fn pick(&mut self, map_click: Option<(f64, f64)>) {
+        if self.listing {
+            return;
+        }
         let pathfind = &mut self.pathfind;
         if is_key_pressed(KeyCode::Escape) || is_mouse_button_pressed(MouseButton::Right) {
             pathfind.picking = None;
@@ -503,6 +559,7 @@ impl DebugUi {
         wheel: f32,
     ) {
         self.type_into_field();
+        self.listing &= !is_key_pressed(KeyCode::Escape);
         self.tip = None;
 
         if !self.open {
@@ -549,6 +606,13 @@ impl DebugUi {
             ui::card(rect);
         }
         let inner = Rect::new(rect.x + PAD, rect.y + PAD, rect.w - 2.0 * PAD, 0.0);
+        let listing = self.listing;
+        let (over, wheel) = if listing {
+            (input, 0.0)
+        } else {
+            (NO_INPUT, wheel)
+        };
+        let input = if listing { NO_INPUT } else { input };
 
         let mut head = Column::new(inner, rect, input, font, measure);
         let title = head.take(CONTROL_H);
@@ -556,15 +620,11 @@ impl DebugUi {
         head.text("Debug", title.x, title_y, ui::strong(style::TEXT));
         let close = Rect::new(title.right() - CONTROL_H, title.y, CONTROL_H, CONTROL_H);
         if head.icon_button(close, Icon::Close, "Close") {
-            self.open = false;
-            self.pathfind.picking = None;
+            self.close();
         }
-        head.gap(8.0);
-        let mut page = self.settings.page as usize;
-        if head.segmented(&Page::ALL.map(Page::label), &mut page) {
-            self.settings.page = Page::ALL[page];
-            self.scroll = 0.0;
-        }
+        let pages = Rect::new(title.x + 84.0, title.y, 156.0, CONTROL_H);
+        let page = self.settings.page;
+        self.listing |= head.value_button(pages, page.label(), Icon::ChevronDown, listing);
         head.gap(12.0);
 
         // The body scrolls inside the card under the header.
@@ -597,6 +657,7 @@ impl DebugUi {
                 self.load_visible |= tiles_page(&mut col, settings, tiles, by_pathfind);
             }
             Page::Areas => areas_page(&mut col, settings, self.areas, self.closed_areas),
+            Page::Shops => shops_page(&mut col, settings, self.shops),
         }
         self.content_h = col.y - start.y + (body_top - rect.y) + PAD;
 
@@ -604,6 +665,22 @@ impl DebugUi {
             ui::scissor(None);
         }
         self.tip = head.tooltip.or(col.tooltip);
+        if listing {
+            let list = List {
+                anchor: pages,
+                names: &Page::ALL.map(Page::label),
+                chosen: page as usize,
+                first: None,
+            };
+            let row = list.show(screen.y, font, measure, over.mouse, 0.0).hovered;
+            if over.pressed {
+                self.listing = false;
+                if let Some(row) = row {
+                    self.settings.page = Page::ALL[row];
+                    self.scroll = 0.0;
+                }
+            }
+        }
         let controls = head.controls.iter().chain(&col.controls);
         controls.map(|(r, _)| *r).collect()
     }
@@ -897,6 +974,21 @@ fn tiles_page(
     }
 }
 
+/// The Shops page: the switch, and how many shops are on the map and not (`shops`).
+fn shops_page(col: &mut Column, settings: &mut Settings, shops: [usize; 2]) {
+    col.switch_row("Show shops", &mut settings.show_shops);
+    col.gap(12.0);
+    let [placed, unplaced] = shops.map(|n| n.to_string());
+    dot_line(col, style::TEXT, false, "On the map", &placed);
+    dot_line(
+        col,
+        style::TEXT_SUBTLE,
+        true,
+        "Without a position",
+        &unplaced,
+    );
+}
+
 fn areas_page(col: &mut Column, settings: &mut Settings, areas: usize, closed: usize) {
     col.switch_row("Show areas", &mut settings.show_areas);
     col.gap(12.0);
@@ -979,7 +1071,7 @@ mod tests {
         lay();
         let controls = lay();
         let rect = ui.rect;
-        let body_top = rect.y + PAD + CONTROL_H + 8.0 + crate::ui::SEGMENTED_H + 12.0;
+        let body_top = rect.y + PAD + CONTROL_H + 12.0;
         let clip = Rect::new(rect.x, body_top, rect.w, rect.bottom() - PAD - body_top);
         (rect, controls, clip)
     }
@@ -995,7 +1087,7 @@ mod tests {
     fn every_page_lays_out_inside_the_window() {
         let mut cases = vec![(Page::Graph, 0, false, Some(12))];
         cases.extend([Some(0), Some(1), None].map(|n| (Page::Tiles, 0, false, n)));
-        cases.push((Page::Areas, 0, false, None));
+        cases.extend([Page::Areas, Page::Shops].map(|page| (page, 0, false, None)));
         for points in 0..=2 {
             cases.extend([false, true].map(|run| (Page::Pathfind, points, run, Some(12))));
         }
@@ -1057,7 +1149,7 @@ mod tests {
         let rows = |points| {
             let (rect, controls, _) =
                 laid_out(Page::Pathfind, false, screen, pathfind(points, false), None);
-            // After the close button and the tabs.
+            // After the close button and the pages.
             let ys: Vec<f32> = controls[2..].iter().map(|r| r.y).collect();
             (rect, ys)
         };
@@ -1065,16 +1157,16 @@ mod tests {
         assert_eq!(
             rows(0),
             (
-                Rect::new(488.0, 92.0, 300.0, 348.0),
-                vec![204.0, 240.0, 300.0, 300.0, 360.0, 400.0]
+                Rect::new(488.0, 92.0, 300.0, 308.0),
+                vec![164.0, 200.0, 260.0, 260.0, 320.0, 360.0]
             )
         );
         for points in [1, 2] {
             assert_eq!(
                 rows(points),
                 (
-                    Rect::new(488.0, 92.0, 300.0, 388.0),
-                    vec![204.0, 240.0, 300.0, 300.0, 360.0, 400.0, 440.0]
+                    Rect::new(488.0, 92.0, 300.0, 348.0),
+                    vec![164.0, 200.0, 260.0, 260.0, 320.0, 360.0, 400.0]
                 )
             );
         }
@@ -1111,7 +1203,7 @@ mod tests {
         assert_eq!(
             after[7],
             Rect {
-                y: 400.0,
+                y: 360.0,
                 ..clear_all
             }
         );
@@ -1134,11 +1226,11 @@ mod tests {
             let (rect, controls, _) = laid_out(Page::Tiles, false, screen, state, to_load);
             (rect.bottom(), controls.len())
         };
-        // Close, tabs and "Show tiles".
-        assert_eq!(tiles(Some(0)), (366.0, 3));
-        assert_eq!(tiles(Some(1)), (406.0, 4));
+        // Close, pages and "Show tiles".
+        assert_eq!(tiles(Some(0)), (326.0, 3));
+        assert_eq!(tiles(Some(1)), (366.0, 4));
         let (bottom, controls) = tiles(None);
-        assert!(bottom > 366.0 && controls == 3, "{bottom}");
+        assert!(bottom > 326.0 && controls == 3, "{bottom}");
     }
 
     #[test]
@@ -1230,6 +1322,7 @@ mod tests {
         settings.page = Page::Tiles;
         settings.show_tiles = true;
         settings.show_areas = true;
+        settings.show_shops = true;
         let text = config_json(&settings);
         assert!(text.contains("\"page\": \"Tiles\""), "{text}");
         assert!(text.contains("\"show_tiles\": true"), "{text}");
@@ -1593,7 +1686,7 @@ mod tests {
     #[test]
     fn set_start_arms_and_a_second_press_cancels() {
         let mut ui = open_on(Page::Pathfind, false);
-        // Close, the page tabs, then Set start and Set end.
+        // Close, the pages, then Set start and Set end.
         let controls = frame(&mut ui, vec2(-1.0, -1.0), false, 0.0);
         let (start, end) = (controls[2].center(), controls[3].center());
         frame(&mut ui, start, true, 0.0);
@@ -1633,18 +1726,74 @@ mod tests {
     }
 
     #[test]
-    fn presses_on_tabs_filters_and_close_change_the_window() {
+    fn the_pages_open_in_a_list_that_keeps_the_mouse() {
+        let away = vec2(-1.0, -1.0);
+        let mut ui = open_on(Page::Pathfind, true);
+        ui.scroll = 40.0;
+        let controls = frame(&mut ui, away, false, 0.0);
+        let (close, pages) = (controls[0], controls[1]);
+        assert_eq!((close.x - pages.x, pages.w, pages.h), (164.0, 156.0, 28.0));
+        // Its own press opens and closes it.
+        for open in [true, false, true] {
+            frame(&mut ui, pages.center(), true, 0.0);
+            assert_eq!((ui.covers(), ui.wants_esc()), (open, open));
+        }
+        // Under it nothing scrolls or is pressed, and a press only closes it.
+        frame(&mut ui, vec2(pages.x, 300.0), false, -1.0);
+        assert_eq!(ui.scroll, 40.0);
+        for under in [close.center(), vec2(20.0, 200.0)] {
+            ui.listing = true;
+            frame(&mut ui, under, true, 0.0);
+            assert!(ui.open && !ui.covers(), "{under}");
+            assert_eq!(ui.settings.page, Page::Pathfind);
+        }
+        // The last of its rows, 4 under the button.
+        ui.listing = true;
+        let shops = vec2(pages.x + 20.0, pages.bottom() + 8.0 + 4.5 * CONTROL_H);
+        frame(&mut ui, shops, true, 0.0);
+        assert_eq!((ui.settings.page, ui.scroll), (Page::Shops, 0.0));
+        assert!(!ui.covers());
+
+        for screen in [vec2(800.0, 600.0), vec2(480.0, 360.0)] {
+            let pages = laid_out(Page::Shops, false, screen, Pathfind::default(), None).1[1];
+            let (list, rows) = ui::list_rect(pages, Page::ALL.len(), screen.y);
+            assert_eq!((list.w, list.h, rows), (156.0, 148.0, 5), "{screen}");
+            assert!(list.y == pages.bottom() + 4.0 && list.bottom() < screen.y);
+        }
+    }
+
+    #[test]
+    fn shops_are_counted_and_shown() {
+        let mut shops = Shops::new();
+        let first = osm_walker::shops::add(&mut shops);
+        osm_walker::shops::add(&mut shops);
+        shops.get_mut(&first).unwrap().place((0.5, 0.4));
+        let mut ui = open_on(Page::Shops, false);
+        ui.count_shops(&shops);
+        assert_eq!(ui.shops, [1, 1]);
+        let switch = frame(&mut ui, vec2(-1.0, -1.0), false, 0.0)[2];
+        frame(&mut ui, switch.center(), true, 0.0);
+        assert!(ui.settings.show_shops);
+        ui.hide_all();
+        assert!(!ui.settings.show_shops);
+        ui.open_on(Page::Shops);
+        assert!(ui.settings.show_shops);
+    }
+
+    #[test]
+    fn presses_on_pages_filters_and_close_change_the_window() {
         let mut ui = open_on(Page::Graph, false);
         let controls = frame(&mut ui, vec2(-1.0, -1.0), false, 0.0);
-        // Close, tabs, "Show roads and nodes", Filters.
-        let (close, tabs, show, filters) = (controls[0], controls[1], controls[2], controls[3]);
+        // Close, pages, "Show roads and nodes", Filters.
+        let (close, pages, show, filters) = (controls[0], controls[1], controls[2], controls[3]);
         frame(&mut ui, show.center(), true, 0.0);
         assert!(ui.settings.show_graph);
         frame(&mut ui, filters.center(), true, 0.0);
         assert!(ui.settings.filters_open);
 
-        // The third of the four tabs is Tiles.
-        let tiles = vec2(tabs.x + tabs.w * 5.0 / 8.0, tabs.center().y);
+        // The third page is Tiles.
+        frame(&mut ui, pages.center(), true, 0.0);
+        let tiles = vec2(pages.x + 20.0, pages.bottom() + 8.0 + 2.5 * CONTROL_H);
         frame(&mut ui, tiles, true, 0.0);
         assert_eq!(ui.settings.page, Page::Tiles);
 

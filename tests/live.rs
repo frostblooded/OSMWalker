@@ -83,8 +83,11 @@ impl App {
             .env_remove("OSM_WALKER_SMOKE_SCREENSHOT")
             .env_remove("OSM_WALKER_BENCH")
             .env_remove("NO_PROXY")
-            // No such file, so every area is open whatever the game's own data says.
+            // No such files, so every area is open and there are no shops, whatever the game's own
+            // data says.
             .env("OSM_WALKER_CONDITIONS", dir.join("conditions.json"))
+            .env("OSM_WALKER_SHOPS", dir.join("shops.json"))
+            .env("OSM_WALKER_ITEMS", dir.join("items.json"))
             .envs(env.iter().copied())
             .stderr(Stdio::piped())
             .spawn()
@@ -431,6 +434,8 @@ fn no_street_node_near_the_start_fails_smoke_and_bench() {
             .env_remove("OSM_WALKER_SMOKE_SCREENSHOT")
             .env_remove("OSM_WALKER_BENCH")
             .env("OSM_WALKER_CONDITIONS", dir.join("conditions.json"))
+            .env("OSM_WALKER_SHOPS", dir.join("shops.json"))
+            .env("OSM_WALKER_ITEMS", dir.join("items.json"))
             .env(env, &value)
             .output()
             .unwrap();
@@ -567,11 +572,13 @@ fn whole_save(text: &str) -> Option<(u64, (f64, f64), Option<u64>)> {
         return None;
     };
     let goal = json["goal"].as_u64();
-    let whole = keys == ["goal", "goals", "money", "position", "progress"]
-        && (goal.is_some() || json["goal"].is_null())
-        && (0.0..=1.0).contains(&json["progress"].as_f64()?)
-        && text.starts_with("{\n  \"goal\": ")
-        && text.ends_with("\n}\n");
+    let whole =
+        keys == [
+            "cart", "goal", "goals", "money", "owned", "position", "progress", "trip",
+        ] && (goal.is_some() || json["goal"].is_null())
+            && (0.0..=1.0).contains(&json["progress"].as_f64()?)
+            && text.starts_with("{\n  \"cart\": ")
+            && text.ends_with("\n}\n");
     let position = (lat.as_f64()?, lon.as_f64()?);
     whole.then_some((json["money"].as_u64()?, position, goal))
 }
@@ -651,9 +658,9 @@ fn smoke_ui_shows_the_bar_and_never_writes_the_save() {
         (a.join().unwrap(), b.join().unwrap(), menu.join().unwrap())
     });
 
-    // (A) The bar at rest, x 120..680 and y 12..60: its top padding is white. The row an arrival
-    // opens under it is map.
-    let white = share_close(&a, 130..590, 14..18, SURFACE, 4);
+    // (A) The bar at rest, x 120..680 and y 12..60: its top padding is white right of the Shop
+    // button. The row an arrival opens under it is map.
+    let white = share_close(&a, 176..590, 14..18, SURFACE, 4);
     assert!(white >= 0.95, "only {white} of the bar's top is white");
     let under = share_close(&a, 130..590, 76..82, ACCENT_TINT, 12);
     assert!(under < 0.2, "{under} of the map under the bar is tinted");
@@ -661,7 +668,7 @@ fn smoke_ui_shows_the_bar_and_never_writes_the_save() {
     // (B) The arrival frozen at 0.6 s: the bar is open to y 84 and tinted, the money strong blue.
     let tint = share_close(&b, 130..590, 76..82, ACCENT_TINT, 12);
     assert!(tint >= 0.95, "only {tint} of the open bar is tinted");
-    let strong = share_close(&b, 130..205, 26..46, ACCENT_STRONG, 40) * (75.0 * 20.0);
+    let strong = share_close(&b, 176..251, 26..46, ACCENT_STRONG, 40) * (75.0 * 20.0);
     assert!(
         strong >= 30.0,
         "only {strong} ACCENT_STRONG pixels of money"
@@ -673,7 +680,7 @@ fn smoke_ui_shows_the_bar_and_never_writes_the_save() {
     assert!(card >= 0.95, "only {card} of the menu's top is white");
     let save = share_close(&menu, 323..332, 280..300, ACCENT, 4);
     assert!(save >= 0.95, "only {save} of Save's left end is its fill");
-    let dimmed = share_close(&menu, 130..590, 14..18, 0xa6a6a6, 4);
+    let dimmed = share_close(&menu, 176..590, 14..18, 0xa6a6a6, 4);
     assert!(dimmed >= 0.95, "only {dimmed} of the bar's top is dimmed");
 }
 
@@ -1302,12 +1309,13 @@ fn follow_tooltip_sits_under_the_bar_and_path_off_hides_the_guide() {
     assert!(route < 20.0, "{route} route pixels with Path off");
 }
 
-/// The debug window in the real app: the Debug pill opens it, a tab switches the page and saves
-/// it; a number field takes typed digits, Esc throws them away and Enter saves them. Esc also
-/// cancels picking a point, and opens the menu only when the debug window has no use for it.
+/// The debug window in the real app: the Debug pill opens it, a page picked from the list is saved,
+/// and Esc closes the list; a number field takes typed digits, Esc throws them away and Enter saves
+/// them. Esc also cancels picking a point, and opens the menu only when the debug window has no use
+/// for it.
 #[cfg(all(windows, debug_assertions))]
 #[test]
-fn debug_window_tabs_and_number_field_keys() {
+fn debug_window_pages_and_number_field_keys() {
     if !window_tests_enabled() {
         return;
     }
@@ -1325,14 +1333,17 @@ fn debug_window_tabs_and_number_field_keys() {
     // The Debug pill top right; opening is not a saved setting.
     click_window(pid, (766, 16));
     assert_eq!(read(), None, "opening the window wrote the config");
-    // The Pathfind tab.
-    click_window(pid, (604, 156));
-    let text = read().expect("a tab click saves the page");
+    // The pages, and the first and second of the list's rows.
+    let (pages, graph, pathfind) = ((662, 120), (620, 156), (620, 184));
+    click_window(pid, pages);
+    assert_eq!(read(), None, "opening the list wrote the config");
+    click_window(pid, pathfind);
+    let text = read().expect("picking a page saves it");
     assert!(text.contains("\"page\": \"Pathfind\""), "{text}");
     assert_eq!(snap(&text), Some(25.0));
 
-    // The Snap field: "Snap" then the 52 px field, on the "2 · Settings" row (y 300..328).
-    let field = (564, 314);
+    // The Snap field: "Snap" then the 52 px field, on the "2 · Settings" row (y 260..288).
+    let field = (564, 274);
     click_window(pid, field);
     type_chars(pid, "7");
     press_key(pid, 0x1b, 0x01);
@@ -1359,20 +1370,82 @@ fn debug_window_tabs_and_number_field_keys() {
         "Enter did not save 25 + 7"
     );
 
-    // Set start, then Esc: the pick is cancelled and no menu opens, so the Graph tab works at once.
+    // Set start, then Esc: the pick is cancelled and no menu opens, so the pages work at once.
     let on_page = |page: &str| read().unwrap().contains(&format!("\"page\": \"{page}\""));
-    let (graph_tab, pathfind_tab) = ((536, 156), (604, 156));
-    click_window(pid, (530, 218));
+    click_window(pid, (530, 178));
     press_key(pid, ESC.0, ESC.1);
-    click_window(pid, graph_tab);
+    click_window(pid, pages);
+    click_window(pid, graph);
     assert!(on_page("Graph"), "Esc opened the menu during a pick");
-    click_window(pid, pathfind_tab);
-    assert!(on_page("Pathfind"));
-    // With the pick gone Esc opens the menu: the next click on a tab only closes it.
+    // Esc closes the list and nothing else, so the next click opens it again.
+    click_window(pid, pages);
     press_key(pid, ESC.0, ESC.1);
-    click_window(pid, graph_tab);
+    click_window(pid, pages);
+    click_window(pid, pathfind);
+    assert!(on_page("Pathfind"), "Esc did not only close the list");
+    // With the pick gone Esc opens the menu: the next click only closes it.
+    press_key(pid, ESC.0, ESC.1);
+    click_window(pid, pages);
+    click_window(pid, graph);
     assert!(on_page("Pathfind"), "Esc did not cancel the pick");
     app.assert_running();
+}
+
+/// The shop from the bar to the backpack: he buys an item, sends himself to the shop, and there gets
+/// it. The save has it at every step, and he pays once.
+#[cfg(windows)]
+#[test]
+fn he_buys_an_item_and_fetches_it_at_the_shop() {
+    if !window_tests_enabled() {
+        return;
+    }
+    let dir = seeded_dir("shop_trip");
+    let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+    // On a street in Strelbishte, with the shop on a corner some 50 m on.
+    write(
+        "save.json",
+        r#"{"money":120,"goals":0,"position":[42.6724338669399,23.296380043029785]}"#,
+    );
+    write(
+        "shops.json",
+        r#"{"0":{"position":[42.67201184264164,23.29649806022644]}}"#,
+    );
+    write(
+        "items.json",
+        r#"{"0":{"name":"Map","price":50,"sold":true,"modifiers":[]}}"#,
+    );
+    let save = || read_json(&dir.join("save.json"));
+    // Each goal on the way pays 10 €, as the item changes nothing.
+    let left = |save: &serde_json::Value| Some(70 + 10 * save["goals"].as_u64().unwrap());
+
+    let mut app = App::start(&dir, &[("OSM_WALKER_NEAR_GOAL", "1")]);
+    app.wait_opened();
+    let pid = app.child.id();
+    // The Shop button, then the first price.
+    click_window(pid, (144, 36));
+    click_window(pid, (312, 164));
+    let bought = save();
+    assert_eq!(bought["cart"][0]["item"], 0, "{bought}");
+    assert_eq!(bought["money"].as_u64(), left(&bought), "{bought}");
+    assert!(bought["trip"].is_null(), "{bought}");
+
+    click_window(pid, (246, 366));
+    let sent = save();
+    assert!(sent["trip"].is_string(), "{sent}");
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(120);
+    let mut now = sent;
+    while now["owned"]["0"].is_null() && std::time::Instant::now() < deadline {
+        poll_again();
+        app.assert_running();
+        now = save();
+    }
+    drop(app);
+    let now = save();
+    assert_eq!(now["owned"], serde_json::json!({"0": 1}), "{now}");
+    assert_eq!(now["cart"], serde_json::json!([]), "{now}");
+    assert!(now["trip"].is_null(), "{now}");
+    assert_eq!(now["money"].as_u64(), left(&now), "{now}");
 }
 
 /// The editor at work: Areas mode, a click on an area, a new condition, a number typed at
@@ -1586,6 +1659,49 @@ fn the_editor_renames_an_area() {
     assert_eq!(read_json(&file), serde_json::json!({}));
     assert!(app.close().success());
     assert_eq!(std::fs::read(PROPERTIES).unwrap(), ours);
+}
+
+/// Mode Shops: a new shop is saved without a position, a drag of the map doesn't place it, and the
+/// next click does.
+#[cfg(windows)]
+#[test]
+fn the_editor_places_a_new_shop_with_a_click() {
+    if !window_tests_enabled() {
+        return;
+    }
+    let dir = fresh_dir("editor_shops");
+    let app = App::start_with(&["editor"], &dir, &[]);
+    app.wait_for("editor opened");
+    let pid = app.child.id();
+    let shop = || {
+        let json = read_json(&dir.join("shops.json"));
+        let shops = json.as_object().unwrap();
+        assert_eq!(shops.len(), 1);
+        shops.values().next().unwrap().clone()
+    };
+    click_window(pid, (1170, 26));
+    click_window(pid, (1170, 118));
+    click_window(pid, (1130, 118));
+    assert_eq!(shop(), serde_json::json!({}));
+    let at = |x: i32| (360 << 16) | x;
+    let drag = [
+        (0x200, 0, at(490)),
+        (0x201, 1, at(490)),
+        (0x200, 1, at(590)),
+    ];
+    post_to_window(pid, &drag);
+    post_to_window(pid, &[(0x202, 0, at(590))]);
+    assert_eq!(shop(), serde_json::json!({}));
+    // The place that was in the middle at the start.
+    click_window(pid, (590, 360));
+    let position = shop()["position"].clone();
+    let is = |i: usize, degrees: f64| (position[i].as_f64().unwrap() - degrees).abs() < 0.001;
+    assert!(is(0, 42.6977) && is(1, 23.3219), "{position}");
+    // A second click changes nothing, and nothing else was written.
+    click_window(pid, (400, 300));
+    assert_eq!(shop()["position"], position);
+    assert!(!dir.join("conditions.json").exists() && !dir.join("items.json").exists());
+    assert!(app.close().success());
 }
 
 /// Clicks on the bar's icons save both settings: Follow toggles the camera, Path the route; clicks

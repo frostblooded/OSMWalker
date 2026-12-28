@@ -49,6 +49,32 @@ By area: its name, with " (2)" on the second area of the same name.
 
 `src/conditions.rs` reads and writes it; `cargo run editor` edits it.
 
+## `items/properties.json`
+
+What shops sell, the same in every shop, by item: `{"1798387200000": {"modifiers": [{"by": 1.5,
+"type": "earn_times"}], "name": "Bicycle", "price": 200, "sold": true}}`. All four are always there.
+
+- The id is a number that is never used again, also after the item is deleted, because saves name
+  the items a player has. A new one is the time in milliseconds, so later items have higher ids.
+- `name`: as the player sees it.
+- `price`: in whole euros.
+- `sold`: shops offer it. Turn it off, instead of deleting the item, for players to keep what they
+  have: an item that is deleted stops working, and is refunded from a cart.
+- `modifiers`: what each one that he has does for him. `earn_more`: `euros` more for each goal.
+  `earn_times`: the euros for each goal times `by`, a number above 0. All additions count before the
+  multipliers.
+
+`src/items.rs` reads and writes it.
+
+## `shops/properties.json`
+
+By shop, with ids like those of the items: `{"1798387200000": {"position": [42.6977, 23.3219]}}`.
+
+- `position`: latitude and longitude. Left out until the shop is placed on the map; it is kept, as
+  `{}`, but not in the game yet.
+
+`src/shops.rs` reads and writes it.
+
 ## `areas/areas.topojson`
 
 312 areas that cover all of Sofia municipality with no gaps and no overlaps: neighbourhoods, housing

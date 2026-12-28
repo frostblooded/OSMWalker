@@ -2,17 +2,29 @@
 //! the app again goes on as if it was never closed. Each missing or bad key falls back to its
 //! default; it is written only on change, and always whole.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use osm_walker::cell::NodeId;
-use osm_walker::graph::node_world;
-use osm_walker::walker::{Kept, Walker};
-use osm_walker::{world_fraction, world_lat_lon};
-use serde_json::Value;
+use serde_json::{Value, json};
+
+use crate::cell::NodeId;
+use crate::data_file;
+use crate::graph::node_world;
+use crate::items::{self, ItemId, Items};
+use crate::walker::{Kept, Trip, Walker};
+use crate::{world_fraction, world_lat_lon};
 
 pub const SAVE_PATH: &str = "save.json";
-/// Euros earned for each goal reached.
+/// Euros earned for each goal reached, before what his items change.
 pub const EARN: u64 = 10;
+
+/// One item he has paid for and gets at the shop.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CartEntry {
+    pub item: ItemId,
+    /// What he paid, and gets back if he removes it.
+    pub paid: u64,
+}
 
 /// One field per key. A new one doesn't compile until `parse_save` and `save_json` have it too.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -25,11 +37,84 @@ pub struct Save {
     pub progress: f64,
     /// Goals reached so far; they open areas.
     pub goals: u64,
+    /// In the order he added them; two of an item are two entries.
+    pub cart: Vec<CartEntry>,
+    /// How many he has of each item. One that no longer exists stays, without any effect.
+    pub owned: BTreeMap<ItemId, u64>,
+    /// As it was at the last `store`; the walker has the current one.
+    pub trip: Trip,
 }
 
 impl Save {
-    pub fn earn(&mut self) {
-        self.money = self.money.saturating_add(EARN);
+    /// What a goal earns him now.
+    pub fn earnings(&self, items: &Items) -> u64 {
+        let owned = self.owned.iter();
+        let owned = owned.filter_map(|(id, &count)| Some((items.get(id)?, count)));
+        let modifiers =
+            owned.flat_map(|(item, count)| item.modifiers.iter().map(move |&m| (m, count)));
+        items::earnings(EARN, modifiers)
+    }
+
+    /// Pays him for a goal; returns how much.
+    pub fn earn(&mut self, items: &Items) -> u64 {
+        let earned = self.earnings(items);
+        self.money = self.money.saturating_add(earned);
+        earned
+    }
+
+    fn can_buy(&self, item: &items::Item) -> bool {
+        item.sold && item.price <= self.money
+    }
+
+    /// How many of the sold items he has the money for, each on its own.
+    pub fn affordable(&self, items: &Items) -> usize {
+        items.values().filter(|item| self.can_buy(item)).count()
+    }
+
+    /// Pays for one of `item` and puts it in the cart. False, with nothing changed, when it is not
+    /// sold or too expensive.
+    pub fn add_to_cart(&mut self, items: &Items, item: ItemId) -> bool {
+        let Some(found) = items.get(&item).filter(|found| self.can_buy(found)) else {
+            return false;
+        };
+        let paid = found.price;
+        self.money -= paid;
+        self.cart.push(CartEntry { item, paid });
+        true
+    }
+
+    /// Takes entry `index` out of the cart and gives back what he paid for it. Without the last one
+    /// there is nothing to get at the shop, so a queued trip is cancelled.
+    pub fn remove_from_cart(&mut self, index: usize, walker: &mut Walker) {
+        let entry = self.cart.remove(index);
+        self.money = self.money.saturating_add(entry.paid);
+        if self.cart.is_empty() {
+            walker.cancel_trip();
+        }
+    }
+
+    /// At the shop: everything in the cart is his.
+    pub fn receive_cart(&mut self) {
+        for entry in self.cart.drain(..) {
+            let count = self.owned.entry(entry.item).or_default();
+            *count = count.saturating_add(1);
+        }
+    }
+
+    /// Right after `load`: gives back what he paid for items in the cart that no longer exist, and
+    /// drops a queued trip that has nothing left to get.
+    pub fn refund_missing(&mut self, items: &Items) {
+        let before = self.cart.len();
+        self.cart.retain(|entry| {
+            let exists = items.contains_key(&entry.item);
+            if !exists {
+                self.money = self.money.saturating_add(entry.paid);
+            }
+            exists
+        });
+        if self.cart.is_empty() && before > 0 && self.trip == Trip::Queued {
+            self.trip = Trip::None;
+        }
     }
 }
 
@@ -40,7 +125,8 @@ pub fn parse_save(text: &str) -> Save {
         money,
         // Saves from before it was counted: every goal earned the same.
         goals: json["goals"].as_u64().unwrap_or(money / EARN),
-        position: parse_position(&json["position"]),
+        position: data_file::parse_lat_lon(&json["position"])
+            .map(|(lat, lon)| world_fraction(lat, lon)),
         goal: json["goal"].as_u64().filter(|&goal| {
             // Off the map, the cells around it would be the whole world.
             let (x, y) = node_world(goal);
@@ -50,19 +136,34 @@ pub fn parse_save(text: &str) -> Save {
             .as_f64()
             .filter(|share| (0.0..=1.0).contains(share))
             .unwrap_or(0.0),
+        cart: parse_cart(&json["cart"]).unwrap_or_default(),
+        owned: parse_owned(&json["owned"]).unwrap_or_default(),
+        trip: match json["trip"].as_str() {
+            Some("queued") => Trip::Queued,
+            Some("going") => Trip::Going,
+            _ => Trip::None,
+        },
     }
 }
 
-/// `[lat, lon]` on the map: Web Mercator ends at about 85 degrees.
-fn parse_position(json: &Value) -> Option<(f64, f64)> {
-    let [lat, lon] = json.as_array()?.as_slice() else {
-        return None;
+fn parse_cart(json: &Value) -> Option<Vec<CartEntry>> {
+    let entry = |json: &Value| {
+        Some(CartEntry {
+            item: ItemId(json["item"].as_u64()?),
+            paid: json["paid"].as_u64()?,
+        })
     };
-    let (lat, lon) = (lat.as_f64()?, lon.as_f64()?);
-    (lat.abs() <= 85.0 && lon.abs() <= 180.0).then(|| world_fraction(lat, lon))
+    json.as_array()?.iter().map(entry).collect()
 }
 
-pub fn save_json(save: &Save) -> String {
+fn parse_owned(json: &Value) -> Option<BTreeMap<ItemId, u64>> {
+    let owned = json.as_object()?.iter();
+    owned
+        .map(|(id, count)| Some((ItemId(data_file::parse_id(id)?), count.as_u64()?)))
+        .collect()
+}
+
+fn save_json(save: &Save) -> Value {
     // No `..`, so a new field can't be left out of the file.
     let Save {
         money,
@@ -70,19 +171,37 @@ pub fn save_json(save: &Save) -> String {
         goal,
         progress,
         goals,
+        cart,
+        owned,
+        trip,
     } = save;
     let position = position.map(|at| {
         let (lat, lon) = world_lat_lon(at);
         [lat, lon]
     });
-    let json = serde_json::json!({
+    let cart: Vec<Value> = cart
+        .iter()
+        .map(|CartEntry { item, paid }| json!({ "item": item.0, "paid": paid }))
+        .collect();
+    let owned: Value = owned
+        .iter()
+        .map(|(id, &count)| (id.0.to_string(), count))
+        .collect();
+    let trip = match trip {
+        Trip::None => None,
+        Trip::Queued => Some("queued"),
+        Trip::Going => Some("going"),
+    };
+    json!({
         "money": money,
         "position": position,
         "goal": goal,
         "progress": progress,
         "goals": goals,
-    });
-    serde_json::to_string_pretty(&json).expect("plain JSON") + "\n"
+        "cart": cart,
+        "owned": owned,
+        "trip": trip,
+    })
 }
 
 pub struct SaveFile {
@@ -109,6 +228,16 @@ impl SaveFile {
         }
     }
 
+    /// A `save` for a design shot: no file is read or written.
+    pub fn unwritten(save: Save) -> Self {
+        SaveFile {
+            saved: save.clone(),
+            save,
+            path: PathBuf::new(),
+            writes: false,
+        }
+    }
+
     /// The only way to write the file: takes in where `walker` is, is going and how far he got, and
     /// writes the whole save if it changed since it was last read or written. The file is replaced
     /// in one step, so a crash never leaves half of it; after a failed write the next call tries
@@ -119,20 +248,23 @@ impl SaveFile {
             goal,
             progress,
             goals,
+            trip,
         } = walker.kept();
         self.save = Save {
-            money: self.save.money,
             position: Some(position),
             goal,
             progress,
             goals,
+            trip,
+            // What only the save has.
+            money: self.save.money,
+            cart: std::mem::take(&mut self.save.cart),
+            owned: std::mem::take(&mut self.save.owned),
         };
         if !self.writes || self.save == self.saved {
             return true;
         }
-        let temporary = self.path.with_extension("json.tmp");
-        let written = std::fs::write(&temporary, save_json(&self.save))
-            .and_then(|()| std::fs::rename(&temporary, &self.path));
+        let written = data_file::save(&self.path, &save_json(&self.save));
         match &written {
             Ok(()) => self.saved = self.save.clone(),
             Err(error) => eprintln!("could not save {}: {error}", self.path.display()),
@@ -159,9 +291,10 @@ impl SaveFile {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use osm_walker::cell::node_id;
-    use osm_walker::graph::StreetGraph;
-    use osm_walker::pathfind::CellState;
+    use crate::cell::node_id;
+    use crate::graph::StreetGraph;
+    use crate::items::{Item, Modifier};
+    use crate::pathfind::CellState;
 
     /// 9253 * 4096 + 7, 6039 * 4096 + 9 on the node grid, in central Sofia.
     const GOAL: NodeId = 162_780_527_558_488_073;
@@ -181,7 +314,31 @@ mod tests {
             goal: Some(GOAL),
             progress: 0.375,
             goals: 12,
+            ..Save::default()
         }
+    }
+
+    fn save_text(save: &Save) -> String {
+        serde_json::to_string_pretty(&save_json(save)).unwrap() + "\n"
+    }
+
+    const SHOES: ItemId = ItemId(1);
+    const MAP: ItemId = ItemId(2);
+    const OLD: ItemId = ItemId(3);
+
+    /// Shoes for 50 and a map for 20 on sale; the old item for 5 no longer is.
+    fn stock() -> Items {
+        let item = |price, sold, modifier| Item {
+            name: "x".to_string(),
+            price,
+            sold,
+            modifiers: vec![modifier],
+        };
+        Items::from([
+            (SHOES, item(50, true, Modifier::EarnMore(5))),
+            (MAP, item(20, true, Modifier::EarnTimes(1.5))),
+            (OLD, item(5, false, Modifier::EarnMore(1))),
+        ])
     }
 
     /// Latitude and longitude lose the last bits of a world fraction (well under a millimetre).
@@ -191,6 +348,8 @@ mod tests {
             (want.money, want.goal, want.goals)
         );
         assert_eq!(got.progress, want.progress);
+        assert_eq!((&got.cart, &got.owned), (&want.cart, &want.owned));
+        assert_eq!(got.trip, want.trip);
         assert_eq!(got.position.is_some(), want.position.is_some());
         if let (Some(got), Some(want)) = (got.position, want.position) {
             let off = (got.0 - want.0).hypot(got.1 - want.1);
@@ -200,18 +359,29 @@ mod tests {
 
     #[test]
     fn save_round_trips_with_every_key() {
-        let empty = "{\n  \"goal\": null,\n  \"goals\": 12,\n  \"money\": 120,\n  \"position\": null,\n  \
-                     \"progress\": 0.0\n}\n";
-        assert_eq!(save_json(&money(120)), empty);
+        let empty = "{\n  \"cart\": [],\n  \"goal\": null,\n  \"goals\": 12,\n  \"money\": 120,\n  \
+                     \"owned\": {},\n  \"position\": null,\n  \"progress\": 0.0,\n  \"trip\": null\n}\n";
+        assert_eq!(save_text(&money(120)), empty);
         assert_eq!(parse_save(empty), money(120));
 
-        let text = save_json(&sofia());
+        let text = save_text(&sofia());
         let json: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(json["goal"], GOAL);
         assert_eq!(json["progress"], 0.375);
         let degrees = |i: usize| json["position"][i].as_f64().unwrap();
         assert!((degrees(0) - 42.6977).abs() < 1e-9 && (degrees(1) - 23.3219).abs() < 1e-9);
         assert_same(&parse_save(&text), &sofia());
+
+        for trip in [Trip::None, Trip::Queued, Trip::Going] {
+            let entry = |item, paid| CartEntry { item, paid };
+            let full = Save {
+                cart: vec![entry(MAP, 20), entry(SHOES, 45), entry(MAP, 25)],
+                owned: BTreeMap::from([(OLD, 2), (ItemId(1_735_689_600_000), 1)]),
+                trip,
+                ..sofia()
+            };
+            assert_same(&parse_save(&save_text(&full)), &full);
+        }
     }
 
     #[test]
@@ -265,16 +435,77 @@ mod tests {
             let text = format!(r#"{{"money":120,"progress":{bad}}}"#);
             assert_eq!(parse_save(&text), money(120), "{bad}");
         }
+        for bad in [
+            r#""cart":[{"item":1}]"#,
+            r#""cart":{"item":1,"paid":5}"#,
+            r#""owned":{"x":1}"#,
+            r#""owned":{"1":-1}"#,
+            r#""trip":"flying""#,
+        ] {
+            let text = format!(r#"{{"money":120,{bad}}}"#);
+            assert_eq!(parse_save(&text), money(120), "{bad}");
+        }
     }
 
     #[test]
-    fn earn_adds_ten_and_saturates() {
+    fn a_goal_earns_ten_and_what_his_items_add() {
+        let items = stock();
         let mut save = money(120);
-        save.earn();
-        assert_eq!(save.money, 130);
-        let mut rich = money(u64::MAX - 3);
-        rich.earn();
-        assert_eq!(rich.money, u64::MAX);
+        assert_eq!((save.earn(&items), save.money), (10, 130));
+        // An owned item works after it is no longer sold, and one that is gone does nothing.
+        save.owned = BTreeMap::from([(SHOES, 2), (MAP, 1), (OLD, 1), (ItemId(99), 7)]);
+        assert_eq!(save.earnings(&items), 32); // (10 + 2 * 5 + 1) * 1.5
+        assert_eq!((save.earn(&items), save.money), (32, 162));
+        save.money = u64::MAX - 3;
+        save.earn(&items);
+        assert_eq!(save.money, u64::MAX);
+    }
+
+    #[test]
+    fn the_cart_takes_the_money_and_gives_back_what_was_paid() {
+        let mut items = stock();
+        let mut walker = Walker::new(GOAL);
+        let mut save = money(75);
+        assert_eq!(save.affordable(&items), 2);
+        assert!(save.add_to_cart(&items, SHOES) && save.add_to_cart(&items, MAP));
+        assert_eq!((save.money, save.affordable(&items)), (5, 0));
+        for refused in [MAP, OLD, ItemId(99)] {
+            assert!(!save.add_to_cart(&items, refused), "{refused:?}");
+        }
+        assert_eq!((save.money, save.cart.len()), (5, 2));
+
+        // The price changed since; the last removal cancels the trip.
+        items.get_mut(&SHOES).unwrap().price = 500;
+        walker.queue_trip();
+        save.remove_from_cart(0, &mut walker);
+        assert_eq!((save.money, walker.trip()), (55, Trip::Queued));
+        save.remove_from_cart(0, &mut walker);
+        assert_eq!((save.money, walker.trip()), (75, Trip::None));
+
+        items = stock();
+        for _ in 0..3 {
+            assert!(save.add_to_cart(&items, MAP));
+        }
+        save.receive_cart();
+        assert!(save.cart.is_empty());
+        assert_eq!((save.money, &save.owned), (15, &BTreeMap::from([(MAP, 3)])));
+    }
+
+    #[test]
+    fn items_that_no_longer_exist_are_refunded_on_load() {
+        let mut items = stock();
+        let mut save = money(70);
+        assert!(save.add_to_cart(&items, SHOES) && save.add_to_cart(&items, MAP));
+        save.owned.insert(SHOES, 1);
+        save.trip = Trip::Queued;
+        items.remove(&SHOES);
+        save.refund_missing(&items);
+        assert_eq!((save.money, save.trip), (50, Trip::Queued));
+        assert_eq!(save.cart.len(), 1);
+        items.clear();
+        save.refund_missing(&items);
+        assert_eq!((save.money, save.trip), (70, Trip::None));
+        assert_eq!(save.owned, BTreeMap::from([(SHOES, 1)]));
     }
 
     #[test]
@@ -290,28 +521,40 @@ mod tests {
             money,
             position: Some(node_world(node)),
             goal,
-            progress: 0.0,
-            goals: 0,
+            ..Save::default()
         };
 
         let mut file = SaveFile::load(&path, true);
-        file.save.earn();
+        file.save.earn(&Items::new());
         assert!(file.store(&walker), "written");
-        assert_eq!(read(), Some(save_json(&at(10, None))));
+        assert_eq!(read(), Some(save_text(&at(10, None))));
         // The goal alone changed: money and position are written with it.
         let state = |_| CellState::NotRequested;
         walker.update(&StreetGraph::default(), state, 0.0, |_, _| Some(GOAL));
         file.store(&walker);
-        assert_eq!(read(), Some(save_json(&at(10, Some(GOAL)))));
+        assert_eq!(read(), Some(save_text(&at(10, Some(GOAL)))));
         assert_same(&SaveFile::load(&path, true).save, &at(10, Some(GOAL)));
         std::fs::remove_file(&path).unwrap();
         assert!(file.store(&walker), "unchanged");
         assert_eq!(read(), None, "an unchanged save was written again");
+        // The cart and the queued trip are written too, and the cart stays in the save.
+        let (items, mut shopper) = (stock(), Walker::new(node));
+        file.save.money = 50;
+        assert!(file.save.add_to_cart(&items, SHOES));
+        file.save.owned.insert(MAP, 1);
+        shopper.queue_trip();
+        for _ in 0..2 {
+            assert!(file.store(&shopper));
+            let loaded = SaveFile::load(&path, true).save;
+            assert_eq!((loaded.cart.len(), loaded.owned.len()), (1, 1));
+            assert_eq!((loaded.money, loaded.trip), (0, Trip::Queued));
+        }
+        std::fs::remove_file(&path).unwrap();
         let left: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
         assert!(left.is_empty(), "files left behind: {left:?}");
 
         let mut file = SaveFile::load(&path, false);
-        file.save.earn();
+        file.save.earn(&Items::new());
         assert!(file.store(&walker), "read-only");
         assert_eq!(read(), None, "a read-only save was written");
 
@@ -321,7 +564,7 @@ mod tests {
         assert!(!file.store(&walker), "failed");
         std::fs::remove_dir(&path).unwrap();
         assert!(file.store(&walker), "tried again");
-        assert_eq!(read(), Some(save_json(&at(0, Some(GOAL)))));
+        assert_eq!(read(), Some(save_text(&at(0, Some(GOAL)))));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -332,7 +575,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(SAVE_PATH);
-        std::fs::write(&path, save_json(&sofia())).unwrap();
+        std::fs::write(&path, save_text(&sofia())).unwrap();
 
         assert!(SaveFile::load(&path, false).reset(), "read-only");
         assert!(path.exists(), "a read-only save was deleted");

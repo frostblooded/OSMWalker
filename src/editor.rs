@@ -1,10 +1,10 @@
 //! The editor, `cargo run editor`: the game's map with a property panel on its right. In
 //! Areas mode every area has a colour of its own, clicks and a box select areas, and the panel
-//! (`editor_panel`) edits them. Every edit is saved at once to `conditions::path()`, which the game
-//! reads.
+//! (`editor_panel`) edits them. In Shops mode the panel edits the shops and items, and a click places
+//! a shop. Every edit is saved at once to the files that the game reads.
 
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use macroquad::prelude::*;
@@ -15,13 +15,15 @@ use osm_walker::fetch::TileFetcher;
 use osm_walker::graph::StreetGraph;
 #[cfg(debug_assertions)]
 use osm_walker::hover::hit_test;
+use osm_walker::items::{self, Item, Items, Modifier};
 use osm_walker::labels::{self, Placement};
+use osm_walker::shops::{self, Shop, Shops};
 use osm_walker::style::{self, hex};
 use osm_walker::{TILE_SIZE, TileId, View, world_fraction};
 
 use crate::area_edits::AreaEdits;
 use crate::area_map::{self, AreaMap};
-use crate::editor_panel::{Field, Keys, Mode, Panel};
+use crate::editor_panel::{Field, Fold, Keys, Mode, Panel, Paths};
 use crate::label_draw::{self, LabelFont};
 use crate::render::{self, ReadyTile, TileTransform};
 use crate::ui;
@@ -33,13 +35,16 @@ use crate::{
 use crate::{cell_state, debug_ui, graph_overlay, load, tile_overlay};
 
 pub const WINDOW: (f32, f32) = (1280.0, 720.0);
-/// With `SMOKE_ENV`, what the shot shows: `areas`, `dropdown` (the open Mode list), `all` areas
-/// selected, or the keys of the areas to select with `+` between them (a child's selects its
-/// parent), then any of `;into` (the open list of Merge into), `;folded` (Conditions), `;unfolded`
-/// (every value of every row), `;type=<element>` or `;type=name` (typing there), `;select=` the same (with its text selected),
-/// `;box=<x>,<y>` (a selection box from there to the mouse), `;mouse=<x>,<y>`, `;scroll=<px>`,
-/// `;w=<panel width>`, `;z=<zoom>`, `;at=<lat>,<lon>`, `;debug=<debug page>`; `none` or nothing
-/// for mode None.
+/// With `SMOKE_ENV`, what the shot shows: `areas`, `shops` (samples, not the files' own), `dropdown`
+/// (the open Mode list), `all` areas selected, or the keys of the areas to select with `+` between
+/// them (a child's selects its parent), then any of `;into` (the open list of Merge into),
+/// `;folded` (Conditions), `;unfolded` (every value of every row), `;type=<element>`, `;type=name`
+/// or `;type=item` (typing there; the item is the first), `;select=` the same (with its text
+/// selected), `;box=<x>,<y>` (a selection box from there to the mouse), `;mouse=<x>,<y>`,
+/// `;scroll=<px>`, `;w=<panel width>`, `;z=<zoom>`, `;at=<lat>,<lon>`, `;debug=<debug page>`,
+/// `;pages` (the open list of debug pages). After `shops`, which count from 0: `;item=<item>`
+/// (open), `;types=<item>` (the open list of its first modifier's types), `;placing=<shop>`. `none`
+/// or nothing is for mode None.
 const SHOT_ENV: &str = "OSM_WALKER_EDITOR_SHOT";
 const START_ZOOM: f64 = 12.0;
 const PANEL_W: f32 = 300.0;
@@ -50,6 +55,46 @@ const MIN_MAP_W: f32 = 324.0;
 /// Whether the app was started as `osm_walker editor`.
 pub fn is_wanted() -> bool {
     std::env::args().nth(1).is_some_and(|arg| arg == "editor")
+}
+
+/// The shops and items of a shot; the last shop has no position, one item is not sold, and the last
+/// has a name too long for its row.
+fn samples() -> (Shops, Items) {
+    let positions = [
+        Some((42.67482, 23.29933)),
+        Some((42.66857, 23.28871)),
+        Some((42.67482, 23.32209)),
+        None,
+    ];
+    let shops = positions.map(|position| Shop { position });
+    let items = [
+        ("Walking shoes", 50, vec![Modifier::EarnMore(5)]),
+        ("Thermos", 120, vec![Modifier::EarnMore(10)]),
+        ("Backpack", 300, vec![Modifier::EarnMore(20)]),
+        ("Rain jacket", 480, vec![Modifier::EarnMore(30)]),
+        ("Silver compass", 900, vec![Modifier::EarnTimes(1.5)]),
+        (
+            "Bicycle",
+            2500,
+            vec![Modifier::EarnMore(50), Modifier::EarnTimes(2.0)],
+        ),
+        ("Old umbrella", 5, vec![]),
+        (
+            "Waterproof jacket with a detachable hood",
+            12500,
+            vec![Modifier::EarnMore(80)],
+        ),
+    ]
+    .map(|(name, price, modifiers)| Item {
+        name: name.to_string(),
+        price,
+        sold: price != 5,
+        modifiers,
+    });
+    (
+        (0..).map(shops::ShopId).zip(shops).collect(),
+        (0..).map(items::ItemId).zip(items).collect(),
+    )
 }
 
 /// A left press on the map that is still down.
@@ -121,11 +166,24 @@ impl Splitter {
 
 pub async fn run() {
     prevent_quit();
-    let path = conditions::path();
-    // Going on with a broken file would overwrite it with the next edit.
-    let properties = conditions::load(&path)
-        .unwrap_or_else(|error| fail(&format!("{}: {error}", path.display())));
-    let mut panel = Panel::new(properties, path);
+    /// Going on with a broken file would overwrite it with the next edit.
+    fn read<T>(path: &Path, load: fn(&Path) -> Result<T, String>) -> T {
+        load(path).unwrap_or_else(|error| fail(&format!("{}: {error}", path.display())))
+    }
+    let paths = Paths {
+        areas: conditions::path(),
+        shops: shops::path(),
+        items: items::path(),
+    };
+    let properties = read(&paths.areas, conditions::load);
+    let mut shops = read(&paths.shops, shops::load);
+    let mut items = read(&paths.items, items::load);
+    let smoke = std::env::var(SMOKE_ENV).ok();
+    let shot = std::env::var(SHOT_ENV).ok().filter(|_| smoke.is_some());
+    if shot.as_ref().is_some_and(|shot| shot.starts_with("shops")) {
+        (shops, items) = samples();
+    }
+    let mut panel = Panel::new(properties, shops, items, paths);
     let mut splitter = Splitter {
         panel_w: PANEL_W,
         grab: None,
@@ -136,9 +194,8 @@ pub async fn run() {
     let mut start_zoom = START_ZOOM;
     let mut start = (START_LAT, START_LON);
     #[cfg(debug_assertions)]
-    let mut page = None;
-    let smoke = std::env::var(SMOKE_ENV).ok();
-    if let Some(shot) = std::env::var(SHOT_ENV).ok().filter(|_| smoke.is_some()) {
+    let (mut page, mut pages) = (None, false);
+    if let Some(shot) = shot {
         panel.mode = Mode::Areas;
         for (i, part) in shot.split(';').enumerate() {
             let number = |s: &str| s.parse::<f32>().expect("a number");
@@ -157,10 +214,14 @@ pub async fn run() {
                     let (lat, lon) = at.split_once(',').expect("lat,lon");
                     start = (number(lat) as f64, number(lon) as f64);
                 }
+                Some(("item", i)) => panel.fold(Fold::Item(items::ItemId(number(i) as u64))),
+                Some(("types", i)) => panel.list_types(items::ItemId(number(i) as u64), 0),
+                Some(("placing", i)) => panel.placing = Some(shops::ShopId(number(i) as u64)),
                 Some(("z", zoom)) => start_zoom = number(zoom) as f64,
                 Some((how @ ("type" | "select"), field)) => {
                     let field = match field {
                         "name" => Field::Name,
+                        "item" => Field::ItemName(items::ItemId(0)),
                         row => Field::Row(number(row) as usize),
                     };
                     // Never blinks off in the shot.
@@ -171,9 +232,12 @@ pub async fn run() {
                 }
                 _ if part == "none" => panel.mode = Mode::None,
                 _ if part == "areas" => {}
+                _ if part == "shops" => panel.mode = Mode::Shops,
+                #[cfg(debug_assertions)]
+                _ if part == "pages" => pages = true,
                 _ if part == "dropdown" => panel.list_modes(),
                 _ if part == "into" => panel.list_into(),
-                _ if part == "folded" => panel.conditions_folded = true,
+                _ if part == "folded" => panel.fold(Fold::Conditions),
                 _ if part == "unfolded" => panel.unfold_all(),
                 _ if part == "all" => panel.select(AreaEdits::select_all),
                 _ if i == 0 => panel.select(|edits| {
@@ -205,6 +269,10 @@ pub async fn run() {
         if let Some(page) = page {
             ui.open_on(page);
             ui.settings.show_graph = page == debug_ui::Page::Graph;
+        }
+        ui.settings.show_shops = panel.mode == Mode::Shops;
+        if pages {
+            ui.list_pages();
         }
         (
             StreetGraph::default(),
@@ -256,11 +324,18 @@ pub async fn run() {
             erasing: erasing.into_iter().find(|&key| is_key_down(key)),
             ctrl,
         };
+        // The open list of debug pages keeps the mouse from everything else.
+        #[cfg(debug_assertions)]
+        let debug_covers = debug_ui.covers();
+        #[cfg(not(debug_assertions))]
+        let debug_covers = false;
+        #[cfg(debug_assertions)]
+        let placing_before = panel.placing;
         let boxing = press.as_ref().is_some_and(|press| press.boxes);
         if panel.keys(&keys, debug_keys, boxing, get_time()) {
             press = None;
         }
-        let free = press.is_none() && !panel.covers();
+        let free = press.is_none() && !panel.covers() && !debug_covers;
         let panel_w = splitter.step(mouse, pressed, free);
         // The splitter keeps the mouse from everything else.
         let mouse = if splitter.active { OFF_WINDOW } else { mouse };
@@ -278,7 +353,7 @@ pub async fn run() {
         #[cfg(not(debug_assertions))]
         let over_debug = false;
         let over_ui = over_debug || corners.attribution.contains(mouse);
-        let on_map = window.contains(mouse) && !panel.covers() && !over_ui;
+        let on_map = window.contains(mouse) && !panel.covers() && !debug_covers && !over_ui;
         #[cfg(debug_assertions)]
         let mut map_click = None;
 
@@ -319,9 +394,12 @@ pub async fn run() {
                 view.center.1 -= (mouse.y - last_mouse.y) as f64 / scale;
             }
             if !is_mouse_button_down(MouseButton::Left) && shot_box.is_none() {
-                #[cfg(debug_assertions)]
                 if !down.moved {
-                    map_click = Some(world);
+                    panel.place(world);
+                    #[cfg(debug_assertions)]
+                    {
+                        map_click = Some(world);
+                    }
                 }
                 if let Some((_, areas)) = boxed.take() {
                     panel.select(|edits| edits.add(&areas));
@@ -481,6 +559,19 @@ pub async fn run() {
             area_map.draw_labels(0, &drawn, screen, &font);
         }
         #[cfg(debug_assertions)]
+        let show_shops = debug_ui.settings.show_shops;
+        #[cfg(not(debug_assertions))]
+        let show_shops = panel.mode == Mode::Shops;
+        if show_shops {
+            let to_screen = |world| drawn.pixel(world, screen);
+            ui::draw_all_shops(
+                panel.edits.shops(),
+                |shop| panel.lights(shop),
+                to_screen,
+                &font,
+            );
+        }
+        #[cfg(debug_assertions)]
         {
             debug_ui.pick(map_click);
             let run = debug_ui.pathfind.run();
@@ -495,11 +586,11 @@ pub async fn run() {
         }
         #[cfg(debug_assertions)]
         let (busy, avoid) = (
-            hover_card.is_some() || debug_ui.pathfind.picking.is_some(),
+            hover_card.is_some() || debug_ui.pathfind.picking.is_some() || panel.placing.is_some(),
             debug_ui.rect,
         );
         #[cfg(not(debug_assertions))]
-        let (busy, avoid) = (false, Rect::default());
+        let (busy, avoid) = (panel.placing.is_some(), Rect::default());
         if let Some(area) = hovered.filter(|_| show_areas && !busy && press.is_none()) {
             area_map::draw_card(area, properties, mouse, map, avoid, &font);
         }
@@ -509,6 +600,7 @@ pub async fn run() {
         {
             debug_ui.closed_areas = area_map::closed_count(properties);
             debug_ui.areas = properties.tops().len();
+            debug_ui.count_shops(panel.edits.shops());
             let counts = if debug_ui.wants_tile_counts() {
                 tile_overlay::counts(&tiles, &graph, &drawn, screen)
             } else {
@@ -529,16 +621,32 @@ pub async fn run() {
             );
         }
         let area = Rect::new(map.x, 0.0, panel_w, map.y);
-        let input = ui::Input { mouse, pressed };
+        let (input, wheel) = if debug_covers {
+            (ui::NO_INPUT, 0.0)
+        } else {
+            (ui::Input { mouse, pressed }, wheel as f32)
+        };
         let measure = &font.measurer();
-        let tip = panel.show(area, Some(&font), measure, input, wheel as f32, get_time());
+        let tip = panel.show(area, Some(&font), measure, input, wheel, get_time());
         #[cfg(debug_assertions)]
         let tip = tip.or_else(|| debug_ui.tip.clone());
         #[cfg(debug_assertions)]
         match panel.picked.take() {
             Some(Mode::None) => debug_ui.hide_all(),
-            Some(Mode::Areas) => debug_ui.settings.show_areas = true,
+            Some(mode) => {
+                debug_ui.settings.show_areas = mode == Mode::Areas;
+                debug_ui.settings.show_shops = mode == Mode::Shops;
+            }
             None => {}
+        }
+        // One thing waits for a click on the map: the one that started last.
+        #[cfg(debug_assertions)]
+        if panel.placing.is_some() && debug_ui.pathfind.picking.is_some() {
+            if panel.placing == placing_before {
+                panel.placing = None;
+            } else {
+                debug_ui.pathfind.picking = None;
+            }
         }
         splitter.draw(map.x);
         let alpha = tip_fade.step(tip.as_ref().map(|tip| tip.label.as_str()), get_time());

@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use crate::areas::{AREAS, Area, index_of};
 use crate::cell::NodeId;
+use crate::data_file;
 use crate::graph::{closest_point, distance_m, node_world};
 
 /// What must be true for an area to open. A new type is a variant here plus its arms below.
@@ -135,13 +136,8 @@ impl AreaProperties {
 }
 
 /// `OSM_WALKER_CONDITIONS` names another file, for tests and screenshots.
-/// shortcut: read from the source tree, so the game only finds it on this PC; embed it or ship it
-/// next to the exe when the game is distributed.
 pub fn path() -> PathBuf {
-    if let Some(path) = std::env::var_os("OSM_WALKER_CONDITIONS") {
-        return path.into();
-    }
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/data/areas/properties.json")
+    data_file::path("OSM_WALKER_CONDITIONS", "areas/properties.json")
 }
 
 /// What a new condition starts as.
@@ -201,17 +197,8 @@ impl Condition {
     }
 }
 
-/// No file means nothing is set; a broken one is an error, so the editor never overwrites it.
 pub fn load(path: &Path) -> Result<AreaProperties, String> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(AreaProperties::default());
-        }
-        Err(error) => return Err(error.to_string()),
-    };
-    let file: BTreeMap<String, Value> =
-        serde_json::from_str(&text).map_err(|error| error.to_string())?;
+    let file = data_file::load(path)?;
     let mut all = AreaProperties::default();
     for (key, json) in &file {
         read(&mut all, key, json).ok_or_else(|| format!("bad properties for {key}: {json}"))?;
@@ -251,10 +238,9 @@ fn read(all: &mut AreaProperties, key: &str, json: &Value) -> Option<()> {
     Some(())
 }
 
-/// Replaces the file in one step, so a crash never leaves half of it.
 pub fn save(path: &Path, properties: &AreaProperties) -> std::io::Result<()> {
     let key = |&area: &usize| AREAS[area].key.as_str();
-    let json: BTreeMap<&str, Value> = properties
+    let json = properties
         .0
         .iter()
         .map(|(area, properties)| {
@@ -269,10 +255,7 @@ pub fn save(path: &Path, properties: &AreaProperties) -> std::io::Result<()> {
             (key(area), json)
         })
         .collect();
-    let text = serde_json::to_string_pretty(&json).expect("plain JSON") + "\n";
-    let temporary = path.with_extension("json.tmp");
-    std::fs::write(&temporary, text)?;
-    std::fs::rename(&temporary, path)
+    data_file::save(path, &json)
 }
 
 /// What is closed to the player, and how many goals he has reached.
@@ -320,14 +303,22 @@ impl Locks {
         if self.locked.is_empty() {
             return false;
         }
-        let find = || {
-            let world = node_world(node);
-            let mut locked = self.locked.iter();
-            let &(_, top) = locked.find(|(area, _)| area.contains(world))?;
-            Some(top)
-        };
+        let find = || self.locked_at(node_world(node));
         let area = *self.nodes.borrow_mut().entry(node).or_insert_with(find);
         area.is_some_and(|top| self.properties.is_closed(top, self.goals()))
+    }
+
+    /// `is_closed` for any point.
+    pub fn is_closed_at(&self, world: (f64, f64)) -> bool {
+        let area = self.locked_at(world);
+        area.is_some_and(|top| self.properties.is_closed(top, self.goals()))
+    }
+
+    /// The top area with a condition at `world`.
+    fn locked_at(&self, world: (f64, f64)) -> Option<usize> {
+        let mut locked = self.locked.iter();
+        let &(_, top) = locked.find(|(area, _)| area.contains(world))?;
+        Some(top)
     }
 
     /// The point of the open areas nearest to `world`: `world` itself in an open one, else on the

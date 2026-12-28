@@ -14,11 +14,12 @@ How to place and style UI in OSM Walker. Every UI change follows these (CLAUDE.m
 
 The app is one 800x600 (logical pixels) macroquad window (resizable). Everything that is not the map is chrome:
 
-- **The bar**: top centre. The money, the goal with its distance, time and progress, and the game's only player-facing controls: Follow and Path.
+- **The bar**: top centre. The money, the goal with its distance, time and progress, and the game's only player-facing controls: Shop, Follow and Path. Shop is bigger and filled, because it is core to the game.
 - **Corner chrome**: one line bottom right with FPS, zoom and the attribution. Quiet, never competing with the bar.
-- **Map marks**: the player marker, the walk route, and the goal ring or its edge marker. They sit on the map and must read on every Carto colour (roads, parks, water, buildings) at every zoom.
+- **Shop card**: under the bar's left end, only while the player has it open. The game goes on behind it.
+- **Map marks**: the player marker, the walk route, the goal ring or its edge marker, and the shops in open areas. They sit on the map and must read on every Carto colour (roads, parks, water, buildings) at every zoom.
 - **Debug window**: debug builds only, top right, behind the "Debug" button. A tool for the maintainer; dense is fine, but it follows the same system.
-- **Esc menu**: window centre, only while open. The one surface that may dim the map, because the game is paused. Only it and the loading screen may cover the player.
+- **Esc menu**: window centre, only while open. The one surface that may dim the map, because the game is paused. Only it, the loading screen and, in a small window, the shop card may cover the player.
 - **Loading screen**: the whole window at startup, until the player has spawned and the map around him is ready. No other chrome shows with it. It is opaque except in its 200 ms fade.
 - **Editor** (`cargo run editor`): the map left, the property panel right. The Debug button and the bottom line sit at the map's right edge, not the window's. Its parts are in `docs/editor-design-system.md`.
 
@@ -28,14 +29,14 @@ Map labels slide under the chrome, like roads and buildings; never hide a label 
 
 - The map is the main task. Chrome takes the least room that still reads at a glance.
 - At most three type sizes across all chrome. Rank with colour and weight, not more sizes.
-- At most one prominent (filled) control in view. Everything else is quiet.
+- At most one prominent (filled) control in view. Everything else is quiet. In the game it is the Shop button; while the shop card is open the button is only tinted and the card's "Go to shop after this goal" is the filled one. The Esc menu dims both.
 - Status (goal, distance, searching) is a compact line or chip next to what it describes, never a full-width block.
 
 ## Grouping and placement
 
-- Put a control next to the thing it acts on. Walk status (money, goal, distance) and the controls that change the map view (Follow, Path) share the bar, status left, controls right; debug controls go in the debug window (never loose on the map).
+- Put a control next to the thing it acts on. Walk status (money, goal, distance) and the controls that change the map view (Follow, Path) share the bar: the Shop button first, next to the money it spends, then the status, and the view controls right; debug controls go in the debug window (never loose on the map).
 - Group with space first. Use a surface (card) only when space cannot separate a group from the map, which over a busy map is usually needed for text: a solid surface keeps text legible.
-- Places have fixed jobs: top centre the bar, top right Debug, bottom right FPS, zoom and attribution. The left side and the bottom left belong to the map. Keep each element in the same place whatever state the game is in, so the eye learns it. One exception: the goal's left edge shifts when the money gains a digit or the save warning shows.
+- Places have fixed jobs: top centre the bar, top right Debug, bottom right FPS, zoom and attribution. The left side and the bottom left belong to the map, except the shop card while it is open. Keep each element in the same place whatever state the game is in, so the eye learns it. One exception: the goal's left edge shifts when the money gains a digit or the save warning shows.
 - Within a row, the primary group starts at the left, utilities end at the right.
 
 ## Icons and labels
@@ -50,7 +51,7 @@ Map labels slide under the chrome, like roads and buildings; never hide a label 
 
 - Chrome fits on one row per place. Only the bar may take a second row: for a moment on arrival, and always in a narrow window.
 - Never give a single control its own row or box when it can join a neighbour.
-- Show a control only when it applies. The bar's Follow and Path are the exception: they stay, so they never move under the mouse.
+- Show a control only when it applies. The bar's Shop, Follow and Path are the exception: they stay, so they never move under the mouse. So is the shop card's trip button, which is disabled while the cart is empty.
 - Shorten text: drop words the context gives.
 
 ## Spacing and size

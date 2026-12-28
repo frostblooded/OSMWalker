@@ -286,7 +286,7 @@ impl AreaMap {
     }
 }
 
-const HALO: [Vec2; 8] = [
+pub const HALO: [Vec2; 8] = [
     vec2(-2.0, 0.0),
     vec2(2.0, 0.0),
     vec2(0.0, -2.0),

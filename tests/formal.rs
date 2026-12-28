@@ -12,7 +12,8 @@ use osm_walker::pathfind::{CellState, PathSettings, run_pathfind};
 use osm_walker::route::{
     MAX_SEARCH_NODES, Path, Snap, Stop, find_path, find_path_avoiding, snap, snap_cells,
 };
-use osm_walker::walker::{self, State, Walker};
+use osm_walker::shops::{Shop, ShopId, Shops};
+use osm_walker::walker::{self, Arrival, State, Trip, Walker};
 use osm_walker::{TileId, world_fraction, world_lat_lon};
 
 /// The corner shared by the 2x2 block NW, NE, SW, SE, in world grid units.
@@ -838,7 +839,11 @@ fn walk_branch(
             }
         });
         // He arrives (and earns) exactly when a walk ends in a pick.
-        assert_eq!(walker.arrived, was_walking && picked == 1, "{ctx}");
+        assert_eq!(
+            walker.arrived.is_some(),
+            was_walking && picked == 1,
+            "{ctx}"
+        );
         // Walking, he only asks for the cells near his goal that name it, each once.
         let naming = matches!(walker.state, State::Walking { .. });
         for &t in &requested {
@@ -1163,6 +1168,113 @@ fn the_walker_drops_a_goal_over_the_search_budget() {
     );
 }
 
+/// A queued trip with every way its tiles may load: he reaches the shop or picks another goal, with
+/// the trip still queued, and never stands still for good. Without a failed tile he gets there
+/// exactly when the whole map has a route.
+#[test]
+fn a_queued_trip_reaches_the_shop_or_stays_queued() {
+    let begin = Instant::now();
+    let (mut branches, mut reached, mut unreachable, mut gave_up) = (0, 0, 0, 0);
+    for (name, world) in worlds() {
+        let whole = part_loaded(&world, 15);
+        let world_of = |(x, y)| node_world(node_id(x, y));
+        let shop = world_of((X + 210, Y + 110));
+        let off = |n: &NodeId| distance_m(node_world(*n), shop);
+        let mut near = whole.nodes_within(shop, walker::SHOP_RADIUS_M);
+        near.sort_by(|a, b| off(a).total_cmp(&off(b)));
+        let part = walker::largest_part(&whole, &near, &Default::default());
+        let target = near.into_iter().find(|n| part.contains(n)).unwrap();
+        let (lat, lon) = world_lat_lon(shop);
+        let shops = Shops::from([(
+            ShopId(1),
+            Shop {
+                position: Some((lat, lon)),
+            },
+        )]);
+        for mask in 1..16 {
+            let mut starts: Vec<NodeId> = part_loaded(&world, mask).nodes().collect();
+            starts.retain(|&n| walker::walkable(&whole, n));
+            starts.sort_unstable();
+            for start in starts {
+                let has_route = run_pathfind(
+                    &whole,
+                    &PathSettings {
+                        snap_m: walker::SNAP_M,
+                        filter: walker::filter(),
+                        tile_limit: 0,
+                    },
+                    [Some(node_world(start)), Some(node_world(target))],
+                )
+                .path
+                .is_some_and(|path| path.stop == Stop::Arrived);
+                let mut choices = Choices::default();
+                loop {
+                    let mut graph = part_loaded(&world, mask);
+                    let mut tiles: HashMap<TileId, CellState> = HashMap::new();
+                    let mut any_failed = false;
+                    let mut walker = Walker::new(start);
+                    walker.set_shops(&shops, Trip::Queued);
+                    let mut picked = false;
+                    for frame in 0.. {
+                        let ctx = format!("{name}, {mask:04b}, {start}, {:?}", choices.taken);
+                        assert!(frame < 60, "never done: {ctx}");
+                        let state = |t| {
+                            if graph.has_cell(t) {
+                                CellState::InGraph
+                            } else {
+                                *tiles.get(&t).unwrap_or(&CellState::NotRequested)
+                            }
+                        };
+                        let fetch = walker.update(&graph, state, 1.7, |_, _| {
+                            picked = true;
+                            None
+                        });
+                        assert!(fetch.iter().all(|&t| !graph.has_cell(t)), "{ctx}");
+                        if walker.arrived.is_some() {
+                            assert_eq!(walker.arrived, Some(Arrival::Shop), "{ctx}");
+                            assert_eq!((walker.trip(), walker.locks.goals()), (Trip::None, 0));
+                            assert!(off(&walker.at) <= walker::SHOP_RADIUS_M, "{ctx}");
+                            assert!(any_failed || walker.at == target, "{ctx}");
+                            assert!(any_failed || has_route, "{ctx}");
+                            reached += 1;
+                            break;
+                        }
+                        if picked {
+                            assert_eq!(walker.trip(), Trip::Queued, "{ctx}");
+                            assert!(any_failed || !has_route, "gave up: {ctx}");
+                            if any_failed {
+                                gave_up += 1;
+                            } else {
+                                unreachable += 1;
+                            }
+                            break;
+                        }
+                        // Each arrives or fails by the next frame.
+                        for tile in fetch {
+                            if choices.choose(2) == 0 {
+                                graph.add_cell(cell_of(&world, tile));
+                            } else {
+                                any_failed = true;
+                                tiles.insert(tile, CellState::Failed);
+                            }
+                        }
+                    }
+                    branches += 1;
+                    if !choices.next() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    assert!(reached > 0 && unreachable > 0 && gave_up > 0);
+    println!(
+        "a_queued_trip_reaches_the_shop_or_stays_queued: {branches} branches, {reached} reached, \
+         {unreachable} with no route, {gave_up} given up after a failed tile, in {:.2?}",
+        begin.elapsed()
+    );
+}
+
 // ---------------------------------------------------------------------------------------------
 // P4: resuming from a save goes on as if the app was never closed.
 
@@ -1246,7 +1358,7 @@ fn a_resumed_walk_ends_as_the_saved_one_would() {
                     walks += 1;
                     // Where he was and how far he had to go: while searching, then each frame.
                     let mut saves = vec![(searching, walker.remaining_m().unwrap())];
-                    while !walker.arrived {
+                    while walker.arrived.is_none() {
                         saves.push((walker.position(), walker.remaining_m().unwrap()));
                         frame(&mut walker, &mut graph, &world, DT, None);
                     }
@@ -1288,7 +1400,7 @@ fn a_resumed_walk_ends_as_the_saved_one_would() {
                                 assert!(now >= left - off_by - MM, "{now} m: {ctx}");
                                 partly += 1;
                             }
-                            while !resumed.arrived {
+                            while resumed.arrived.is_none() {
                                 frame(&mut resumed, &mut graph, &world, DT, None);
                                 let next = resumed.remaining_m().unwrap_or(0.0);
                                 assert!((now - next - 17.0).abs() < 1e-6 || next == 0.0, "{ctx}");

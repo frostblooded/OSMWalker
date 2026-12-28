@@ -4,13 +4,17 @@
 pub mod areas;
 pub mod cell;
 pub mod conditions;
+pub mod data_file;
 pub mod fetch;
 pub mod graph;
 pub mod hover;
+pub mod items;
 pub mod labels;
 pub mod mesh;
 pub mod pathfind;
 pub mod route;
+pub mod save;
+pub mod shops;
 pub mod style;
 pub mod tile;
 pub mod walker;

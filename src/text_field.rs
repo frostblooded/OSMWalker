@@ -14,7 +14,7 @@ pub struct TextField {
     /// All of the text is selected: what is typed replaces it.
     pub all: bool,
     limit: usize,
-    accepts: fn(char) -> bool,
+    accepts: fn(&[char], char) -> bool,
     /// When something last changed: the caret blinks from there, so it shows while typing.
     moved: f64,
     /// The erasing key that is held and when it next repeats.
@@ -22,8 +22,8 @@ pub struct TextField {
 }
 
 impl TextField {
-    /// Starts with the caret at the end. `accepts` says which characters can be typed.
-    pub fn new(text: &str, limit: usize, accepts: fn(char) -> bool, now: f64) -> Self {
+    /// Starts with the caret at the end. `accepts` says which characters can be typed into a text.
+    pub fn new(text: &str, limit: usize, accepts: fn(&[char], char) -> bool, now: f64) -> Self {
         let chars: Vec<char> = text.chars().collect();
         TextField {
             caret: chars.len(),
@@ -64,7 +64,8 @@ impl TextField {
             self.moved = now;
         }
         for &c in typed {
-            if (self.accepts)(c) {
+            let kept: &[char] = if self.all { &[] } else { &self.chars };
+            if (self.accepts)(kept, c) {
                 self.insert(c);
             }
         }
@@ -135,7 +136,7 @@ mod tests {
     use crate::label_draw::is_common;
 
     fn field(text: &str) -> TextField {
-        TextField::new(text, 6, is_common, 0.0)
+        TextField::new(text, 6, |_, c| is_common(c), 0.0)
     }
 
     fn press(field: &mut TextField, keys: &[KeyCode]) {

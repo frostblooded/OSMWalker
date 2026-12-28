@@ -19,7 +19,7 @@ The look and parts of the editor (`cargo run editor`, `src/editor.rs`; the panel
 
 ## Panel
 
-12 padding. From the top: the Mode row, a divider at y 52, the Name row or the title, then the properties from y 100. Properties that don't fit scroll together, with a 4 px `SWITCH_OFF` thumb. The save line is fixed at the bottom, 12 from the edge.
+12 padding. From the top: the Mode row, a divider at y 52, the Name row or the title, then the properties from y 100. Mode Shops has no title, and its properties start at y 64. Properties that don't fit scroll together, with a 4 px `SWITCH_OFF` thumb. The save line is fixed at the bottom, 12 from the edge.
 
 | State | Shows |
 |---|---|
@@ -27,6 +27,7 @@ The look and parts of the editor (`cargo run editor`, `src/editor.rs`; the panel
 | Nothing selected | "Click an area", Body `TEXT_SUBTLE` |
 | One selected | Its Name row in the title's place, 8 under it its properties |
 | Several selected | "3 areas" (Title SemiBold) and a close icon button "Clear selection", then the properties of all of them |
+| Mode Shops | The Shops and Items arrays, 12 apart |
 | After a save | "Saved", Caption `TEXT_SUBTLE` |
 | Save failed | "Could not save", Body SemiBold, and a Secondary Retry button on the right |
 
@@ -36,12 +37,13 @@ The look and parts of the editor (`cargo run editor`, `src/editor.rs`; the panel
 
 **Value button** (`value_button`). A value that opens something. 28 high, `SURFACE`, 1 px `CONTROL_BORDER`, the control radius. The value on the left, 10 in, Body `TEXT`; a `TEXT_MUTED` icon on the right. Hovered: `TRACK`. Open dropdown: `ACCENT` border.
 
-**Dropdown.** A value button with a down chevron. Its list opens 4 under it, as wide, `SURFACE`, radius 8, a soft shadow, 4 padding, rows 28 high. The hovered row is `TRACK`; the chosen one is SemiBold with an `ACCENT` check. It shows at most 8 rows, then scrolls. A cut name shows in full in a tooltip, on the button and in the list. It lies over the panel, which ignores the mouse until the list closes. A press off the list or Esc only closes it.
+**Dropdown.** A value button with a down chevron. Its list opens 4 under it, as wide, `SURFACE`, radius 8, a soft shadow, 4 padding, rows 28 high. The hovered row is `TRACK`; the chosen one is SemiBold with an `ACCENT` check. It shows at most 8 rows, then scrolls. A cut name shows in full in a tooltip, on the button and in the list. It lies over the panel, which ignores the mouse until the list closes. A press off the list or Esc only closes it. The debug window's page dropdown is the same one.
 
 **Array.** Holds any kind of element. A property row whose value button says "Size N", with a right chevron (folded) or a down chevron (open). Open, 4 under it: a frame (1 px `HAIRLINE`, radius 8, 8 padding) with one row per element, 4 apart, and an "Add element" Secondary button over the whole width. A list filled elsewhere (Children) has no button, and its rows end in a split icon button.
 
 - Element row: the index from 0 (Caption `TEXT_SUBTLE`, 24 wide), the element's own content, a close icon button at the right with the tooltip "Remove element", or with several selected "Remove from all 3" or "Remove from 1 object".
 - An empty array shows only the button. A new element goes last, is scrolled into view and is ready to type in.
+- An element with properties of its own (an item) folds: a chevron after the index, its name and a short value. Open, its property rows stand under it, 4 apart, and 12 before the next element.
 
 **Several values.** With several areas selected, a property shows what all of them have, and an edit sets it for all of them.
 
@@ -56,15 +58,21 @@ The look and parts of the editor (`cargo run editor`, `src/editor.rs`; the panel
 
 **Condition** (an array element). The type's name (Body `TEXT`, cut with "…") and its values as number fields, 52 wide, right-aligned.
 
+**Shop** (an array element). The name of the area it stands in, "Outside the areas" or "No position", a pin icon button "Set position" and the close icon button. Pressed, the pin button is armed and the row says "Click on the map"; the next click there sets the position. Panning keeps it armed; Esc or the pin cancels. A new shop starts armed.
+
+**Item** (a folding array element). Its price or "Not sold" on its row; open, its Name, Price, "Sold in shops" switch and Modifiers.
+
+**Modifier** (an array element). A dropdown with its type, "+ per goal" or "× per goal", and its value as a number field.
+
 **Number field** (`Column::field`). The game's number field, with a text cursor:
 
 - A click puts the cursor at the nearest place between digits. It is solid right after typing or moving, then blinks once a second.
-- Digits go in at the cursor. In a new field with 0, 1 typed left of the 0 gives 10. Left, Right, Home, End, Backspace and Delete work as in any text field. At most 4 digits.
+- Digits go in at the cursor. In a new field with 0, 1 typed left of the 0 gives 10. Left, Right, Home, End, Backspace and Delete work as in any text field. At most 4 digits; a price takes 5, in a field 72 wide, and a multiplier takes a decimal point and 5 characters.
 - Enter or a press anywhere else saves; Esc or Ctrl+Z brings the old value back. Ctrl+A selects the text, and typing replaces it. Closing the window saves too. An empty field keeps the old value.
 
-**Text field.** The value of the Name row: 28 high, the text left-aligned 10 in, cut with "…" at rest. It has the keys of the number field, scrolls so that the cursor stays inside, and shows selected text on `ACCENT_TINT`. It takes at most 40 characters, only those the game's bar can draw. An empty name brings the built-in one back.
+**Text field.** The value of the Name row: 28 high, the text left-aligned 10 in, cut with "…" at rest. It has the keys of the number field, scrolls so that the cursor stays inside, and shows selected text on `ACCENT_TINT`. It takes at most 40 characters, only those the game's bar can draw. An area's empty name brings the built-in one back; an item keeps the old one.
 
-**Undo.** Ctrl+Z takes back the last edit (a value, an element, a name, a merge, a split) and brings back the selection from before it. Every step until the editor closes; no redo and no visible control.
+**Undo.** Ctrl+Z takes back the last edit (a value, an element, a name, a position, a merge, a split), in one order for all modes, and brings back the selection from before it. When the edit belongs to another mode, that mode opens. Every step until the editor closes; no redo and no visible control.
 
 **Buttons.** The panel uses only Secondary buttons and icon buttons: nothing in it is the one main action, and edits need no confirming.
 
@@ -75,7 +83,7 @@ Drawn by `src/area_map.rs`, in the editor and on the debug window's Areas page. 
 - **Tone:** each area has one of `AREA_COLORS`, never a neighbour's, over the map. A merged area is one area, in its parent's colour unless a neighbour has it; the others keep theirs. An area that is locked at the start is dark, an open one light. Every area has a thin border.
 - **Hovered and selected:** an `ACCENT` line on a white casing along the border; selected it is thicker, over an `ACCENT` tint. Several selected share one outline, and the borders between them stay thin.
 - **Name:** the largest that fits inside the area, on one line or two: Title Bold, Body SemiBold, then Caption SemiBold without its prefix ("ж.к.", "кв."). Open: `TEXT` on a white halo. Locked: white on a `TEXT` halo.
-- **Conditions under a locked area's name:** every one, never only the highest. With room: a heading "Unlock condition(s)" and a row each, "Goals completed 10". With less: a padlock and all numbers, "5 · 10 · 20", 6 to a line. With less still: the padlock alone. The hover card always has the list.
+- **Conditions under a locked area's name:** every one, never only the highest. With room: a heading "Unlock condition(s)" and a row each, "Goals completed 10". With less: a padlock and all numbers, "5 · 10 · 20", 6 to a line. With less still: the padlock alone. The hover card always has the list; it is hidden while a shop is being placed.
 - **No room for the name:** a padlock alone, inside its area, 2 px from locked labels and 16 px from open ones, or nothing.
 - Labels are placed once per zoom for the whole city, so panning never moves them.
 
@@ -84,4 +92,5 @@ Drawn by `src/area_map.rs`, in the editor and on the debug window's Areas page. 
 - **A property:** a `property_row` in `Panel::properties`, and its value in the class's `properties.json` (`assets/data/README.md`).
 - **A list:** a `property_row` with a `folding_button`, then a `frame` with one row per element.
 - **A condition type:** a variant of `Condition` in `src/conditions.rs` with its default, name and value.
-- **A mode:** a variant of `Mode`. The debug display it needs goes on the debug window, is turned on when the mode is picked, and mode None turns every debug display off.
+- **A modifier type:** the same, for what an item changes; its short name must fit the dropdown.
+- **A mode:** a variant of `Mode`. The debug display it needs goes on the debug window, is turned on when the mode is picked, the other modes' displays go off, and mode None turns every debug display off.

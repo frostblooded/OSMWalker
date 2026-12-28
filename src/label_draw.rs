@@ -118,7 +118,7 @@ impl LabelFont {
     }
 }
 
-const COMMON_EXTRA: &str = "„“”«»–—№·…©€";
+const COMMON_EXTRA: &str = "„“”«»–—№·…©€×";
 
 pub fn is_common(c: char) -> bool {
     matches!(c, ' '..='~' | '\u{400}'..='\u{45f}') || COMMON_EXTRA.contains(c)

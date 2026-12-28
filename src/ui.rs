@@ -5,11 +5,13 @@
 
 use macroquad::models::{Mesh, Vertex, draw_mesh};
 use macroquad::prelude::*;
+use osm_walker::shops::{ShopId, Shops};
 use osm_walker::style::{self, hex, rgba};
 
+use crate::area_map::HALO;
 use crate::label_draw::{LabelFont, Weight};
 use crate::menu::Menu;
-use crate::pixel;
+use crate::{OFF_WINDOW, pixel};
 
 /// The chrome's three type sizes.
 pub const TITLE: u16 = 17;
@@ -146,7 +148,7 @@ pub fn text_right(font: &LabelFont, s: &str, right: f32, centre_y: f32, look: Lo
     text(font, s, x, centre_y, look);
 }
 
-fn text_centred(font: &LabelFont, s: &str, r: Rect, look: Look) {
+pub fn text_centred(font: &LabelFont, s: &str, r: Rect, look: Look) {
     let x = r.x + (r.w - font.measure(s, look.0, look.1)) / 2.0;
     text(font, s, x, r.y + r.h / 2.0, look);
 }
@@ -228,12 +230,14 @@ pub enum ButtonKind {
     Primary,
     /// Waiting for a map click.
     Armed,
+    /// Never hovers, and a press on it does nothing.
+    Disabled,
 }
 
 impl ButtonKind {
     fn weight(self) -> Weight {
         match self {
-            ButtonKind::Primary => Weight::SemiBold,
+            ButtonKind::Primary | ButtonKind::Disabled => Weight::SemiBold,
             _ => Weight::Regular,
         }
     }
@@ -246,8 +250,12 @@ pub fn button_width(label: &str, kind: ButtonKind, measure: Measure) -> f32 {
 
 /// A rounded rect with a 1 px border.
 pub fn bordered(r: Rect, radius: f32, fill: Color, border: u32) {
+    bordered_in(r, radius, fill, hex(border));
+}
+
+pub fn bordered_in(r: Rect, radius: f32, fill: Color, border: Color) {
     let (r, line) = (pixel::round_rect(r), pixel::hairline());
-    rounded_rect(r, radius, hex(border));
+    rounded_rect(r, radius, border);
     rounded_rect(inset(r, line), radius - line, fill);
 }
 
@@ -259,6 +267,7 @@ pub fn button(font: &LabelFont, r: Rect, label: &str, kind: ButtonKind, hovered:
         (ButtonKind::Primary, false) => (ACCENT, ACCENT, SURFACE),
         (ButtonKind::Primary, true) => (ACCENT_STRONG, ACCENT_STRONG, SURFACE),
         (ButtonKind::Armed, _) => (ACCENT_TINT, ACCENT, ACCENT_STRONG),
+        (ButtonKind::Disabled, _) => (TRACK, TRACK, TEXT_SUBTLE),
     };
     bordered(r, CONTROL_RADIUS, hex(fill), border);
     text_centred(font, label, r, Look(BODY, kind.weight(), hex(ink)));
@@ -327,8 +336,8 @@ pub fn text_start(r: Rect, caret_x: f32) -> f32 {
     r.x + 10.0 - (caret_x - (r.w - 20.0)).max(0.0)
 }
 
-/// A field for text: left-aligned, cut with "…" at rest. Drawn outside of any `scissor`.
-pub fn text_field(font: &LabelFont, r: Rect, value: &str, caret: Option<Caret>) {
+/// A field for text: left-aligned, cut with "…" at rest. `cut` is the scissor that is on.
+pub fn text_field(font: &LabelFont, r: Rect, value: &str, caret: Option<Caret>, cut: Option<Rect>) {
     let width = |s: &str| font.measure(s, BODY, Weight::Regular);
     let (look, cy) = (body(style::TEXT), r.y + r.h / 2.0);
     let Some(Caret { at, shown, all }) = caret else {
@@ -347,7 +356,8 @@ pub fn text_field(font: &LabelFont, r: Rect, value: &str, caret: Option<Caret>) 
     let caret_x = width(&before);
     let x = text_start(r, caret_x);
     let clip = Rect::new(r.x + 9.0, r.y + 1.0, r.w - 18.0, r.h - 2.0);
-    scissor(Some(clip));
+    let clip = cut.map_or(Some(clip), |cut| cut.intersect(clip));
+    scissor(Some(clip.unwrap_or_default()));
     if all {
         selected_text(r, x, width(value));
     }
@@ -356,7 +366,7 @@ pub fn text_field(font: &LabelFont, r: Rect, value: &str, caret: Option<Caret>) 
         let c = pixel::round_rect(Rect::new(x + caret_x, r.y + 7.0, 1.0, 14.0));
         draw_rectangle(c.x, c.y, c.w, c.h, hex(style::TEXT));
     }
-    scissor(None);
+    scissor(cut);
 }
 
 /// A number field: right-aligned value, a caret when focused.
@@ -417,6 +427,10 @@ pub enum Icon {
     Split,
     /// A turning arrow.
     Reset,
+    /// A map pin, 10x14.
+    Pin,
+    /// A shopping cart, 14 wide.
+    Cart,
     /// A filled triangle with an exclamation mark, 16 wide.
     Warning,
 }
@@ -496,6 +510,22 @@ pub fn icon(icon: Icon, c: Vec2, color: Color) {
             line(-6.5, -1.0, -2.5, -1.0);
             line(-6.0, -1.0, -3.5, -3.5);
         }
+        Icon::Pin => {
+            // The stroke grows outwards, so this ring's centre line is at radius 4.4.
+            draw_arc(c.x, c.y - 2.0, 32, 3.65, 155.0, 1.5, 230.0, color);
+            line(-4.2, -0.3, 0.0, 6.6);
+            line(4.2, -0.3, 0.0, 6.6);
+            dot(0.0, -2.0, 1.5);
+        }
+        Icon::Cart => {
+            line(-7.0, -5.0, -4.6, -5.0);
+            line(-4.8, -5.4, -2.8, 2.5);
+            line(-3.0, 2.0, 5.2, 2.0);
+            line(5.0, 2.5, 6.6, -3.0);
+            line(-4.2, -3.0, 6.9, -3.0);
+            dot(-1.7, 5.0, 1.4);
+            dot(4.0, 5.0, 1.4);
+        }
         Icon::Warning => {
             let corners = [vec2(0.0, -5.0), vec2(6.5, 5.5), vec2(-6.5, 5.5)].map(|p| c + p);
             draw_triangle(corners[0], corners[1], corners[2], color);
@@ -509,6 +539,34 @@ pub fn icon(icon: Icon, c: Vec2, color: Color) {
             draw_circle(c.x, c.y + 4.25, 1.0, mark);
         }
     }
+}
+
+/// A shop front, 16 wide at `scale` 1.
+pub fn shop_icon(c: Vec2, color: Color, scale: f32) {
+    let at = |x: f32, y: f32| c + scale * vec2(x, y);
+    let line = |ax, ay, bx, by| {
+        let (a, b) = (at(ax, ay), at(bx, by));
+        draw_line(a.x, a.y, b.x, b.y, 1.0 + 0.5 * scale, color);
+    };
+    let (left, right) = (at(-8.0, -2.0), at(8.0, -2.0));
+    draw_triangle(at(-5.5, -7.0), at(5.5, -7.0), right, color);
+    draw_triangle(at(-5.5, -7.0), right, left, color);
+    for x in [-6.0, -2.0, 2.0, 6.0] {
+        // The lower half of a disc.
+        let rim = |i: usize| {
+            let out = 2.0 * Vec2::from_angle(i as f32 / 8.0 * std::f32::consts::PI);
+            at(x + out.x, out.y - 2.1)
+        };
+        for i in 0..8 {
+            draw_triangle(at(x, -2.1), rim(i), rim(i + 1), color);
+        }
+    }
+    line(-6.0, 0.0, -6.0, 7.0);
+    line(6.0, 0.0, 6.0, 7.0);
+    line(-6.75, 6.4, 6.75, 6.4);
+    line(-4.0, 4.4, -0.6, 4.4);
+    let door = at(1.0, 2.0);
+    draw_rectangle(door.x, door.y, 3.0 * scale, 4.5 * scale, color);
 }
 
 /// How far a movement is after the share `t` of its time: for things that appear or slide.
@@ -538,8 +596,8 @@ pub struct Tip {
 }
 
 impl Tip {
-    /// 4 under the icon button `r` that it names.
-    fn under(r: Rect, name: &str) -> Tip {
+    /// 4 under the control `r`.
+    pub fn under(r: Rect, name: &str) -> Tip {
         Tip {
             at: vec2(r.center().x, r.bottom() - 16.0),
             label: name.to_string(),
@@ -547,11 +605,122 @@ impl Tip {
     }
 }
 
-fn icon_button(r: Rect, which: Icon, hovered: bool) {
-    if hovered {
+fn icon_button(r: Rect, which: Icon, armed: bool, hovered: bool) {
+    let mut ink = style::TEXT_MUTED;
+    if armed {
+        bordered(r, CONTROL_RADIUS, hex(style::ACCENT_TINT), style::ACCENT);
+        ink = style::ACCENT_STRONG;
+    } else if hovered {
         rounded_rect(r, CONTROL_RADIUS, hex(style::TRACK));
     }
-    icon(which, r.center(), hex(style::TEXT_MUTED));
+    icon(which, r.center(), hex(ink));
+}
+
+/// An open list shows at most this many rows and scrolls the rest.
+pub const MAX_ROWS: usize = 8;
+
+/// The open list of a `value_button`, over everything else.
+pub struct List<'a> {
+    /// The value it opens for.
+    pub anchor: Rect,
+    pub names: &'a [&'a str],
+    pub chosen: usize,
+    /// The first row that shows; None brings the chosen one in view.
+    pub first: Option<usize>,
+}
+
+/// What drawing a `List` came to.
+pub struct Listed {
+    pub first: usize,
+    /// The row under the mouse.
+    pub hovered: Option<usize>,
+    /// The whole of a cut name under the mouse.
+    pub tip: Option<Tip>,
+}
+
+impl List<'_> {
+    /// Draws it in a window `window_h` high; with no `font` it only lays out, for tests.
+    pub fn show(
+        &self,
+        window_h: f32,
+        font: Option<&LabelFont>,
+        measure: Measure,
+        mouse: Vec2,
+        wheel: f32,
+    ) -> Listed {
+        let (names, chosen) = (self.names, self.chosen);
+        let (r, rows) = list_rect(self.anchor, names.len(), window_h);
+        let last = names.len() - rows;
+        let mut first = self.first.unwrap_or(chosen.saturating_sub(rows / 2));
+        if wheel < 0.0 {
+            first += 1;
+        } else if wheel > 0.0 {
+            first = first.saturating_sub(1);
+        }
+        let first = first.min(last);
+
+        if font.is_some() {
+            shadow(r, 8.0, 2, 0.06);
+            rounded_rect(r, 8.0, hex(style::SURFACE));
+        }
+        let (mut hovered, mut tip) = (None, None);
+        for (i, name) in names.iter().enumerate().skip(first).take(rows) {
+            let y = r.y + 4.0 + (i - first) as f32 * CONTROL_H;
+            let row = Rect::new(r.x + 4.0, y, r.w - 8.0, CONTROL_H);
+            let weight = if i == chosen {
+                Weight::SemiBold
+            } else {
+                Weight::Regular
+            };
+            let cut = ellipsize(name, r.w - 46.0, &|s| measure(s, BODY, weight));
+            if row.contains(mouse) {
+                hovered = Some(i);
+                tip = (cut != *name).then(|| Tip::under(row, name));
+            }
+            let Some(font) = font else { continue };
+            if hovered == Some(i) {
+                rounded_rect(row, 6.0, hex(style::TRACK));
+            }
+            if i == chosen {
+                let at = vec2(r.right() - 20.0, row.center().y);
+                icon(Icon::Check, at, hex(style::ACCENT));
+            }
+            let look = Look(BODY, weight, hex(style::TEXT));
+            text(font, &cut, r.x + 14.0, row.center().y, look);
+        }
+        if font.is_some() && last > 0 {
+            let track = r.h - 12.0;
+            let h = (track * rows as f32 / names.len() as f32).max(16.0);
+            let y = r.y + 6.0 + (track - h) * first as f32 / last as f32;
+            let thumb = Rect::new(r.right() - 7.0, y, 4.0, h);
+            rounded_rect(thumb, 2.0, hex(style::SWITCH_OFF));
+        }
+        Listed {
+            first,
+            hovered,
+            tip,
+        }
+    }
+}
+
+/// Where a list of `rows` rows opens for the value at `anchor`, and how many of them show: under
+/// it, over it when there is no room, or with fewer rows on the side that has more.
+pub fn list_rect(anchor: Rect, rows: usize, window_h: f32) -> (Rect, usize) {
+    let height = |rows: usize| rows as f32 * CONTROL_H + 8.0;
+    // 4 from the value and 8 from the window's edge.
+    let under = window_h - anchor.bottom() - 12.0;
+    let over = anchor.y - 12.0;
+    let mut rows = rows.min(MAX_ROWS);
+    if height(rows) > under.max(over) {
+        rows = (((under.max(over) - 8.0) / CONTROL_H) as usize).max(1);
+    }
+    let h = height(rows);
+    let y = if h <= under || under >= over {
+        anchor.bottom() + 4.0
+    } else {
+        anchor.y - 4.0 - h
+    };
+    (Rect::new(anchor.x, y, anchor.w, h), rows)
 }
 
 /// The label of the tooltip on screen and when (`get_time`) it first showed.
@@ -659,7 +828,6 @@ pub fn draw_attribution(font: &LabelFont, r: Rect, fps: Option<&str>) {
 
 /// The bar's money keeps this text's width from 0 € to 999 € (Noto Sans digits are tabular).
 pub const SCORE_SAMPLE: &str = "000 €";
-pub const EARN_LABEL: &str = "+10 €";
 
 /// How dark the Esc menu's scrim is.
 const SCRIM_ALPHA: f32 = 0.35;
@@ -673,7 +841,7 @@ const RESET_ALL_LABEL: &str = "Reset all progress";
 const RESET_QUESTION: &str = "Reset and restart?";
 const RESET_WARNING: [&str; 2] = ["Money, place and opened", "areas are lost for good."];
 const RESET_FAILED: [&str; 2] = ["Could not reset.", "Nothing was lost."];
-const CANCEL_LABEL: &str = "Cancel";
+pub const CANCEL_LABEL: &str = "Cancel";
 const RESET_LABEL: &str = "Reset";
 const MENU_GAP: f32 = 8.0;
 const SAVE_LINE_H: f32 = 12.0;
@@ -796,7 +964,7 @@ pub fn draw_menu(
     let labelled = |r: Rect, label, kind| button(font, r, label, kind, r.contains(mouse));
     let icon_only = |r: Rect, which, name| {
         let hovered = r.contains(mouse);
-        icon_button(r, which, hovered);
+        icon_button(r, which, false, hovered);
         hovered.then(|| Tip::under(r, name))
     };
     let row = |s, r: Rect, look| text(font, s, r.x, r.center().y, look);
@@ -955,6 +1123,49 @@ pub fn draw_player(Vec2 { x, y }: Vec2, alpha: f32) {
     draw_circle(x, y, 7.0, rgba(style::ACCENT, alpha));
 }
 
+/// A shop mark's radius.
+pub const SHOP_MARK: f32 = 14.0;
+
+/// A shop's mark at a screen pixel, the same size at every zoom; `lit` while the editor points it
+/// out.
+pub fn draw_shop(Vec2 { x, y }: Vec2, lit: bool) {
+    let (rim, disc, rgb) = if lit {
+        (16.0, 13.0, style::ACCENT)
+    } else {
+        (SHOP_MARK, 12.0, style::TEXT)
+    };
+    draw_circle(x, y, rim, hex(style::SURFACE));
+    draw_circle(x, y, disc, hex(rgb));
+    shop_icon(vec2(x, y), hex(style::SURFACE), 0.9);
+}
+
+/// Every placed shop with its number; `to_screen` gives the pixel of a world fraction.
+pub fn draw_all_shops(
+    shops: &Shops,
+    lit: impl Fn(ShopId) -> bool,
+    to_screen: impl Fn((f64, f64)) -> Vec2,
+    font: &LabelFont,
+) {
+    for (i, (&id, shop)) in shops.iter().enumerate() {
+        let Some(c) = shop.world().map(&to_screen) else {
+            continue;
+        };
+        draw_shop(c, lit(id));
+        let look = |rgb| Look(CAPTION, Weight::SemiBold, hex(rgb));
+        let (x, y) = (c.x + 19.0, baseline(c.y, CAPTION));
+        for by in HALO {
+            text_on(
+                font,
+                &i.to_string(),
+                x + by.x,
+                y + by.y,
+                look(style::SURFACE),
+            );
+        }
+        text_on(font, &i.to_string(), x, y, look(style::TEXT));
+    }
+}
+
 /// This frame's mouse, for `Column`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Input {
@@ -962,6 +1173,12 @@ pub struct Input {
     /// A left press this frame.
     pub pressed: bool,
 }
+
+/// The mouse of what is under an open list.
+pub const NO_INPUT: Input = Input {
+    mouse: OFF_WINDOW,
+    pressed: false,
+};
 
 /// What a `Column` control is, for layout tests.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -991,6 +1208,8 @@ pub struct Column<'a> {
     pub w: f32,
     /// Presses outside it (the scrolled-away part of the window) do nothing.
     pub clip: Rect,
+    /// The scissor that is on.
+    pub cut: Option<Rect>,
     pub input: Input,
     pub font: Option<&'a LabelFont>,
     pub measure: Measure<'a>,
@@ -1012,6 +1231,7 @@ impl<'a> Column<'a> {
             y: r.y,
             w: r.w,
             clip,
+            cut: None,
             input,
             font,
             measure,
@@ -1083,13 +1303,18 @@ impl<'a> Column<'a> {
 
     /// A switch cell in `r`: label left, switch right; the whole cell toggles `on`.
     pub fn switch_in(&mut self, r: Rect, label: &str, on: &mut bool) -> bool {
+        self.switch_in_look(r, label, body(style::TEXT), on)
+    }
+
+    /// As `switch_in`, with the label in `look`.
+    pub fn switch_in_look(&mut self, r: Rect, label: &str, look: Look, on: &mut bool) -> bool {
         self.controls.push((r, Control::Row));
         let pressed = self.pressed(r);
         if pressed {
             *on = !*on;
         }
         if let Some(font) = self.font {
-            text(font, label, r.x, r.y + r.h / 2.0, body(style::TEXT));
+            text(font, label, r.x, r.y + r.h / 2.0, look);
             switch(switch_track(r), *on);
         }
         pressed
@@ -1106,7 +1331,7 @@ impl<'a> Column<'a> {
         if let Some(font) = self.font {
             button(font, r, label, kind, self.hovered(r));
         }
-        self.pressed(r)
+        kind != ButtonKind::Disabled && self.pressed(r)
     }
 
     /// Buttons left to right, 8 apart, in one row; the index of the one pressed.
@@ -1135,13 +1360,40 @@ impl<'a> Column<'a> {
 
     /// A 28x28 icon button named `name` (shown as a tooltip on hover).
     pub fn icon_button(&mut self, r: Rect, which: Icon, name: &str) -> bool {
+        self.armed_icon_button(r, which, name, false)
+    }
+
+    /// As `icon_button`; `armed` while it waits for a map click.
+    pub fn armed_icon_button(&mut self, r: Rect, which: Icon, name: &str, armed: bool) -> bool {
         self.controls.push((r, Control::Button));
         let hovered = self.hovered(r);
         if hovered {
             self.tooltip = Some(Tip::under(r, name));
         }
         if self.font.is_some() {
-            icon_button(r, which, hovered);
+            icon_button(r, which, armed, hovered);
+        }
+        self.pressed(r)
+    }
+
+    /// A value as a button that opens something; true when pressed. Hovering a cut value shows all
+    /// of it.
+    pub fn value_button(&mut self, r: Rect, label: &str, which: Icon, open: bool) -> bool {
+        self.controls.push((r, Control::Button));
+        let cut = ellipsize(label, r.w - 33.0, &|s| self.width(s));
+        if let Some(font) = self.font {
+            let (fill, border) = match (open, self.hovered(r)) {
+                (true, _) => (style::SURFACE, style::ACCENT),
+                (_, true) => (style::TRACK, style::CONTROL_BORDER),
+                _ => (style::SURFACE, style::CONTROL_BORDER),
+            };
+            bordered(r, CONTROL_RADIUS, hex(fill), border);
+            let cy = r.center().y;
+            text(font, &cut, r.x + 10.0, cy, body(style::TEXT));
+            icon(which, vec2(r.right() - 14.0, cy), hex(style::TEXT_MUTED));
+        }
+        if cut != label && self.hovered(r) {
+            self.tooltip = Some(Tip::under(r, label));
         }
         self.pressed(r)
     }
@@ -1200,7 +1452,7 @@ impl<'a> Column<'a> {
     pub fn text_field(&mut self, r: Rect, value: &str, caret: Option<Caret>) -> bool {
         self.controls.push((r, Control::Field));
         if let Some(font) = self.font {
-            text_field(font, r, value, caret);
+            text_field(font, r, value, caret, self.cut);
         }
         self.pressed(r)
     }
@@ -1349,7 +1601,7 @@ pub mod tests {
             "1 · Points",
             "0123456789.,- m km",
             SCORE_SAMPLE,
-            EARN_LABEL,
+            "+0123456789 €",
             "0123456789 €",
             SAVE_LABEL,
             QUIT_LABEL,
@@ -1363,12 +1615,44 @@ pub mod tests {
             LOAD_FAILED,
             RETRY_LABEL,
             "0123456789 / tiles",
+            "On the map",
+            "Without a position",
+            "Unknown item",
+            "No position",
+            "Outside the areas",
+            "Click on the map",
+            "Set position",
+            "Sold in shops",
+            "Not sold",
+            "New item",
+            "+ per goal",
+            "× per goal",
+            "Shop: 0123456789 items you can afford",
+            "Shop: 1 item you can afford",
+            "Items",
+            "Cart · 0123456789",
+            "Close",
+            "Add to cart",
+            "0123456789 € more needed",
+            "0123456789 owned",
+            "per goal",
+            "No effect",
+            "Nothing for sale",
+            "Remove, get 0123456789 € back",
+            "Your cart is empty",
+            "Go to shop after this goal",
+            "Add items first",
+            "Shop is next",
+            "On the way to the shop",
+            "No shop in the open areas yet",
+            "0123456789 items received",
+            "1 item received",
+            "Nothing to pick up",
         ];
         let fixed = fixed.into_iter().chain(RESET_WARNING).chain(RESET_FAILED);
         for s in fixed {
             assert!(s.chars().all(is_common), "{s}");
         }
-        assert_eq!(EARN_LABEL, format!("+{} €", crate::save::EARN));
     }
 
     /// Noto Sans Bold's widths, near enough: 0.572 em per character, 0.26 em per space.

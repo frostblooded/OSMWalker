@@ -30,7 +30,7 @@ The `ui-designer` agent reads this before every review. `docs/design-guidelines.
 
 - At most three type sizes across the chrome; at most one prominent control.
 - Rank with colour and weight first. Quiet things (FPS, attribution) look quiet.
-- Long text (a long Cyrillic street name, a 5-decimal coordinate) is cut with "…" before it reaches a neighbour, and hovering it shows the full text. Numbers and money are never cut. The bar may grow up to 8 px from the top-right chrome, in one row or two; any other card taller than one row never passes half the window.
+- Long text (a long Cyrillic street name, a 5-decimal coordinate) is cut with "…" before it reaches a neighbour, and hovering it shows the full text. Numbers and money are never cut. The bar may grow up to 8 px from the top-right chrome, in one row or two; any other card taller than one row never passes half the window, except the shop card in a small one.
 
 ## Over the map
 
@@ -41,7 +41,7 @@ The `ui-designer` agent reads this before every review. `docs/design-guidelines.
 
 ## States
 
-- Loading, loading failed, searching ("finding route"), walking, no goal, a very long goal name, a coordinate goal, show path off, Free, arrival (also a second one during the first).
+- Loading, loading failed, searching ("finding route"), walking, no goal, a very long goal name, a coordinate goal, show path off, Free, arrival (also a second one during the first). Shop: nothing affordable (no badge), cart empty and full, trip queued, walking to the shop, items received, no shop in the open areas.
 - Hover and pressed states on every control: hover changes colour only, never size or layout.
 - A small window (resize to ~480x360): nothing overlaps, nothing goes off screen.
 

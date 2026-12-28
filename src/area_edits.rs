@@ -1,10 +1,13 @@
-//! What is selected in the editor and every edit of it, tested without a window: several areas are
-//! edited at once, and each edit can be undone. `editor.rs` draws it.
+//! What is selected in the editor and every edit of the data, tested without a window: several areas
+//! are edited at once, and each edit can be undone, those of shops and items in the same order as
+//! those of areas. `editor.rs` draws it.
 
 use std::mem::{Discriminant, discriminant};
 
 use osm_walker::areas::AREAS;
 use osm_walker::conditions::{AreaProperties, Condition};
+use osm_walker::items::{Item, ItemId, Items};
+use osm_walker::shops::Shops;
 
 /// Up to this many different values of a row all show; of more, the first `MANY_VALUES - 1`.
 const MANY_VALUES: usize = 5;
@@ -13,6 +16,8 @@ const MANY_VALUES: usize = 5;
 #[derive(Clone, Debug, Default, PartialEq)]
 struct State {
     properties: AreaProperties,
+    shops: Shops,
+    items: Items,
     /// Top areas, in the order they were selected.
     selected: Vec<usize>,
     /// The selected area that a merge goes into.
@@ -109,10 +114,34 @@ pub struct AreaEdits {
 }
 
 impl AreaEdits {
-    pub fn new(properties: AreaProperties) -> Self {
+    pub fn new(properties: AreaProperties, shops: Shops, items: Items) -> Self {
         let mut edits = AreaEdits::default();
         edits.state.properties = properties;
+        edits.state.shops = shops;
+        edits.state.items = items;
         edits
+    }
+
+    pub fn shops(&self) -> &Shops {
+        &self.state.shops
+    }
+
+    pub fn items(&self) -> &Items {
+        &self.state.items
+    }
+
+    pub fn edit_shops(&mut self, change: impl FnOnce(&mut Shops)) -> bool {
+        self.edit(|state| change(&mut state.shops))
+    }
+
+    pub fn edit_items(&mut self, change: impl FnOnce(&mut Items)) -> bool {
+        self.edit(|state| change(&mut state.items))
+    }
+
+    pub fn edit_item(&mut self, id: ItemId, change: impl FnOnce(&mut Item)) -> bool {
+        self.edit_items(|items| {
+            items.get_mut(&id).map(change);
+        })
     }
 
     pub fn properties(&self) -> &AreaProperties {
@@ -230,7 +259,14 @@ impl AreaEdits {
     fn edit(&mut self, change: impl FnOnce(&mut State)) -> bool {
         let before = self.state.clone();
         change(&mut self.state);
-        if self.state.properties == before.properties {
+        let data = |state: &State| {
+            (
+                state.properties.clone(),
+                state.shops.clone(),
+                state.items.clone(),
+            )
+        };
+        if data(&self.state) == data(&before) {
             self.state = before;
             return false;
         }
@@ -405,7 +441,7 @@ pub mod tests {
             let conditions = goals.iter().map(|&g| GoalsCompleted(g)).collect();
             properties.set_conditions(area, conditions);
         }
-        let mut edits = AreaEdits::new(properties);
+        let mut edits = AreaEdits::new(properties, Shops::new(), Items::new());
         (0..goals.len()).for_each(|area| edits.toggle(area));
         edits
     }
@@ -618,7 +654,7 @@ pub mod tests {
         let far = (0..AREAS.len()).find(|&a| AREAS[a].min.0 > area.max.0);
         let mut merged = AreaProperties::default();
         merged.merge(4, &[far.unwrap()]);
-        let edits = AreaEdits::new(merged);
+        let edits = AreaEdits::new(merged, Shops::new(), Items::new());
         assert!(!edits.inside(area.min, area.max).contains(&4));
     }
 
