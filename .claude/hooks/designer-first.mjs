@@ -1,14 +1,14 @@
-// Keeps UI work from starting without the ui-designer agent (CLAUDE.md, "How to work here").
-// UserPromptSubmit: reminds when the message sounds like UI work.
-// PreToolUse (Write, Edit): denies UI files and mockups until ui-designer was called in the session.
-// SubagentStop (ui-designer): sends it back once if it did not read the design docs or its report
+// Keeps visual work from starting without the game-visuals-designer agent (CLAUDE.md, step 2).
+// UserPromptSubmit: reminds when the message sounds like visual work.
+// PreToolUse (Write, Edit): denies visual files and mockups until it was called in the session.
+// SubagentStop (game-visuals-designer): sends it back once if it did not read the design docs or its report
 // has no rules check.
 import { readFileSync } from "node:fs";
 
 const UI_WORDS =
-  /\b(ui|ux|gui|panel|mock-?ups?|buttons?|icons?|colou?rs?|fonts?|labels?|layout|(re)?design|tooltips?|chrome|pills?|overlay|markers?|debug window)\b/i;
+  /\b(ui|ux|gui|panel|mock-?ups?|buttons?|icons?|colou?rs?|fonts?|labels?|layout|(re)?design|tooltips?|chrome|pills?|overlay|markers?|debug window|visuals?|gr[ae]y(er|ed)?|animat\w+|shaders?)\b/i;
 const UI_FILES =
-  /\/(src\/(ui|game_panel|debug_ui|label_draw|style|hover|graph_overlay|tile_overlay)\.rs$|assets\/icons\/|target\/mockups\/)/i;
+  /\/(src\/(ui|game_panel|shop_card|menu|loading|debug_ui|editor_panel|render|area_map|label_draw|style|hover|graph_overlay|tile_overlay)\.rs$|assets\/icons\/|target\/mockups\/)/i;
 
 const input = JSON.parse(readFileSync(0, "utf8"));
 const reply = (fields) =>
@@ -20,7 +20,7 @@ if (input.hook_event_name === "UserPromptSubmit") {
   if (UI_WORDS.test(input.prompt)) {
     reply({
       additionalContext:
-        "If this request reviews, designs or changes what the OSM Walker window shows, call the ui-designer agent first, before any critique, mockup or code of your own. A new UI request needs a new call, even if ui-designer already ran in this session. Otherwise ignore this.",
+        "If this request reviews, designs or changes what the OSM Walker window shows, call the game-visuals-designer agent first, before any critique, mockup or code of your own. A new request needs a new call, even if game-visuals-designer already ran in this session. Otherwise ignore this.",
     });
   }
 } else if (input.hook_event_name === "SubagentStop") {
@@ -33,11 +33,11 @@ if (input.hook_event_name === "UserPromptSubmit") {
       }),
     );
   }
-} else if (isUi(input.tool_input) && input.agent_type !== "ui-designer" && !designerCalled()) {
+} else if (isUi(input.tool_input) && input.agent_type !== "game-visuals-designer" && !designerCalled()) {
   reply({
     permissionDecision: "deny",
     permissionDecisionReason:
-      "This is a UI file and the ui-designer agent has not been called in this session. CLAUDE.md requires it first: call ui-designer, get the user's pick, then retry. If you are a subagent, stop and report this to the main session.",
+      "This file decides what the window shows, and the game-visuals-designer agent has not been called in this session. CLAUDE.md requires it first: call game-visuals-designer, get the user's pick, then retry. If you are a subagent, stop and report this to the main session.",
   });
 }
 
@@ -50,12 +50,12 @@ function isUi({ file_path = "", new_string = "", old_string = "", content = "" }
 
 // Quoted text is escaped (\") in the transcript, so only a real agent call matches.
 function designerCalled() {
-  return /"subagent_type":\s*"ui-designer"/.test(readFileSync(input.transcript_path, "utf8"));
+  return /"subagent_type":\s*"game-visuals-designer"/.test(readFileSync(input.transcript_path, "utf8"));
 }
 
 function missingFromReport({ agent_transcript_path, last_assistant_message = "" }) {
   const transcript = readFileSync(agent_transcript_path, "utf8");
-  const missing = ["design-guidelines.md", "design-system.md", "ui-practices.md"]
+  const missing = ["game-ui.md", "game-visuals.md", "design-system.md"]
     .filter((doc) => !toolInputs(transcript).some((call) => call.includes(doc)))
     .map((doc) => `read docs/${doc}`);
   if (!/^#+ *rules check/im.test(last_assistant_message)) {

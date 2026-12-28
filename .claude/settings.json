@@ -28,7 +28,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/ui-designer-first.mjs\"",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/designer-first.mjs\"",
             "timeout": 10
           }
         ]
@@ -40,7 +40,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/ui-designer-first.mjs\"",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/designer-first.mjs\"",
             "timeout": 10
           }
         ]
@@ -48,11 +48,11 @@
     ],
     "SubagentStop": [
       {
-        "matcher": "ui-designer",
+        "matcher": "game-visuals-designer",
         "hooks": [
           {
             "type": "command",
-            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/ui-designer-first.mjs\"",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/designer-first.mjs\"",
             "timeout": 10
           }
         ]

@@ -1,6 +1,6 @@
 # Design guidelines
 
-How to place and style UI in OSM Walker. Every UI change follows these (CLAUDE.md "UI work"). These rules decide where things go and how much weight they get. `docs/design-system.md` decides what they look like (colours, type, shapes, components) once a look is picked. `docs/ui-practices.md` is the reviewer's researched checklist. Adapted on 2026-12-20 from the rules settled on the maintainer's other project, Guessdle.
+How UI is placed and styled in OSM Walker today. The maintainer asked for a redesign from the ground up on 2026-12-28, so these rules do not bind a new design; the look they pick replaces them (`docs/game-ui.md`, "Course"). These rules decide where things go and how much weight they get. `docs/design-system.md` decides what they look like (colours, type, shapes, components) once a look is picked. `docs/game-ui.md` and `docs/game-visuals.md` hold the research and the designer's checklists. Adapted on 2026-12-20 from the rules settled on the maintainer's other project, Guessdle.
 
 ## The maintainer's taste (settled)
 
@@ -73,8 +73,8 @@ When a UI change can be done in more than one clear way, show 3 proposals before
 
 ## Proof
 
-Every UI change ships with before and after screenshots of the real app (smoke mode with `OSM_WALKER_SMOKE_UI`) and a `ui-designer` review that approves them.
+Every UI change ships with before and after screenshots of the real app (smoke mode with `OSM_WALKER_SMOKE_UI`) and a `game-visuals-designer` review that approves them.
 
 ## Sources
 
-The research behind these rules, with links, is in `docs/ui-practices.md`.
+The research behind these rules, with links, is in `docs/game-ui.md`.

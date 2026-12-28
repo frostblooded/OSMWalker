@@ -1,4 +1,4 @@
-// Run: node --test .claude/hooks/ui-designer-first.test.mjs
+// Run: node --test .claude/hooks/designer-first.test.mjs
 import assert from "node:assert";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -6,12 +6,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 
-const hook = join(import.meta.dirname, "ui-designer-first.mjs");
+const hook = join(import.meta.dirname, "designer-first.mjs");
 const dir = mkdtempSync(join(tmpdir(), "ui-hook-"));
 after(() => rmSync(dir, { recursive: true }));
 
-const quoted = JSON.stringify({ text: '"subagent_type":"ui-designer"' });
-const call = JSON.stringify({ name: "Agent", input: { subagent_type: "ui-designer" } });
+const quoted = JSON.stringify({ text: '"subagent_type":"game-visuals-designer"' });
+const call = JSON.stringify({ name: "Agent", input: { subagent_type: "game-visuals-designer" } });
 const before = join(dir, "before.jsonl");
 const called = join(dir, "called.jsonl");
 writeFileSync(before, quoted + "\n");
@@ -35,16 +35,17 @@ const edit = (file_path, transcript_path, more = {}) =>
   });
 const prompt = (text) => run({ hook_event_name: "UserPromptSubmit", prompt: text });
 
-test("UI files are denied until ui-designer was called", () => {
+test("UI files are denied until game-visuals-designer was called", () => {
   for (const path of [
     "C:\\r\\src\\ui.rs",
     "C:/r/src/style.rs",
+    "C:/r/src/render.rs",
     "C:\\r\\assets\\icons\\a.png",
     "C:\\r\\target\\mockups\\x\\index.html",
   ]) {
     assert.equal(edit(path, before)?.permissionDecision, "deny", path);
     assert.equal(edit(path, called), null, path);
-    assert.equal(edit(path, before, { agent: "ui-designer" }), null, path);
+    assert.equal(edit(path, before, { agent: "game-visuals-designer" }), null, path);
   }
 });
 
@@ -59,12 +60,13 @@ test("other files pass", () => {
 });
 
 test("UI prompts get the reminder, others do not", () => {
-  assert.match(prompt("Do a quick ui pass").additionalContext, /ui-designer/);
+  assert.match(prompt("Do a quick ui pass").additionalContext, /game-visuals-designer/);
+  assert.match(prompt("Make locked areas grayer").additionalContext, /game-visuals-designer/);
   assert.equal(prompt("build the A* route faster"), null);
 });
 
-test("ui-designer is sent back once without the docs or the rules check", () => {
-  const docs = ["design-guidelines.md", "design-system.md", "ui-practices.md"];
+test("game-visuals-designer is sent back once without the docs or the rules check", () => {
+  const docs = ["game-ui.md", "game-visuals.md", "design-system.md"];
   const task = JSON.stringify({ message: { content: "Read " + docs.join(", ") } });
   const stop = (name, read, report, active = false) => {
     const path = join(dir, name);
@@ -76,7 +78,7 @@ test("ui-designer is sent back once without the docs or the rules check", () => 
     writeFileSync(path, [task, ...reads].join("\n") + "\n");
     return run({
       hook_event_name: "SubagentStop",
-      agent_type: "ui-designer",
+      agent_type: "game-visuals-designer",
       agent_transcript_path: path,
       last_assistant_message: report,
       stop_hook_active: active,
@@ -86,7 +88,7 @@ test("ui-designer is sent back once without the docs or the rules check", () => 
   assert.equal(stop("good.jsonl", docs, good), null);
   const unread = stop("unread.jsonl", docs.slice(1), good);
   assert.equal(unread.decision, "block");
-  assert.match(unread.reason, /read docs\/design-guidelines\.md/);
+  assert.match(unread.reason, /read docs\/game-ui\.md/);
   assert.match(stop("bare.jsonl", docs, "**Approved**").reason, /Rules check/);
   assert.equal(stop("again.jsonl", [], "**Approved**", true), null);
 });

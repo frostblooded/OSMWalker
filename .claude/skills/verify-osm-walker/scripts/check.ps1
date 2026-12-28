@@ -10,7 +10,7 @@ $steps = [ordered]@{
   fmt    = "cargo fmt --check"
   clippy = "cargo clippy --all-targets -- -D warnings"
   test   = "cargo test --no-fail-fast"
-  hook   = "node .claude/hooks/ui-designer-first.test.mjs"
+  hook   = "node .claude/hooks/designer-first.test.mjs"
 }
 if ($Window -eq "all") { $steps.test = "set OSM_WALKER_WINDOW_TESTS=1&& cargo test --no-fail-fast" }
 elseif ($Window) { $steps.window = "set OSM_WALKER_WINDOW_TESTS=1&& cargo test --test live -- $Window" }
