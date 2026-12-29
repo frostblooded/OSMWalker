@@ -132,22 +132,19 @@ impl App {
     }
 
     /// Closes the window as its X does and waits until the app has exited by itself.
-    #[cfg(windows)]
     fn close(self) -> std::process::ExitStatus {
-        post_to_window(self.child.id(), &[(0x10, 0, 0)]);
+        post_to_window(self.child.id(), &[Input::Close]);
         self.wait_exit()
     }
 
     /// Presses Quit in the open Esc menu and waits until the app has exited by itself. The press
     /// alone quits, so there may be no window left to take a release.
-    #[cfg(windows)]
     fn quit(self) -> std::process::ExitStatus {
-        let at = (MENU_QUIT.1 << 16) | MENU_QUIT.0;
-        post_to_window(self.child.id(), &[(0x200, 0, at), (0x201, 1, at)]);
+        let press = [Input::Move(MENU_QUIT), Input::Press(MENU_QUIT)];
+        post_to_window(self.child.id(), &press);
         self.wait_exit()
     }
 
-    #[cfg(windows)]
     fn wait_exit(mut self) -> std::process::ExitStatus {
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         loop {
@@ -725,7 +722,6 @@ fn normal_mode_saves_ten_euros_per_goal_reached() {
 
 /// Writes a save of 120 € to `dir` that starts him in central Sofia with a goal 500 m or more away:
 /// 50 s of walking at least, so no arrival in a short test. Returns his place and the goal.
-#[cfg(windows)]
 fn seed_far_goal(dir: &Path) -> ((f64, f64), u64) {
     use osm_walker::conditions::Locks;
     use osm_walker::graph::{StreetGraph, distance_m, node_world};
@@ -764,7 +760,6 @@ fn seed_far_goal(dir: &Path) -> ((f64, f64), u64) {
 }
 
 /// Metres between two saved positions.
-#[cfg(windows)]
 fn metres((a, b): (f64, f64), (c, d): (f64, f64)) -> f64 {
     use osm_walker::world_fraction;
     osm_walker::graph::distance_m(world_fraction(a, b), world_fraction(c, d))
@@ -772,7 +767,6 @@ fn metres((a, b): (f64, f64), (c, d): (f64, f64)) -> f64 {
 
 /// Closing the window saves the money, the player's place and his goal, and the next start goes on
 /// from there: twice in a row he keeps the goal and only walks on from where he was.
-#[cfg(windows)]
 #[test]
 fn closing_saves_and_the_next_start_resumes() {
     if !window_tests_enabled() {
@@ -846,7 +840,6 @@ fn smoke_shows_the_loading_screen() {
 /// When no tile can load, the loading screen says so and keeps the save; Retry then loads the map
 /// and he stands where he was saved. A drag before the map opens never pans it, though the camera
 /// is Free: the far tiles it would show are not even asked for again.
-#[cfg(windows)]
 #[test]
 fn retry_loads_the_map_after_a_failed_start() {
     if !window_tests_enabled() {
@@ -867,13 +860,7 @@ fn retry_loads_the_map_after_a_failed_start() {
     let app = App::start(&dir, &[("HTTPS_PROXY", &format!("http://{address}"))]);
     let failed = "the map tiles at the saved position failed to load";
     app.wait_for(failed);
-    let (from, to) = (700 | (500 << 16), 100 | (500 << 16));
-    let stroke = [
-        (0x200, 0, from),
-        (0x201, 1, from),
-        (0x200, 1, to),
-        (0x202, 0, to),
-    ];
+    let stroke = drag((700, 500), (100, 500));
     post_to_window(app.child.id(), &stroke.repeat(6));
     click_window(app.child.id(), RETRY);
     app.wait_for(failed);
@@ -899,7 +886,6 @@ fn retry_loads_the_map_after_a_failed_start() {
 
 /// While the map loads the app takes no input, so Esc and a click where the menu has Quit do
 /// nothing; closing the window works and keeps the save as it was, byte for byte.
-#[cfg(windows)]
 #[test]
 fn closing_before_the_spawn_keeps_the_save() {
     if !window_tests_enabled() {
@@ -915,7 +901,7 @@ fn closing_before_the_spawn_keeps_the_save() {
     let mut app = App::start(&dir, &[("HTTPS_PROXY", proxy)]);
     // Time for the first frames.
     let_it_run(2);
-    press_key(app.child.id(), ESC.0, ESC.1);
+    press_key(app.child.id(), Key::Esc);
     click_window(app.child.id(), MENU_QUIT);
     app.assert_running();
     let printed: Vec<_> = app.lines.try_iter().collect();
@@ -924,32 +910,19 @@ fn closing_before_the_spawn_keeps_the_save() {
     assert_eq!(std::fs::read_to_string(&save).unwrap(), seeded);
 }
 
-/// Esc's and Enter's virtual key and scan code.
-#[cfg(windows)]
-const ESC: (usize, i32) = (0x1b, 0x01);
-#[cfg(windows)]
-const ENTER: (usize, i32) = (0x0d, 0x1c);
 /// The Esc menu's buttons: the card is centred in the window.
-#[cfg(windows)]
 const MENU_SAVE: (i32, i32) = (349, 306);
-#[cfg(windows)]
 const MENU_QUIT: (i32, i32) = (414, 306);
-#[cfg(windows)]
 const MENU_GEAR: (i32, i32) = (465, 306);
 /// "Reset all progress" on its settings page, then the buttons of the question that opens.
-#[cfg(windows)]
 const RESET_ALL: (i32, i32) = (400, 312);
-#[cfg(windows)]
 const RESET_CANCEL: (i32, i32) = (358, 348);
-#[cfg(windows)]
 const RESET: (i32, i32) = (441, 348);
 /// The loading screen's Retry button.
-#[cfg(windows)]
 const RETRY: (i32, i32) = (478, 358);
 
 /// The Esc menu: Save writes the whole save and the app goes on, with the player standing still
 /// until Esc closes the menu; Enter saves too; Quit exits with a whole save.
-#[cfg(windows)]
 #[test]
 fn esc_menu_saves_pauses_and_quits() {
     if !window_tests_enabled() {
@@ -968,7 +941,7 @@ fn esc_menu_saves_pauses_and_quits() {
     let pid = app.child.id();
     let_it_run(1);
 
-    press_key(pid, ESC.0, ESC.1);
+    press_key(pid, Key::Esc);
     click_window(pid, MENU_SAVE);
     let first = read();
     let walked = metres(start, place(&first));
@@ -977,10 +950,10 @@ fn esc_menu_saves_pauses_and_quits() {
     click_window(pid, MENU_SAVE);
     assert_eq!(read(), first, "he walked with the menu open");
 
-    press_key(pid, ESC.0, ESC.1);
+    press_key(pid, Key::Esc);
     let_it_run(1);
-    press_key(pid, ESC.0, ESC.1);
-    press_key(pid, ENTER.0, ENTER.1);
+    press_key(pid, Key::Esc);
+    press_key(pid, Key::Enter);
     let second = read();
     let walked = metres(place(&first), place(&second));
     assert!(walked >= 1.0, "{walked} m walked with the menu closed");
@@ -991,7 +964,6 @@ fn esc_menu_saves_pauses_and_quits() {
 
 /// Save that fails (a folder is in the temporary file's place) leaves the app running and the
 /// file alone, and Quit exits all the same.
-#[cfg(windows)]
 #[test]
 fn esc_menu_quits_even_when_saving_fails() {
     if !window_tests_enabled() {
@@ -1003,7 +975,7 @@ fn esc_menu_quits_even_when_saving_fails() {
     std::fs::create_dir(dir.join("save.json.tmp")).unwrap();
     let mut app = App::start(&dir, &[]);
     app.wait_opened();
-    press_key(app.child.id(), ESC.0, ESC.1);
+    press_key(app.child.id(), Key::Esc);
     click_window(app.child.id(), MENU_SAVE);
     app.assert_running();
     assert_eq!(app.quit().code(), Some(0));
@@ -1013,7 +985,6 @@ fn esc_menu_quits_even_when_saving_fails() {
 
 /// Reset deletes his progress but not his settings, and starts the game again in the same process,
 /// in the only area that is open to a new player.
-#[cfg(windows)]
 #[test]
 fn esc_menu_reset_starts_a_new_game() {
     if !window_tests_enabled() {
@@ -1028,7 +999,7 @@ fn esc_menu_reset_starts_a_new_game() {
     let mut app = App::start(&dir, &[]);
     app.wait_opened();
     let pid = app.child.id();
-    press_key(pid, ESC.0, ESC.1);
+    press_key(pid, Key::Esc);
     for at in [MENU_GEAR, RESET_ALL, RESET] {
         click_window(pid, at);
     }
@@ -1048,11 +1019,8 @@ fn esc_menu_reset_starts_a_new_game() {
 
 /// Cancel, Enter, a double click on "Reset all progress" and a press outside keep his progress, and
 /// so does a reset that can't delete the save; the game goes on.
-#[cfg(windows)]
 #[test]
 fn esc_menu_keeps_progress_without_a_reset_that_works() {
-    use std::os::windows::fs::OpenOptionsExt;
-
     if !window_tests_enabled() {
         return;
     }
@@ -1070,35 +1038,34 @@ fn esc_menu_keeps_progress_without_a_reset_that_works() {
         text
     };
 
-    press_key(pid, ESC.0, ESC.1);
+    press_key(pid, Key::Esc);
     for at in [MENU_GEAR, RESET_ALL, RESET_CANCEL, RESET_ALL] {
         click_window(pid, at);
     }
-    press_key(pid, ENTER.0, ENTER.1);
+    press_key(pid, Key::Enter);
     for at in [RESET_ALL, RESET_ALL, (100, 500)] {
         click_window(pid, at);
     }
     kept();
 
-    press_key(pid, ESC.0, ESC.1);
+    press_key(pid, Key::Esc);
     for at in [MENU_GEAR, RESET_ALL] {
         click_window(pid, at);
     }
-    // Shared for reading and writing, not for deleting.
-    let held = std::fs::OpenOptions::new()
-        .read(true)
-        .share_mode(3)
-        .open(&save)
-        .unwrap();
+    // A folder in the save's place can't be deleted as a file.
+    let aside = dir.join("aside.json");
+    std::fs::rename(&save, &aside).unwrap();
+    std::fs::create_dir(&save).unwrap();
     click_window(pid, RESET);
     app.wait_for("could not delete");
-    drop(held);
+    std::fs::remove_dir(&save).unwrap();
+    std::fs::rename(&aside, &save).unwrap();
     app.assert_running();
     let before = kept();
     // Back to the first page, where Save writes what the game still holds: he walked while the menu
     // was closed.
     for _ in 0..2 {
-        press_key(pid, ESC.0, ESC.1);
+        press_key(pid, Key::Esc);
     }
     click_window(pid, MENU_SAVE);
     assert_ne!(kept(), before, "Save wrote nothing");
@@ -1107,7 +1074,6 @@ fn esc_menu_keeps_progress_without_a_reset_that_works() {
 
 /// While the Esc menu is open he earns nothing and nothing is saved, though his goals are only
 /// seconds away; closing it lets him go on.
-#[cfg(windows)]
 #[test]
 fn esc_menu_pauses_earning_and_saving() {
     if !window_tests_enabled() {
@@ -1118,13 +1084,13 @@ fn esc_menu_pauses_earning_and_saving() {
     app.wait_opened();
     let read = || std::fs::read_to_string(dir.join("save.json")).ok();
     let money = |text: Option<String>| Some(whole_save(&text?)?.0);
-    press_key(app.child.id(), ESC.0, ESC.1);
+    press_key(app.child.id(), Key::Esc);
     let paused = read();
     let before = money(paused.clone()).expect("the spawn saves");
     let_it_run(20);
     assert_eq!(read(), paused, "saved with the menu open");
 
-    press_key(app.child.id(), ESC.0, ESC.1);
+    press_key(app.child.id(), Key::Esc);
     let deadline = std::time::Instant::now() + Duration::from_secs(120);
     // None: the app may be replacing the file right now.
     while money(read()).is_none_or(|m| m == before) {
@@ -1135,39 +1101,86 @@ fn esc_menu_pauses_earning_and_saving() {
     }
 }
 
-/// Posts a left click at client pixel `at` (logical) to the app window of process `pid` (on this
-/// test's desktop, so it also works on a hidden one and never needs focus).
-#[cfg(windows)]
-fn click_window(pid: u32, at: (i32, i32)) {
-    let l = (at.1 << 16) | at.0;
-    post_to_window(pid, &[(0x200, 0, l), (0x201, 1, l), (0x202, 0, l)]);
+/// A place in the app window, in logical client pixels.
+type At = (i32, i32);
+
+#[derive(Clone, Copy)]
+enum Key {
+    Esc,
+    Enter,
+    Backspace,
+    Ctrl,
+    A,
+    Z,
 }
 
-/// Posts a key press (`vk` virtual key, `scan` scan code, which miniquad reads) to the app window.
-#[cfg(windows)]
-fn press_key(pid: u32, vk: usize, scan: i32) {
-    let l = 1 | (scan << 16);
-    post_to_window(pid, &[(0x100, vk, l), (0x101, vk, l)]);
+/// What a hand does to the app window.
+#[derive(Clone, Copy)]
+enum Input {
+    Move(At),
+    Press(At),
+    /// A move with the left button held.
+    Drag(At),
+    Release(At),
+    KeyDown(Key),
+    KeyUp(Key),
+    /// A typed character.
+    Char(char),
+    /// The window's X.
+    Close,
 }
 
-/// Posts typed characters (WM_CHAR) to the app window.
-#[cfg(windows)]
+fn click(at: At) -> [Input; 3] {
+    [Input::Move(at), Input::Press(at), Input::Release(at)]
+}
+
+fn click_window(pid: u32, at: At) {
+    post_to_window(pid, &click(at));
+}
+
+fn press_key(pid: u32, key: Key) {
+    post_to_window(pid, &[Input::KeyDown(key), Input::KeyUp(key)]);
+}
+
 fn type_chars(pid: u32, text: &str) {
-    let messages: Vec<_> = text.chars().map(|c| (0x102, c as usize, 1)).collect();
-    post_to_window(pid, &messages);
+    let inputs: Vec<_> = text.chars().map(Input::Char).collect();
+    post_to_window(pid, &inputs);
 }
 
-/// Posts window messages `(msg, wparam, lparam)` to the app window of process `pid`, 200 ms apart
-/// and 500 ms after the last (on this test's desktop, so it also works on a hidden one and never
-/// needs focus). Mouse positions are logical pixels: this process is DPI unaware, so Windows
-/// scales them to the app's real ones.
-#[cfg(windows)]
+/// Posts `inputs` to the app window of process `pid`, 200 ms apart and 500 ms after the last. They
+/// go to the window itself, so it never needs focus and may be on a hidden desktop.
 #[allow(
     clippy::disallowed_methods,
     reason = "a pace for the strokes, as a hand has"
 )]
-fn post_to_window(pid: u32, messages: &[(u32, usize, i32)]) {
+fn post_to_window(pid: u32, inputs: &[Input]) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let window = loop {
+        if let Some(window) = AppWindow::find(pid) {
+            break window;
+        }
+        let waiting = std::time::Instant::now() < deadline;
+        assert!(waiting, "the app opened no window");
+        poll_again();
+    };
+    for &input in inputs {
+        window.post(input);
+        // A slow start or frame must not put this one and the next in the same frame, where one
+        // press can hide another.
+        window.wait_taken();
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+}
+
+/// The app window on this test's desktop, driven with window messages. Mouse positions are logical
+/// pixels: this process is DPI unaware, so Windows scales them to the app's real ones.
+#[cfg(windows)]
+mod app_window {
     use std::ptr::{null, null_mut};
+
+    use super::{Input, Key};
+
     type Handle = *mut std::ffi::c_void;
     #[link(name = "user32")]
     unsafe extern "system" {
@@ -1190,50 +1203,257 @@ fn post_to_window(pid: u32, messages: &[(u32, usize, i32)]) {
         ) -> isize;
     }
 
-    // The game and the editor have titles of their own.
-    let class: Vec<u16> = "MINIQUADAPP\0".encode_utf16().collect();
-    let find = || {
-        let mut window = null_mut();
-        loop {
-            // SAFETY: `class` is NUL-terminated and outlives the call; null means any.
-            window = unsafe { FindWindowExW(null_mut(), window, class.as_ptr(), null()) };
-            let mut owner = 0;
-            // SAFETY: `owner` is a valid u32 to write to; a stale handle only fails the call.
-            unsafe { GetWindowThreadProcessId(window, &mut owner) };
-            if window.is_null() || owner == pid {
-                return window;
+    pub struct AppWindow(Handle);
+
+    impl AppWindow {
+        pub fn find(pid: u32) -> Option<Self> {
+            // The game and the editor have titles of their own.
+            let class: Vec<u16> = "MINIQUADAPP\0".encode_utf16().collect();
+            let mut window = null_mut();
+            loop {
+                // SAFETY: `class` is NUL-terminated and outlives the call; null means any.
+                window = unsafe { FindWindowExW(null_mut(), window, class.as_ptr(), null()) };
+                let mut owner = 0;
+                // SAFETY: `owner` is a valid u32 to write to; a stale handle only fails the call.
+                unsafe { GetWindowThreadProcessId(window, &mut owner) };
+                if window.is_null() {
+                    return None;
+                }
+                if owner == pid {
+                    return Some(Self(window));
+                }
             }
         }
-    };
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
-    let mut window = find();
-    while window.is_null() && std::time::Instant::now() < deadline {
-        poll_again();
-        window = find();
+
+        pub fn post(&self, input: Input) {
+            let place = |(x, y): (i32, i32)| (y << 16) | x;
+            // The virtual key, and the scan code, which miniquad reads.
+            let key = |key: Key| {
+                let (vk, scan) = match key {
+                    Key::Esc => (0x1b, 0x01),
+                    Key::Enter => (0x0d, 0x1c),
+                    Key::Backspace => (0x08, 0x0e),
+                    Key::Ctrl => (0x11, 0x1d),
+                    Key::A => (0x41, 0x1e),
+                    Key::Z => (0x5a, 0x2c),
+                };
+                (vk, 1 | (scan << 16))
+            };
+            let (message, (w, l)) = match input {
+                Input::Move(at) => (0x200, (0, place(at))),
+                Input::Press(at) => (0x201, (1, place(at))),
+                Input::Drag(at) => (0x200, (1, place(at))),
+                Input::Release(at) => (0x202, (0, place(at))),
+                Input::KeyDown(k) => (0x100, key(k)),
+                Input::KeyUp(k) => (0x101, key(k)),
+                Input::Char(c) => (0x102, (c as usize, 1)),
+                Input::Close => (0x10, (0, 0)),
+            };
+            // SAFETY: these mouse, key and close messages carry plain numbers, no pointers.
+            let posted = unsafe { PostMessageW(self.0, message, w, l as isize) };
+            assert!(posted != 0, "could not post to the app window");
+        }
+
+        /// Sends an empty message, which returns once the app takes its messages.
+        pub fn wait_taken(&self) {
+            // SAFETY: WM_NULL carries nothing, and a null result pointer is allowed.
+            unsafe { SendMessageTimeoutW(self.0, 0, 0, 0, 0, 30_000, null_mut()) };
+        }
     }
-    assert!(!window.is_null(), "the app opened no window");
-    for &(message, w, l) in messages {
-        // SAFETY: these mouse, key and close messages carry plain numbers, no pointers.
-        let posted = unsafe { PostMessageW(window, message, w, l as isize) };
-        assert!(posted != 0, "could not post to the app window");
-        // An empty message, which returns once the app takes its messages: a slow start or frame
-        // must not put this one and the next in the same frame, where one press can hide another.
-        // SAFETY: WM_NULL carries nothing, and a null result pointer is allowed.
-        unsafe { SendMessageTimeoutW(window, 0, 0, 0, 0, 30_000, null_mut()) };
-        std::thread::sleep(Duration::from_millis(200));
-    }
-    std::thread::sleep(Duration::from_millis(300));
 }
 
-/// Lets the app's HTTPS downloads through `listener` (its `HTTPS_PROXY`). Until this runs they
-/// wait in the backlog, so a smoke run can't finish before the test has moved the mouse.
-#[cfg(windows)]
+/// The app window on the X server of `DISPLAY`, driven with events sent straight to the app.
+#[cfg(target_os = "linux")]
+mod app_window {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    use x11rb::connection::Connection;
+    use x11rb::errors::ReplyError;
+    use x11rb::protocol::res::{ClientIdMask, ClientIdSpec, ConnectionExt as _};
+    use x11rb::protocol::xproto::*;
+    use x11rb::protocol::{ErrorKind, Event};
+    use x11rb::rust_connection::RustConnection;
+    use x11rb::{CURRENT_TIME, NONE};
+
+    use super::{At, Input, Key, poll_again};
+
+    pub struct AppWindow {
+        x: RustConnection,
+        window: Window,
+        /// This test's own window, never shown, which the app's answers go to.
+        asker: Window,
+    }
+
+    fn keysym(c: char) -> Keysym {
+        let code = u32::from(c);
+        if code < 0x100 {
+            code
+        } else {
+            0x0100_0000 | code
+        }
+    }
+
+    impl AppWindow {
+        pub fn find(pid: u32) -> Option<Self> {
+            let (x, screen) = x11rb::connect(None).expect("an X server: use xvfb-run");
+            let root = x.setup().roots[screen].root;
+            let is_app = |window: Window| -> Result<bool, ReplyError> {
+                let mask = ClientIdMask::LOCAL_CLIENT_PID;
+                let spec = ClientIdSpec {
+                    client: window,
+                    mask,
+                };
+                let owner = x.res_query_client_ids(&[spec])?.reply()?;
+                let shown = x.get_window_attributes(window)?.reply()?.map_state;
+                Ok(shown == MapState::VIEWABLE && owner.ids.iter().any(|id| id.value == [pid]))
+            };
+            let windows = x.query_tree(root).unwrap().reply().unwrap().children;
+            // A window that another app has just closed only fails the query.
+            let window = windows.into_iter().find(|&w| is_app(w).unwrap_or(false))?;
+            // So that its end is an event here.
+            let watch = ChangeWindowAttributesAux::new().event_mask(EventMask::STRUCTURE_NOTIFY);
+            x.change_window_attributes(window, &watch).unwrap();
+            let asker = x.generate_id().unwrap();
+            let (class, look) = (WindowClass::INPUT_ONLY, CreateWindowAux::new());
+            x.create_window(0, asker, root, 0, 0, 1, 1, 0, class, 0, &look)
+                .unwrap();
+            Some(Self { x, window, asker })
+        }
+
+        /// The key that types `symbol` without Shift; one that the layout lacks goes on a spare key.
+        fn key_of(&self, symbol: Keysym) -> Keycode {
+            // One test at a time, or two could take the same spare key.
+            static LAYOUT: Mutex<()> = Mutex::new(());
+            let _alone = LAYOUT.lock().unwrap();
+            let (min, max) = (self.x.setup().min_keycode, self.x.setup().max_keycode);
+            let layout = self.x.get_keyboard_mapping(min, max - min + 1).unwrap();
+            let layout = layout.reply().unwrap();
+            let symbols = layout.keysyms.chunks(layout.keysyms_per_keycode.into());
+            let mut keys = (min..=max).zip(symbols);
+            if let Some((key, _)) = keys.clone().find(|(_, symbols)| symbols[0] == symbol) {
+                return key;
+            }
+            let spare = keys.find(|(_, symbols)| symbols.iter().all(|&s| s == NONE));
+            let (key, _) = spare.expect("a spare key");
+            // Without and with Shift: alone, a Latin capital would be typed as its small letter.
+            let change = self.x.change_keyboard_mapping(1, key, 2, &[symbol; 2]);
+            change.unwrap().check().unwrap();
+            key
+        }
+
+        /// No event mask: it goes to the client that made the window.
+        fn send(&self, event: impl Into<[u8; 32]>) {
+            self.x
+                .send_event(false, self.window, EventMask::NO_EVENT, event)
+                .unwrap();
+        }
+
+        /// `detail` is the key or button.
+        fn send_input(&self, response_type: u8, detail: u8, (x, y): At) {
+            // Mouse events have the same layout.
+            self.send(KeyPressEvent {
+                response_type,
+                detail,
+                sequence: 0,
+                time: CURRENT_TIME,
+                root: NONE,
+                event: self.window,
+                child: NONE,
+                root_x: 0,
+                root_y: 0,
+                event_x: x as i16,
+                event_y: y as i16,
+                state: KeyButMask::default(),
+                same_screen: true,
+            });
+        }
+
+        pub fn post(&self, input: Input) {
+            let key = |response_type, symbol| {
+                self.send_input(response_type, self.key_of(symbol), (0, 0));
+            };
+            let symbol = |key| match key {
+                Key::Esc => 0xff1b,
+                Key::Enter => 0xff0d,
+                Key::Backspace => 0xff08,
+                Key::Ctrl => 0xffe3,
+                Key::A => keysym('a'),
+                Key::Z => keysym('z'),
+            };
+            match input {
+                Input::Move(at) | Input::Drag(at) => self.send_input(MOTION_NOTIFY_EVENT, 0, at),
+                Input::Press(at) => self.send_input(BUTTON_PRESS_EVENT, 1, at),
+                Input::Release(at) => self.send_input(BUTTON_RELEASE_EVENT, 1, at),
+                Input::KeyDown(k) => key(KEY_PRESS_EVENT, symbol(k)),
+                Input::KeyUp(k) => key(KEY_RELEASE_EVENT, symbol(k)),
+                Input::Char(c) => {
+                    key(KEY_PRESS_EVENT, keysym(c));
+                    key(KEY_RELEASE_EVENT, keysym(c));
+                }
+                Input::Close => {
+                    let atom = |name| {
+                        let atom = self.x.intern_atom(false, name).unwrap();
+                        atom.reply().unwrap().atom
+                    };
+                    let (kind, close) = (atom(b"WM_PROTOCOLS"), atom(b"WM_DELETE_WINDOW"));
+                    let data = [close, CURRENT_TIME, 0, 0, 0];
+                    self.send(ClientMessageEvent::new(32, self.window, kind, data));
+                }
+            }
+        }
+
+        /// Asks the app for the clipboard, which it always answers (here with a no), and waits for
+        /// the answer. The first one can come from the middle of the frame that took the input, the
+        /// second only after it.
+        pub fn wait_taken(&self) {
+            for _ in 0..2 {
+                self.send(SelectionRequestEvent {
+                    response_type: SELECTION_REQUEST_EVENT,
+                    sequence: 0,
+                    time: CURRENT_TIME,
+                    owner: self.window,
+                    requestor: self.asker,
+                    selection: AtomEnum::PRIMARY.into(),
+                    target: AtomEnum::STRING.into(),
+                    property: NONE,
+                });
+                self.x.flush().unwrap();
+                let deadline = Instant::now() + Duration::from_secs(30);
+                loop {
+                    match self.x.poll_for_event().unwrap() {
+                        Some(Event::SelectionNotify(_)) => break,
+                        // The input closed the app.
+                        Some(Event::DestroyNotify(_)) => return,
+                        Some(Event::Error(error)) => {
+                            assert_eq!(error.error_kind, ErrorKind::Window, "{error:?}");
+                            return;
+                        }
+                        Some(_) => {}
+                        None => {
+                            assert!(Instant::now() < deadline, "the app takes no input");
+                            poll_again();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+use app_window::AppWindow;
+
+/// Lets the app's HTTPS downloads through `listener` (its `HTTPS_PROXY`), and on through this
+/// process's own `HTTPS_PROXY` if it has one. Until this runs they wait in the backlog, so a smoke
+/// run can't finish before the test has moved the mouse.
 fn serve_proxy(listener: std::net::TcpListener) {
     use std::io::{Read, Write, copy};
     use std::net::TcpStream;
 
+    let upstream = std::env::var("HTTPS_PROXY").ok();
     std::thread::spawn(move || {
         for app in listener.incoming() {
+            let upstream = upstream.clone();
             std::thread::spawn(move || {
                 let mut app = app.unwrap();
                 // "CONNECT host:port HTTP/1.1" and headers, up to the blank line.
@@ -1244,8 +1464,15 @@ fn serve_proxy(listener: std::net::TcpListener) {
                     head.push(byte[0]);
                 }
                 let head = String::from_utf8(head).unwrap();
-                let mut server = TcpStream::connect(head.split(' ').nth(1).unwrap()).unwrap();
-                app.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
+                let mut server;
+                if let Some(proxy) = &upstream {
+                    let address = proxy.trim_start_matches("http://").trim_end_matches('/');
+                    server = TcpStream::connect(address).unwrap();
+                    server.write_all(head.as_bytes()).unwrap();
+                } else {
+                    server = TcpStream::connect(head.split(' ').nth(1).unwrap()).unwrap();
+                    app.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
+                }
                 let (mut from, mut to) = (app.try_clone().unwrap(), server.try_clone().unwrap());
                 std::thread::spawn(move || copy(&mut from, &mut to));
                 let _ = copy(&mut server, &mut app);
@@ -1255,7 +1482,6 @@ fn serve_proxy(listener: std::net::TcpListener) {
 }
 
 /// With the mouse on the Follow icon, its tooltip is drawn just under the bar. The same shot has Path off: no route, goal ring or edge marker.
-#[cfg(windows)]
 #[test]
 fn follow_tooltip_sits_under_the_bar_and_path_off_hides_the_guide() {
     if !window_tests_enabled() {
@@ -1285,7 +1511,7 @@ fn follow_tooltip_sits_under_the_bar_and_path_off_hides_the_guide() {
         .spawn()
         .unwrap();
     let moved = std::panic::catch_unwind(|| {
-        post_to_window(child.id(), &[(0x200, 0, (36 << 16) | 448)]);
+        post_to_window(child.id(), &[Input::Move((448, 36))]);
     });
     serve_proxy(proxy);
     let status = child.wait().unwrap();
@@ -1328,7 +1554,7 @@ fn follow_tooltip_sits_under_the_bar_and_path_off_hides_the_guide() {
 /// and Esc closes the list; a number field takes typed digits, Esc throws them away and Enter saves
 /// them. Esc also cancels picking a point, and opens the menu only when the debug window has no use
 /// for it.
-#[cfg(all(windows, debug_assertions))]
+#[cfg(debug_assertions)]
 #[test]
 fn debug_window_pages_and_number_field_keys() {
     if !window_tests_enabled() {
@@ -1361,7 +1587,7 @@ fn debug_window_pages_and_number_field_keys() {
     let field = (524, 274);
     click_window(pid, field);
     type_chars(pid, "7");
-    press_key(pid, 0x1b, 0x01);
+    press_key(pid, Key::Esc);
     assert_eq!(
         read().as_deref(),
         Some(text.as_str()),
@@ -1378,7 +1604,7 @@ fn debug_window_pages_and_number_field_keys() {
 
     click_window(pid, field);
     type_chars(pid, "7");
-    press_key(pid, 0x0d, 0x1c);
+    press_key(pid, Key::Enter);
     assert_eq!(
         snap(&read().unwrap()),
         Some(257.0),
@@ -1388,18 +1614,18 @@ fn debug_window_pages_and_number_field_keys() {
     // Set start, then Esc: the pick is cancelled and no menu opens, so the pages work at once.
     let on_page = |page: &str| read().unwrap().contains(&format!("\"page\": \"{page}\""));
     click_window(pid, (490, 178));
-    press_key(pid, ESC.0, ESC.1);
+    press_key(pid, Key::Esc);
     click_window(pid, pages);
     click_window(pid, graph);
     assert!(on_page("Graph"), "Esc opened the menu during a pick");
     // Esc closes the list and nothing else, so the next click opens it again.
     click_window(pid, pages);
-    press_key(pid, ESC.0, ESC.1);
+    press_key(pid, Key::Esc);
     click_window(pid, pages);
     click_window(pid, pathfind);
     assert!(on_page("Pathfind"), "Esc did not only close the list");
     // With the pick gone Esc opens the menu: the next click only closes it.
-    press_key(pid, ESC.0, ESC.1);
+    press_key(pid, Key::Esc);
     click_window(pid, pages);
     click_window(pid, graph);
     assert!(on_page("Pathfind"), "Esc did not cancel the pick");
@@ -1408,7 +1634,6 @@ fn debug_window_pages_and_number_field_keys() {
 
 /// The shop from its tab to the backpack: he buys an item, sends himself to the shop, and there gets
 /// it. The save has it at every step, and he pays once.
-#[cfg(windows)]
 #[test]
 fn he_buys_an_item_and_fetches_it_at_the_shop() {
     if !window_tests_enabled() {
@@ -1464,15 +1689,12 @@ fn he_buys_an_item_and_fetches_it_at_the_shop() {
 }
 
 /// The middle of the price button of `sale_game`'s sign while the map stands where he starts.
-#[cfg(windows)]
 const PRICE: (i32, i32) = (378, 536);
 /// Half the width of the button.
-#[cfg(windows)]
 const PRICE_HALF: i32 = 66;
 
 /// A new game in Strelbishte with 60 €, a map that stays where it is, and ж.к. Гоце Делчев for sale
 /// for 60 €; everything else is open. The save counts what he has bought.
-#[cfg(windows)]
 fn sale_game(name: &str) -> PathBuf {
     use osm_walker::{areas::index_of, conditions};
 
@@ -1491,21 +1713,21 @@ fn sale_game(name: &str) -> PathBuf {
     dir
 }
 
-/// Presses the mouse at `from`, moves it to `to` and lets go there.
-#[cfg(windows)]
-fn drag_window(pid: u32, from: (i32, i32), to: (i32, i32)) {
-    let [from, to] = [from, to].map(|(x, y)| (y << 16) | x);
-    let strokes = [
-        (0x200, 0, from),
-        (0x201, 1, from),
-        (0x200, 1, to),
-        (0x202, 0, to),
-    ];
-    post_to_window(pid, &strokes);
+/// The mouse pressed at `from`, moved to `to` and let go there.
+fn drag(from: At, to: At) -> [Input; 4] {
+    [
+        Input::Move(from),
+        Input::Press(from),
+        Input::Drag(to),
+        Input::Release(to),
+    ]
+}
+
+fn drag_window(pid: u32, from: At, to: At) {
+    post_to_window(pid, &drag(from, to));
 }
 
 /// The names of the areas he has bought, and his money.
-#[cfg(windows)]
 fn bought_and_money(dir: &Path) -> (Vec<String>, u64) {
     let save = read_json(&dir.join("save.json"));
     let names = save["bought_areas"].as_array().cloned().unwrap_or_default();
@@ -1515,7 +1737,6 @@ fn bought_and_money(dir: &Path) -> (Vec<String>, u64) {
 
 /// A drag that begins on the price pans the map and buys nothing; a click buys the area, which is
 /// saved at once, and it is still his after a restart.
-#[cfg(windows)]
 #[test]
 fn he_buys_an_area_on_its_sign_and_keeps_it() {
     if !window_tests_enabled() {
@@ -1548,7 +1769,6 @@ fn he_buys_an_area_on_its_sign_and_keeps_it() {
 }
 
 /// The open side panel takes the clicks on a price it covers.
-#[cfg(windows)]
 #[test]
 fn a_price_under_the_side_panel_cannot_be_pressed() {
     if !window_tests_enabled() {
@@ -1578,7 +1798,6 @@ fn a_price_under_the_side_panel_cannot_be_pressed() {
 
 /// The editor at work: Areas mode, a click on an area, a new condition, a number typed at
 /// the text cursor, all saved at once to the conditions file and to no other.
-#[cfg(windows)]
 #[test]
 fn the_editor_saves_the_conditions_of_the_clicked_area() {
     if !window_tests_enabled() {
@@ -1618,16 +1837,16 @@ fn the_editor_saves_the_conditions_of_the_clicked_area() {
 
     // The new value is selected, so typing replaces it.
     type_chars(pid, "0");
-    press_key(pid, ENTER.0, ENTER.1);
+    press_key(pid, Key::Enter);
     // Left of the 0, so typing 1 gives 10.
     click_window(pid, field);
     type_chars(pid, "1");
-    press_key(pid, ENTER.0, ENTER.1);
+    press_key(pid, Key::Enter);
     assert_eq!(goals(), centre(&[10]));
     // Esc takes typing back; an area stays selected.
     click_window(pid, field);
     type_chars(pid, "7");
-    press_key(pid, ESC.0, ESC.1);
+    press_key(pid, Key::Esc);
     assert_eq!(goals(), centre(&[10]));
     // "Add element" moved down by the first one; closing the window keeps what is typed.
     click_window(pid, (add.0, add.1 + 36));
@@ -1660,7 +1879,6 @@ fn the_editor_saves_the_conditions_of_the_clicked_area() {
 }
 
 /// The editor in Areas mode with a new conditions file, and that file.
-#[cfg(windows)]
 fn editing_areas(name: &str) -> (App, PathBuf) {
     let dir = fresh_dir(name);
     let file = dir.join("conditions.json");
@@ -1672,40 +1890,29 @@ fn editing_areas(name: &str) -> (App, PathBuf) {
     (app, file)
 }
 
-#[cfg(windows)]
 fn read_json(file: &Path) -> serde_json::Value {
     serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
 }
 
-/// Posts what `messages` is with Ctrl held down.
-#[cfg(windows)]
-fn with_ctrl(pid: u32, messages: &[(u32, usize, i32)]) {
-    let ctrl = 1 | (0x1d << 16);
-    let down = [(0x100, 0x11, ctrl)];
-    let up = [(0x101, 0x11, ctrl)];
-    post_to_window(pid, &[&down, messages, &up].concat());
+/// Posts `inputs` with Ctrl held down.
+fn with_ctrl(pid: u32, inputs: &[Input]) {
+    let down = [Input::KeyDown(Key::Ctrl)];
+    let up = [Input::KeyUp(Key::Ctrl)];
+    post_to_window(pid, &[&down, inputs, &up].concat());
 }
 
-/// Ctrl+`vk`.
-#[cfg(windows)]
-fn press_ctrl(pid: u32, vk: usize, scan: i32) {
-    let l = 1 | (scan << 16);
-    with_ctrl(pid, &[(0x100, vk, l), (0x101, vk, l)]);
+/// Ctrl+`key`.
+fn press_ctrl(pid: u32, key: Key) {
+    with_ctrl(pid, &[Input::KeyDown(key), Input::KeyUp(key)]);
 }
 
-#[cfg(windows)]
-const A: (usize, i32) = (0x41, 0x1e);
-#[cfg(windows)]
-const Z: (usize, i32) = (0x5a, 0x2c);
 /// The game's own file, which no test may change.
-#[cfg(windows)]
 const PROPERTIES: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/assets/data/areas/properties.json"
 );
 
 /// Ctrl+A, a new condition and its value: every area in the file has it, and undo takes both back.
-#[cfg(windows)]
 #[test]
 fn the_editor_edits_all_areas_at_once() {
     if !window_tests_enabled() {
@@ -1723,22 +1930,21 @@ fn the_editor_edits_all_areas_at_once() {
         });
         assert!(areas.values().all(|area| *area == expected), "not {goals}");
     };
-    press_ctrl(pid, A.0, A.1);
+    press_ctrl(pid, Key::A);
     click_window(pid, (1130, 226));
     assert_all(0);
     type_chars(pid, "25");
-    press_key(pid, ENTER.0, ENTER.1);
+    press_key(pid, Key::Enter);
     assert_all(25);
-    press_ctrl(pid, Z.0, Z.1);
+    press_ctrl(pid, Key::Z);
     assert_all(0);
-    press_ctrl(pid, Z.0, Z.1);
+    press_ctrl(pid, Key::Z);
     assert_eq!(read_json(&file), serde_json::json!({}));
     assert!(app.close().success());
     assert_eq!(std::fs::read(PROPERTIES).unwrap(), ours);
 }
 
 /// Ctrl+click on a second area, Merge, the split button of the child, and Ctrl+Z twice.
-#[cfg(windows)]
 #[test]
 fn the_editor_merges_splits_and_undoes() {
     if !window_tests_enabled() {
@@ -1750,22 +1956,20 @@ fn the_editor_merges_splits_and_undoes() {
     let merged = serde_json::json!({"Център": {"children": ["кв. Бенковски"], "conditions": []}});
     let nothing = serde_json::json!({});
     click_window(pid, (490, 360));
-    let l = (181 << 16) | 598;
-    with_ctrl(pid, &[(0x200, 0, l), (0x201, 1, l), (0x202, 0, l)]);
+    with_ctrl(pid, &click((598, 181)));
     click_window(pid, (1130, 342));
     assert_eq!(read_json(&file), merged);
     click_window(pid, (1246, 322));
     assert_eq!(read_json(&file), nothing);
-    press_ctrl(pid, Z.0, Z.1);
+    press_ctrl(pid, Key::Z);
     assert_eq!(read_json(&file), merged);
-    press_ctrl(pid, Z.0, Z.1);
+    press_ctrl(pid, Key::Z);
     assert_eq!(read_json(&file), nothing);
     assert!(app.close().success());
     assert_eq!(std::fs::read(PROPERTIES).unwrap(), ours);
 }
 
 /// Typing in the Name field renames the clicked area, and its reset button takes that back.
-#[cfg(windows)]
 #[test]
 fn the_editor_renames_an_area() {
     if !window_tests_enabled() {
@@ -1776,11 +1980,11 @@ fn the_editor_renames_an_area() {
     let pid = app.child.id();
     click_window(pid, (490, 360));
     click_window(pid, (1170, 78));
-    press_ctrl(pid, A.0, A.1);
+    press_ctrl(pid, Key::A);
     // Windows doesn't know Ctrl is down, so the A may be typed too.
-    press_key(pid, 0x08, 0x0e);
+    press_key(pid, Key::Backspace);
     type_chars(pid, "Сърцето");
-    press_key(pid, ENTER.0, ENTER.1);
+    press_key(pid, Key::Enter);
     let renamed = serde_json::json!({"Център": {"conditions": [], "name": "Сърцето"}});
     assert_eq!(read_json(&file), renamed);
     click_window(pid, (1254, 78));
@@ -1791,7 +1995,6 @@ fn the_editor_renames_an_area() {
 
 /// Mode Shops: a new shop is saved without a position, a drag of the map doesn't place it, and the
 /// next click does.
-#[cfg(windows)]
 #[test]
 fn the_editor_places_a_new_shop_with_a_click() {
     if !window_tests_enabled() {
@@ -1811,14 +2014,9 @@ fn the_editor_places_a_new_shop_with_a_click() {
     click_window(pid, (1170, 118));
     click_window(pid, (1130, 118));
     assert_eq!(shop(), serde_json::json!({}));
-    let at = |x: i32| (360 << 16) | x;
-    let drag = [
-        (0x200, 0, at(490)),
-        (0x201, 1, at(490)),
-        (0x200, 1, at(590)),
-    ];
-    post_to_window(pid, &drag);
-    post_to_window(pid, &[(0x202, 0, at(590))]);
+    let [held @ .., release] = drag((490, 360), (590, 360));
+    post_to_window(pid, &held);
+    post_to_window(pid, &[release]);
     assert_eq!(shop(), serde_json::json!({}));
     // The place that was in the middle at the start.
     click_window(pid, (590, 360));
@@ -1834,7 +2032,6 @@ fn the_editor_places_a_new_shop_with_a_click() {
 
 /// Clicks on the bar's icons save both settings: Follow toggles the camera, Path the route; clicks
 /// on the rest of the bar, on the map or while the Esc menu is open save nothing.
-#[cfg(windows)]
 #[test]
 fn clicking_the_bar_icons_toggles_and_saves_them() {
     if !window_tests_enabled() {
@@ -1863,7 +2060,7 @@ fn clicking_the_bar_icons_toggles_and_saves_them() {
     assert_eq!(read(), Some(saved("follow", false)));
 
     // With the Esc menu open a click outside it only closes it.
-    press_key(pid, ESC.0, ESC.1);
+    press_key(pid, Key::Esc);
     click_window(pid, path);
     assert_eq!(read(), Some(saved("follow", false)), "clicked through");
     click_window(pid, path);
@@ -1874,7 +2071,6 @@ fn clicking_the_bar_icons_toggles_and_saves_them() {
 /// After spawn a left drag on the map pans only with the camera Free: the app runs on a fresh tile
 /// cache, strokes the map ~14 z14 tiles east, and only a panned view requests tiles that far from
 /// the start (z14 x 9253; the walker, at 10 m/s from within 1 km, can't reach them).
-#[cfg(windows)]
 #[test]
 fn a_drag_pans_after_spawn_only_with_the_camera_free() {
     if !window_tests_enabled() {
@@ -1888,19 +2084,9 @@ fn a_drag_pans_after_spawn_only_with_the_camera_free() {
         }
         let mut app = App::start(&dir, &[]);
         app.wait_opened();
-        let (from, to) = (700 | (300 << 16), 100 | (300 << 16));
-        // 600 px left per stroke at z15 (512 px per z14 tile), with the button held (MK_LBUTTON).
-        let strokes: Vec<_> = (0..12)
-            .flat_map(|_| {
-                [
-                    (0x200, 0, from),
-                    (0x201, 1, from),
-                    (0x200, 1, to),
-                    (0x202, 0, to),
-                ]
-            })
-            .collect();
-        post_to_window(app.child.id(), &strokes);
+        // 600 px left per stroke at z15 (512 px per z14 tile), with the button held.
+        let stroke = drag((700, 300), (100, 300));
+        post_to_window(app.child.id(), &stroke.repeat(12));
         let_it_run(5);
         app.assert_running();
         drop(app);

@@ -27,6 +27,10 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 [dev-dependencies]
 criterion = "0.8.2"
 
+# The window tests' input on Linux.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+x11rb = { version = "0.14.0", features = ["res"] }
+
 # Only the criterion benches run under `cargo bench`, so criterion flags such as `--save-baseline` reach no libtest harness.
 [lib]
 bench = false

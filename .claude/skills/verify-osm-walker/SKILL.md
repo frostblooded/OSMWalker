@@ -16,6 +16,8 @@ $s = ".claude\skills\verify-osm-walker\scripts"
 & $s\hidden.ps1 -Log target\verify\<run>\bench.log -Cmd "set OSM_WALKER_BENCH=target\verify\<run>\bench.txt&& target\debug\osm_walker.exe"
 ```
 
+On Linux only `scripts/check.sh` exists (`check.sh all`, or `check.sh "esc_menu closing_"`): the window tests run under Xvfb. For a shot, start the app with the smoke variables under the same `xvfb-run` line.
+
 Pick the proof by what changed:
 
 - **What the window shows:** `shots.ps1`, then open every PNG with Read and say what it shows. A shot with no page is the bare map.
