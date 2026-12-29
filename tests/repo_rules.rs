@@ -51,6 +51,8 @@ fn files(path: &Path, extension: &str) -> Vec<PathBuf> {
 
 fn docs() -> Vec<(PathBuf, String)> {
     let found = DOCS.iter().flat_map(|doc| files(&root().join(doc), "md"));
+    // Other projects' files, copied unchanged.
+    let found = found.filter(|path| !path.starts_with(root().join(".claude/vendor")));
     found.map(|path| (path.clone(), read(&path))).collect()
 }
 

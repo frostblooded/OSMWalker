@@ -24,15 +24,17 @@ cargo frames                                                      # average fram
 .claude\skills\formal-verify-osm-walker\scripts\kani.ps1         # Kani proofs, in Docker
 ```
 
+On Linux, the cloud container included, `.claude/skills/verify-osm-walker/scripts/check.sh` does the same as `check.ps1` (`check.sh all` for the window tests too, under Xvfb). It needs `tiles.openfreemap.org` in the environment's allowed hosts.
+
 Run the window tests when a change touches drawing, the window, input, the debug UI, the bar, the walker, smoke or bench mode.
 
 ## How to work here
 
 The user wants hands-off work. They steer through occasional questions and reviews of results.
 
-**Caveman and ponytail (level full) are always on**, in every session, poteto mode and subagents included; `.claude/settings.json` enables both plugins and pins their modes. Caveman shapes every chat reply: answer first, terse, no filler; code, docs, commits and questions to the user stay in normal prose. Ponytail shapes every change: the smallest one that fully solves the task, reusing what exists, and a closing line or two on what was skipped or not checked. If their session-start text is missing, invoke the `caveman:caveman` and `ponytail:ponytail` skills. Only the user turns them off, for that session. This does not add a ponytail review or audit; run those only when the user asks.
+**Caveman and ponytail (level full) are always on**, in every session, poteto mode and subagents included; `.claude/settings.json` enables both plugins and pins their modes. Caveman shapes every chat reply: answer first, terse, no filler; code, docs, commits and questions to the user stay in normal prose. Ponytail shapes every change: the smallest one that fully solves the task, reusing what exists, and a closing line or two on what was skipped or not checked. If their session-start text is missing, invoke the `caveman:caveman` and `ponytail:ponytail` skills, or read their copies in `.claude/vendor/`. Only the user turns them off, for that session. This does not add a ponytail review or audit; run those only when the user asks.
 
-**Always work in poteto mode on anything that is not simple**, even when the user does not type `/pstack:poteto-mode`. Simple tasks (a question, a one-line fix, a small text edit) may skip it. The `Skill` tool refuses it, so before starting, read `<pstack>/skills/poteto-mode/SKILL.md` and `<pstack>/docs/harness/claude-code.md` (`<pstack>` is its `installPath` in `~/.claude/plugins/installed_plugins.json`), then the matching playbook, and follow them. This is for the main session; a subagent does only its own brief. Poteto mode decides which agents do the work. Where it differs from this file on anything else, this file wins:
+**Always work in poteto mode on anything that is not simple**, even when the user does not type `/pstack:poteto-mode`. Simple tasks (a question, a one-line fix, a small text edit) may skip it. The `Skill` tool refuses it, so before starting, read `<pstack>/skills/poteto-mode/SKILL.md` and `<pstack>/docs/harness/claude-code.md` (`<pstack>` is its `installPath` in `~/.claude/plugins/installed_plugins.json`, or `.claude/vendor/pstack` when it is not installed, as in the cloud; there `general-purpose` agents that read its `agents/poteto-agent.md` stand in for `pstack:poteto-agent`), then the matching playbook, and follow them. This is for the main session; a subagent does only its own brief. Poteto mode decides which agents do the work. Where it differs from this file on anything else, this file wins:
 
 - **Visuals:** `game-visuals-designer` runs as step 2 says, and the user approves a mockup before any code.
 - **Reviews:** skip `interrogate`, `no-comments` and other review passes unless the user asks. Checking a subagent's diff yourself is not a review pass.
@@ -48,7 +50,7 @@ The user wants hands-off work. They steer through occasional questions and revie
 3. **No automatic code reviews.** Review only when the user asks.
 4. **Test always.** New logic gets tests; run `cargo test` often, not only at the end. Keep all three layers working: offline unit/integration tests, live network tests, and the end-to-end app smoke test.
 5. **Commit and push to `master` without asking** once an implementation is finished: checks pass, step 6 is done, and `game-visuals-designer` approved any UI change. Only the main session commits and pushes, never a subagent. Commit only this task's changes and leave other uncommitted work alone. No branches or PRs, and never force-push: if the push is rejected, rebase on `origin/master`, re-run the checks and push again. Do not push failing or unfinished work; report it instead.
-6. **Deslop before the commit.** When an implementation is done and tested, apply `/deslop` (cursor-team-kit: `~/.claude/plugins/marketplaces/cursor-plugins/cursor-team-kit/skills/deslop/SKILL.md`) to the change's uncommitted diff, re-run fmt, clippy and the tests, and tell the user what it changed.
+6. **Deslop before the commit.** When an implementation is done and tested, apply `/deslop` (cursor-team-kit: `~/.claude/plugins/marketplaces/cursor-plugins/cursor-team-kit/skills/deslop/SKILL.md`, or `.claude/vendor/cursor-team-kit/skills/deslop/SKILL.md`) to the change's uncommitted diff, re-run fmt, clippy and the tests, and tell the user what it changed.
 
 **Never use a fixed delay to wait for something** (clippy stops `thread::sleep`). Wait for the signal that it is done (a result arriving, a state, a line the app prints), never for a guessed time, and don't hold back or prolong what is shown by a timer either. Animations and a timeout that reports a failure are fine.
 
