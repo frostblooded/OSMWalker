@@ -11,6 +11,7 @@ use osm_walker::mesh::{
     BRIDGE, GROUND, LineMesh, TUNNEL, WATER_PART, build_areas, build_lines, join, rail_part,
     road_part,
 };
+use osm_walker::pois::Pois;
 use osm_walker::style::RAIL;
 use osm_walker::{DecodedTile, TILE_SIZE, TileId, View, tile_point_to_world};
 
@@ -20,11 +21,12 @@ pub struct ReadyTile {
     pub data: DecodedTile,
     /// Areas in tile fractions, in three parts: landcover/landuse/park, water, buildings.
     fills: Option<GpuMesh>,
-    /// Lines in pixels from the tile corner at `zoom`, in `LINE_PARTS` parts.
+    /// Lines in pixels from the tile corner at the zoom in `built`, in `LINE_PARTS` parts.
     lines: Option<GpuMesh>,
-    /// Label candidates at `zoom`.
+    /// Label candidates as `built`.
     pub labels: Vec<LabelCandidate>,
-    zoom: Option<f64>,
+    /// The zoom and the parts of POIs that lines and labels are built for.
+    built: Option<(f64, Pois)>,
     widths: WidthCache,
 }
 
@@ -41,27 +43,31 @@ impl ReadyTile {
             data,
             lines: None,
             labels: Vec::new(),
-            zoom: None,
+            built: None,
             widths: WidthCache::default(),
         }
     }
 
-    /// Whether lines and labels are built for `zoom`.
-    pub fn is_prepared(&self, zoom: f64) -> bool {
-        self.zoom == Some(zoom)
+    /// Whether lines and labels are built for `zoom` and `pois`.
+    pub fn is_prepared(&self, zoom: f64, pois: Pois) -> bool {
+        self.built == Some((zoom, pois))
     }
 }
 
-/// Builds line geometry and label candidates for `zoom` in each of `tiles` (with its tile zoom)
-/// not built for it yet. A zoom change rebuilds every tile in or near the window in one frame, so the CPU work
-/// runs on two threads per tile, lines and labels; the upload stays on this thread.
+/// Builds line geometry and label candidates for `zoom` and `pois` in each of `tiles` (with its
+/// tile zoom) not built for them yet. A zoom change rebuilds every tile in or near the window in one
+/// frame, so the CPU work runs on two threads per tile, lines and labels; the upload stays on this
+/// thread.
 // shortcut: tiles are never evicted, so each keeps one zoom's caches; free them with the tile if eviction comes.
 pub fn prepare<'a>(
     tiles: impl Iterator<Item = (u8, &'a mut ReadyTile)>,
     zoom: f64,
+    pois: Pois,
     font: &LabelFont,
 ) {
-    let mut tiles: Vec<_> = tiles.filter(|(_, tile)| !tile.is_prepared(zoom)).collect();
+    let mut tiles: Vec<_> = tiles
+        .filter(|(_, tile)| !tile.is_prepared(zoom, pois))
+        .collect();
     let built: Vec<_> = std::thread::scope(|scope| {
         let workers: Vec<_> = tiles
             .iter_mut()
@@ -71,7 +77,7 @@ pub fn prepare<'a>(
                 let data = &*data;
                 let lines = scope.spawn(move || join(&build_lines(data, zoom, scale)));
                 let labels = scope.spawn(move || {
-                    labels::collect(data, scale, zoom, &|text, size| {
+                    labels::collect(data, scale, zoom, pois, &|text, size| {
                         widths.width(text, size, |s, size| font.measure(s, size, Weight::Regular))
                     })
                 });
@@ -89,7 +95,7 @@ pub fn prepare<'a>(
     for ((_, tile), ((vertices, indices, starts), labels)) in tiles.into_iter().zip(built) {
         tile.lines = GpuMesh::from_buffers(&vertices, &indices, starts);
         tile.labels = labels;
-        tile.zoom = Some(zoom);
+        tile.built = Some((zoom, pois));
     }
 }
 

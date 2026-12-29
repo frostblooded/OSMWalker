@@ -75,6 +75,17 @@ By shop, with ids like those of the items: `{"1798387200000": {"position": [42.6
 
 `src/shops.rs` reads and writes it.
 
+## `pois/properties.json`
+
+What the map shows of OpenStreetMap's points of interest, by part: `{"dots": {"shown": true},
+"icons": {"shown": true}, "names": {"shown": true}}`. A part that is not shown is left out, so with
+no file none is.
+
+- `icons`: the icons of those that have one. `dots`: the dots of the others. `names`: the names of
+  both, also when the icon or dot is not shown.
+
+`src/pois.rs` reads and writes it; `cargo run editor` edits it.
+
 ## `areas/areas.topojson`
 
 312 areas that cover all of Sofia municipality with no gaps and no overlaps: neighbourhoods, housing

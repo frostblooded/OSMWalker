@@ -8,7 +8,7 @@ How UI is placed and styled in OSM Walker today. The maintainer asked for a rede
 - No row or box that holds a single control when it can join a neighbour.
 - Icons over text for familiar actions. Fewer buttons, and fewer button roles.
 - Always show before and after screenshots of a UI change.
-- When a UI change can be done more than one clear way, show 3 proposals first (see "Proposals").
+- When a UI change can be done more than one clear way, show 1 to 3 proposals first, as many as make sense (see "Proposals").
 
 ## Surfaces in this app
 
@@ -69,7 +69,7 @@ Map labels slide under the chrome, like roads and buildings; never hide a label 
 
 ## Proposals
 
-When a UI change can be done in more than one clear way, show 3 proposals before building: throwaway HTML mockups over a real screenshot (`OSM_WALKER_SMOKE_UI`, see `.claude/skills/verify-osm-walker/SKILL.md`), behind one switcher, each labelled, with a recommendation. Build only the one the maintainer picks. When the change follows directly from these rules or the design system, one mockup is enough; the maintainer still sees and approves it before any code (`CLAUDE.md`, UI work).
+When a UI change can be done in more than one clear way, show them before building, 1 to 3 proposals and never one added only to fill the number: throwaway HTML mockups over a real screenshot (`OSM_WALKER_SMOKE_UI`, see `.claude/skills/verify-osm-walker/SKILL.md`), behind one switcher, each labelled, with a recommendation. Build only the one the maintainer picks. When the change follows directly from these rules or the design system, one mockup is enough; the maintainer still sees and approves it before any code (`CLAUDE.md`, UI work).
 
 ## Proof
 

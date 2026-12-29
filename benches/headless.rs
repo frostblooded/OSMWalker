@@ -5,6 +5,7 @@ use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use macroquad::math::{Rect, vec2};
+use osm_walker::pois::Pois;
 use osm_walker::{TILE_SIZE, TileId, cell, decode_tile, labels, mesh};
 
 const FIXTURE: &str = "tests/fixtures/14_9253_6039.pbf";
@@ -52,11 +53,19 @@ fn benches(c: &mut Criterion) {
     });
 
     c.bench_function("label_prep", |b| {
-        b.iter(|| labels::collect(black_box(&tile), scale(PREP_ZOOM), PREP_ZOOM, &text_width))
+        b.iter(|| {
+            labels::collect(
+                black_box(&tile),
+                scale(PREP_ZOOM),
+                PREP_ZOOM,
+                Pois::ALL,
+                &text_width,
+            )
+        })
     });
 
     // 2x2 copies of the tile, as tiles arrive in an 800x600 window at z17.
-    let candidates = labels::collect(&tile, scale(PLACE_ZOOM), PLACE_ZOOM, &text_width);
+    let candidates = labels::collect(&tile, scale(PLACE_ZOOM), PLACE_ZOOM, Pois::ALL, &text_width);
     let reference = FIXTURE_TILE;
     let tiles: Vec<TileId> = [(0, 0), (1, 0), (0, 1), (1, 1)]
         .into_iter()

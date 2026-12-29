@@ -1,6 +1,7 @@
 //! The editor's property panel: the Mode, and the name, conditions and merges of the selected
-//! areas, or all shops and the items they sell. What a press or a key does is tested without a
-//! window; `area_edits` has the edits themselves. Every edit is saved at once.
+//! areas, all shops and the items they sell, or what the map shows of POIs. What a press or
+//! a key does is tested without a window; `area_edits` has the edits themselves. Every edit is
+//! saved at once.
 
 use std::path::PathBuf;
 
@@ -8,6 +9,7 @@ use macroquad::prelude::*;
 use osm_walker::areas::AREAS;
 use osm_walker::conditions::{self, AreaProperties};
 use osm_walker::items::{self, Item, ItemId, Items, Modifier};
+use osm_walker::pois::{self, Pois};
 use osm_walker::shops::{self, Shop, ShopId, Shops};
 use osm_walker::style::{self, hex};
 
@@ -40,16 +42,19 @@ pub enum Mode {
     None,
     Areas,
     Shops,
+    /// What the map shows of OpenStreetMap's POIs.
+    Osm,
 }
 
 impl Mode {
-    const ALL: [Mode; 3] = [Mode::None, Mode::Areas, Mode::Shops];
+    const ALL: [Mode; 4] = [Mode::None, Mode::Areas, Mode::Shops, Mode::Osm];
 
     fn name(self) -> &'static str {
         match self {
             Mode::None => "None",
             Mode::Areas => "Areas",
             Mode::Shops => "Shops",
+            Mode::Osm => "OSM",
         }
     }
 }
@@ -118,6 +123,7 @@ enum Action {
     Sell(ItemId, bool),
     AddModifier(ItemId),
     RemoveModifier(ItemId, usize),
+    ShowPois(Pois),
     Retry,
 }
 
@@ -156,8 +162,8 @@ enum Owner {
     Box,
     /// A shop that waits for the click that places it.
     Placing,
-    /// Mode Shops.
-    Shops,
+    /// A mode in which the map selects no areas.
+    NoAreas,
     Map,
 }
 
@@ -194,7 +200,7 @@ fn key_action(key: Key, owner: Owner) -> KeyAction {
         (Owner::Placing, Key::Esc) => KeyAction::StopPlacing,
         (Owner::Map, Key::Esc) => KeyAction::Deselect,
         (Owner::Map, Key::CtrlA) => KeyAction::SelectAll,
-        (Owner::Placing | Owner::Shops | Owner::Map, Key::CtrlZ) => KeyAction::Undo,
+        (Owner::Placing | Owner::NoAreas | Owner::Map, Key::CtrlZ) => KeyAction::Undo,
         _ => KeyAction::Nothing,
     }
 }
@@ -204,6 +210,7 @@ pub struct Paths {
     pub areas: PathBuf,
     pub shops: PathBuf,
     pub items: PathBuf,
+    pub pois: PathBuf,
 }
 
 pub struct Panel {
@@ -229,17 +236,23 @@ pub struct Panel {
     shown: Vec<usize>,
     paths: Paths,
     /// What the files hold.
-    written: (AreaProperties, Shops, Items),
+    written: (AreaProperties, Shops, Items, Pois),
     /// Whether the last save worked; None before the first edit.
     saved: Option<bool>,
 }
 
 impl Panel {
     /// `paths` hold the data already; edits are saved there.
-    pub fn new(properties: AreaProperties, shops: Shops, items: Items, paths: Paths) -> Self {
+    pub fn new(
+        properties: AreaProperties,
+        shops: Shops,
+        items: Items,
+        pois: Pois,
+        paths: Paths,
+    ) -> Self {
         Panel {
-            written: (properties.clone(), shops.clone(), items.clone()),
-            edits: AreaEdits::new(properties, shops, items),
+            written: (properties.clone(), shops.clone(), items.clone(), pois),
+            edits: AreaEdits::new(properties, shops, items, pois),
             mode: Mode::None,
             picked: None,
             hovered: Vec::new(),
@@ -284,6 +297,10 @@ impl Panel {
         if written.2 != *items && wrote("items", items::save(&self.paths.items, items)) {
             written.2 = items.clone();
         }
+        let pois = edits.pois();
+        if written.3 != pois && wrote("POIs", pois::save(&self.paths.pois, &pois)) {
+            written.3 = pois;
+        }
         self.saved = Some(saved);
     }
 
@@ -322,10 +339,10 @@ impl Panel {
 
     /// Where what scrolls begins.
     fn top(&self) -> f32 {
-        if self.mode == Mode::Shops {
-            64.0
-        } else {
+        if self.mode == Mode::Areas {
             100.0
+        } else {
+            64.0
         }
     }
 
@@ -471,8 +488,8 @@ impl Panel {
                 Owner::Box
             } else if self.placing.is_some() {
                 Owner::Placing
-            } else if self.mode == Mode::Shops {
-                Owner::Shops
+            } else if self.mode != Mode::Areas {
+                Owner::NoAreas
             } else {
                 Owner::Map
             };
@@ -491,17 +508,19 @@ impl Panel {
                 KeyAction::Deselect => self.select(|edits| edits.select(None)),
                 KeyAction::SelectAll => self.select(AreaEdits::select_all),
                 KeyAction::Undo => {
-                    let areas = self.edits.properties().clone();
+                    let (areas, pois) = (self.edits.properties().clone(), self.edits.pois());
                     if self.edits.undo() {
                         // Shows what came back, also when it was edited in another mode.
-                        let mode = if areas == *self.edits.properties() {
+                        let mode = if pois != self.edits.pois() {
+                            Mode::Osm
+                        } else if areas == *self.edits.properties() {
                             Mode::Shops
                         } else {
                             Mode::Areas
                         };
                         if mode != self.mode {
                             self.pick(mode);
-                        } else if mode == Mode::Shops {
+                        } else if mode != Mode::Areas {
                             self.edits.select(None);
                         }
                         self.edited(true);
@@ -607,6 +626,10 @@ impl Panel {
                 });
                 self.edited(changed);
             }
+            Action::ShowPois(pois) => {
+                let changed = self.edits.set_pois(pois);
+                self.edited(changed);
+            }
             Action::Retry => self.save(),
         }
         self.selection_changed();
@@ -645,7 +668,7 @@ impl Panel {
             if self.mode == Mode::Areas {
                 self.header(&mut column, &mut shown, now);
             }
-            if self.mode == Mode::Shops || !self.edits.selected().is_empty() {
+            if self.mode != Mode::Areas || !self.edits.selected().is_empty() {
                 let wheel = if r.contains(under.mouse) { wheel } else { 0.0 };
                 self.scrolled(&mut column, &mut shown, r, wheel, now);
             }
@@ -816,14 +839,38 @@ impl Panel {
     /// Everything that scrolls.
     fn properties(&self, column: &mut Column, now: f64) -> Shown {
         let mut shown = Shown::default();
-        if self.mode == Mode::Shops {
-            self.shops(column, &mut shown);
-            column.gap(12.0);
-            self.items(column, &mut shown, now);
-        } else {
-            self.areas(column, &mut shown, now);
+        match self.mode {
+            Mode::None => {}
+            Mode::Areas => self.areas(column, &mut shown, now),
+            Mode::Shops => {
+                self.shops(column, &mut shown);
+                column.gap(12.0);
+                self.items(column, &mut shown, now);
+            }
+            Mode::Osm => self.pois(column, &mut shown),
         }
         shown
+    }
+
+    fn pois(&self, column: &mut Column, shown: &mut Shown) {
+        let (mut pois, mut pressed) = (self.edits.pois(), false);
+        for (i, (label, on)) in [
+            ("POI Icons", &mut pois.icons),
+            ("POI Names", &mut pois.names),
+            ("POI Dots", &mut pois.dots),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if i > 0 {
+                column.gap(4.0);
+            }
+            let row = column.take(ui::CONTROL_H);
+            pressed |= column.switch_in_look(row, label, ui::body(style::TEXT_MUTED), on);
+        }
+        if pressed {
+            shown.action = Some(Action::ShowPois(pois));
+        }
     }
 
     /// An array's row, which folds what is under it; false when it is folded.
@@ -1456,10 +1503,11 @@ mod tests {
                 areas: dir.join("areas.json"),
                 shops: dir.join("shops.json"),
                 items: dir.join("items.json"),
+                pois: dir.join("pois.json"),
             };
             let edits = selected(goals);
             let areas = edits.properties().clone();
-            let mut panel = Panel::new(areas, Shops::new(), Items::new(), paths);
+            let mut panel = Panel::new(areas, Shops::new(), Items::new(), Pois::default(), paths);
             panel.mode = Mode::Areas;
             panel.edits = edits;
             panel.selection_changed();
@@ -1570,7 +1618,7 @@ mod tests {
             (Owner::Field, [Restore, SelectText, Restore, Commit]),
             (Owner::Box, [DropBox, Nothing, Nothing, Nothing]),
             (Owner::Placing, [StopPlacing, Nothing, Undo, Nothing]),
-            (Owner::Shops, [Nothing, Nothing, Undo, Nothing]),
+            (Owner::NoAreas, [Nothing, Nothing, Undo, Nothing]),
             (Owner::Map, [Deselect, SelectAll, Undo, Nothing]),
         ];
         for (owner, actions) in table {
@@ -2001,6 +2049,65 @@ mod tests {
         // Ctrl+A selects no areas here.
         test.key(KeyCode::A, true);
         assert!(test.panel.edits.selected().is_empty());
+    }
+
+    #[test]
+    fn the_osm_mode_switches_the_parts_of_pois() {
+        let mut test = Test::new("osm", &[&[10]]);
+        test.press(200.0, 26.0);
+        test.press(200.0, 146.0);
+        assert_eq!(test.panel.picked, Some(Mode::Osm));
+        assert!(test.panel.edits.selected().is_empty());
+        // The rows are at y 64, 96 and 128.
+        let mut expected = Pois::default();
+        for (y, part) in [
+            (78.0, (|pois| &mut pois.icons) as fn(&mut Pois) -> &mut bool),
+            (110.0, |pois| &mut pois.names),
+            (142.0, |pois| &mut pois.dots),
+        ] {
+            test.press(150.0, y);
+            *part(&mut expected) = true;
+            assert_eq!(test.panel.edits.pois(), expected);
+            assert_eq!(pois::load(&test.panel.paths.pois), Ok(expected));
+        }
+        test.press(150.0, 78.0);
+        expected.icons = false;
+        assert_eq!(pois::load(&test.panel.paths.pois), Ok(expected));
+        assert!(!test.panel.paths.areas.exists() && !test.panel.paths.shops.exists());
+
+        // Neither selects an area here.
+        test.key(KeyCode::A, true);
+        test.key(KeyCode::Escape, false);
+        assert!(test.panel.edits.selected().is_empty());
+
+        // An undo from another mode opens this one.
+        test.press(200.0, 26.0);
+        test.press(200.0, 90.0);
+        assert_eq!(test.panel.mode, Mode::Areas);
+        test.key(KeyCode::Z, true);
+        assert_eq!(
+            (test.panel.mode, test.panel.picked),
+            (Mode::Osm, Some(Mode::Osm))
+        );
+        assert_eq!(test.panel.edits.pois(), Pois::ALL);
+        assert_eq!(pois::load(&test.panel.paths.pois), Ok(Pois::ALL));
+        test.key(KeyCode::Z, true);
+        assert!(!test.panel.edits.pois().dots);
+    }
+
+    #[test]
+    fn a_failed_save_of_a_switch_offers_retry() {
+        let mut test = Test::new("osm-retry", &[]);
+        test.panel.mode = Mode::Osm;
+        // A folder in the file's place.
+        let file = test.panel.paths.pois.clone();
+        std::fs::create_dir(&file).unwrap();
+        test.press(150.0, 78.0);
+        assert_eq!(test.panel.saved, Some(false));
+        std::fs::remove_dir(&file).unwrap();
+        test.press(270.0, 694.0);
+        assert_eq!(test.panel.saved, Some(true));
+        assert!(pois::load(&file).unwrap().icons);
     }
 
     /// Mode Shops with one new item, open: its rows are at y 192, 224, 256, 288 and 320, the frame

@@ -88,6 +88,7 @@ impl App {
             .env("OSM_WALKER_CONDITIONS", dir.join("conditions.json"))
             .env("OSM_WALKER_SHOPS", dir.join("shops.json"))
             .env("OSM_WALKER_ITEMS", dir.join("items.json"))
+            .env("OSM_WALKER_POIS", dir.join("pois.json"))
             .envs(env.iter().copied())
             .stderr(Stdio::piped())
             .spawn()
@@ -435,6 +436,7 @@ fn no_street_node_near_the_start_fails_smoke_and_bench() {
             .env("OSM_WALKER_CONDITIONS", dir.join("conditions.json"))
             .env("OSM_WALKER_SHOPS", dir.join("shops.json"))
             .env("OSM_WALKER_ITEMS", dir.join("items.json"))
+            .env("OSM_WALKER_POIS", dir.join("pois.json"))
             .env(env, &value)
             .output()
             .unwrap();
@@ -828,7 +830,7 @@ fn smoke_shows_the_loading_screen() {
         assert_eq!(walked, 1.0, "{page}: no walked route");
         let ahead = share_close(&image, 405..505, 279..281, HAIRLINE, 4);
         assert_eq!(ahead, 1.0, "{page}: no route ahead");
-        let retry = share_close(&image, 453..459, 350..366, ACCENT, 4);
+        let retry = share_close(&image, 455..459, 352..362, ACCENT, 4);
         assert_eq!(retry, f32::from(page == "load_failed"), "{page}: Retry");
     }
 }
@@ -1261,6 +1263,8 @@ fn follow_tooltip_sits_under_the_bar_and_path_off_hides_the_guide() {
         .current_dir(&dir)
         .env("OSM_WALKER_SMOKE_SCREENSHOT", &screenshot)
         .env("OSM_WALKER_SMOKE_UI", "panel")
+        // No shops: their marks have the colour of the goal's.
+        .env("OSM_WALKER_SHOPS", dir.join("shops.json"))
         .env(
             "HTTPS_PROXY",
             format!("http://{}", proxy.local_addr().unwrap()),

@@ -10,6 +10,7 @@ use std::ops::Range;
 use macroquad::prelude::*;
 
 use crate::mesh::layer;
+use crate::pois::Pois;
 use crate::style::{self, hex};
 use crate::{DecodedTile, Feature, Shape, TileId};
 
@@ -294,11 +295,13 @@ impl WidthCache {
 }
 
 /// Every label a tile offers at `zoom`, with pixel positions for tile fractions times `scale`.
+/// Of its points of interest only the parts in `pois`; parks always have their name.
 /// `text_width` measures text at a font size in pixels.
 pub fn collect(
     data: &DecodedTile,
     scale: f32,
     zoom: f64,
+    pois: Pois,
     text_width: &dyn Fn(&str, u16) -> f32,
 ) -> Vec<LabelCandidate> {
     let mut out = Vec::new();
@@ -443,10 +446,17 @@ pub fn collect(
             continue;
         }
 
-        let text = zoom >= text_zoom && !feature.name.is_empty();
+        let text = pois.names && zoom >= text_zoom && !feature.name.is_empty();
         let color = icon.map_or(hex(0x734a08), style::icon_tint);
-        let marker = (icon, icon.is_none(), text);
-        out.extend(points(feature, (3, feature.rank), 11, color, marker));
+        let marker = (
+            icon.filter(|_| pois.icons),
+            icon.is_none() && pois.dots,
+            text,
+        );
+
+        if marker != (None, false, false) {
+            out.extend(points(feature, (3, feature.rank), 11, color, marker));
+        }
     }
 
     out
@@ -584,7 +594,7 @@ mod tests {
         let tile = crate::decode_tile(bytes).unwrap();
         let width = |text: &str, size: u16| text.chars().count() as f32 * size as f32 * 0.55;
 
-        collect(&tile, 2048.0, 17.0, &width)
+        collect(&tile, 2048.0, 17.0, Pois::ALL, &width)
     }
 
     fn tile(dx: u32, dy: u32) -> TileId {

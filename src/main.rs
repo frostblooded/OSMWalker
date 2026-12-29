@@ -49,6 +49,7 @@ use osm_walker::hover::hit_test;
 use osm_walker::items::{self, Items};
 use osm_walker::labels::{self, Placed, Placement};
 use osm_walker::pathfind::CellState;
+use osm_walker::pois;
 use osm_walker::route;
 use osm_walker::save;
 use osm_walker::shops::{self, Shops};
@@ -297,6 +298,10 @@ async fn play() {
             (properties, shops, items, panel, card, None)
         }
     };
+    let pois = pois::load(&pois::path()).unwrap_or_else(|error| {
+        eprintln!("POI parts ignored: {error}");
+        Default::default()
+    });
     let mut mood = Mood::default();
     let locks = Rc::new(Locks::new(
         &properties,
@@ -861,7 +866,7 @@ async fn play() {
 
         for &tile in &nearby {
             match request_tile(&mut tiles, &fetcher, tile) {
-                TileState::Ready(ready) => unprepared |= !ready.is_prepared(draw_view.zoom),
+                TileState::Ready(ready) => unprepared |= !ready.is_prepared(draw_view.zoom, pois),
                 TileState::Loading => all_ready = false,
                 TileState::Failed => any_failed = true,
             }
@@ -901,7 +906,7 @@ async fn play() {
                 TileState::Ready(ready) if nearby.contains(tile) => Some((tile.z, ready.as_mut())),
                 _ => None,
             });
-            render::prepare(nearby_ready, draw_view.zoom, font);
+            render::prepare(nearby_ready, draw_view.zoom, pois, font);
         }
 
         if !matches!(&placement, Some((zoom, _)) if *zoom == draw_view.zoom) {

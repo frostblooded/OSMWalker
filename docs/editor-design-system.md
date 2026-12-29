@@ -19,7 +19,7 @@ The look and parts of the editor (`cargo run editor`, `src/editor.rs`; the panel
 
 ## Panel
 
-12 padding. From the top: the Mode row, a divider at y 52, the Name row or the title, then the properties from y 100. Mode Shops has no title, and its properties start at y 64. Properties that don't fit scroll together, with a 4 px `SWITCH_OFF` thumb. The save line is fixed at the bottom, 12 from the edge.
+12 padding. From the top: the Mode row, a divider at y 52, the Name row or the title, then the properties from y 100. Modes Shops and OSM have no title, and their properties start at y 64. Properties that don't fit scroll together, with a 4 px `SWITCH_OFF` thumb. The save line is fixed at the bottom, 12 from the edge.
 
 | State | Shows |
 |---|---|
@@ -28,6 +28,7 @@ The look and parts of the editor (`cargo run editor`, `src/editor.rs`; the panel
 | One selected | Its Name row in the title's place, 8 under it its properties |
 | Several selected | "3 areas" (Title SemiBold) and a close icon button "Clear selection", then the properties of all of them |
 | Mode Shops | The Shops and Items arrays, 12 apart |
+| Mode OSM | The switches "POI Icons", "POI Names" and "POI Dots", 4 apart. Icons show from z16, dots from z17, names from z17 (z18 without an icon); hospitals, museums, places of worship and stations one zoom earlier for icons and names. Park names, which include some ruins and playgrounds, always show |
 | After a save | "Saved", Caption `TEXT_SUBTLE` |
 | Save failed | "Could not save", Body SemiBold, and a Secondary Retry button on the right |
 
@@ -72,7 +73,7 @@ The look and parts of the editor (`cargo run editor`, `src/editor.rs`; the panel
 
 **Text field.** The value of the Name row: 28 high, the text left-aligned 10 in, cut with "…" at rest. It has the keys of the number field, scrolls so that the cursor stays inside, and shows selected text on `ACCENT_TINT`. It takes at most 40 characters, only those the game's bar can draw. An area's empty name brings the built-in one back; an item keeps the old one.
 
-**Undo.** Ctrl+Z takes back the last edit (a value, an element, a name, a position, a merge, a split), in one order for all modes, and brings back the selection from before it. When the edit belongs to another mode, that mode opens. Every step until the editor closes; no redo and no visible control.
+**Undo.** Ctrl+Z takes back the last edit (a value, an element, a name, a position, a merge, a split, a switch), in one order for all modes, and brings back the selection from before it. When the edit belongs to another mode, that mode opens. Every step until the editor closes; no redo and no visible control.
 
 **Buttons.** The panel uses only Secondary buttons and icon buttons: nothing in it is the one main action, and edits need no confirming.
 
@@ -93,4 +94,4 @@ Drawn by `src/area_map.rs`, in the editor and on the debug window's Areas page. 
 - **A list:** a `property_row` with a `folding_button`, then a `frame` with one row per element.
 - **A condition type:** a variant of `Condition` in `src/conditions.rs` with its default, name and value.
 - **A modifier type:** the same, for what an item changes; its short name must fit the dropdown.
-- **A mode:** a variant of `Mode`. The debug display it needs goes on the debug window, is turned on when the mode is picked, the other modes' displays go off, and mode None turns every debug display off.
+- **A mode:** a variant of `Mode`. The debug display it needs, if any, goes on the debug window, is turned on when the mode is picked, the other modes' displays go off, and mode None turns every debug display off.

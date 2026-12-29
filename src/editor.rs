@@ -1,7 +1,8 @@
 //! The editor, `cargo run editor`: the game's map with a property panel on its right. In
 //! Areas mode every area has a colour of its own, clicks and a box select areas, and the panel
 //! (`editor_panel`) edits them. In Shops mode the panel edits the shops and items, and a click places
-//! a shop. Every edit is saved at once to the files that the game reads.
+//! a shop. OSM mode switches the parts of POIs. Every edit is saved at once to the files that the
+//! game reads.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -17,6 +18,7 @@ use osm_walker::graph::StreetGraph;
 use osm_walker::hover::hit_test;
 use osm_walker::items::{self, Item, Items, Modifier};
 use osm_walker::labels::{self, Placement};
+use osm_walker::pois::{self, Pois};
 use osm_walker::shops::{self, Shop, Shops};
 use osm_walker::style::{self, hex};
 use osm_walker::{TILE_SIZE, TileId, View, world_fraction};
@@ -35,9 +37,9 @@ use crate::{
 use crate::{cell_state, debug_ui, graph_overlay, load, tile_overlay};
 
 pub const WINDOW: (f32, f32) = (1280.0, 720.0);
-/// With `SMOKE_ENV`, what the shot shows: `areas`, `shops` (samples, not the files' own), `dropdown`
-/// (the open Mode list), `all` areas selected, or the keys of the areas to select with `+` between
-/// them (a child's selects its parent), then any of `;into` (the open list of Merge into),
+/// With `SMOKE_ENV`, what the shot shows: `areas`, `shops` (samples, not the files' own), `osm`,
+/// `dropdown` (the open Mode list), `all` areas selected, or the keys of the areas to select with
+/// `+` between them (a child's selects its parent), then any of `;into` (the open list of Merge into),
 /// `;folded` (Conditions), `;unfolded` (every value of every row), `;type=<element>`, `;type=name`
 /// or `;type=item` (typing there; the item is the first), `;select=` the same (with its text
 /// selected), `;box=<x>,<y>` (a selection box from there to the mouse), `;mouse=<x>,<y>`,
@@ -174,16 +176,18 @@ pub async fn run() {
         areas: conditions::path(),
         shops: shops::path(),
         items: items::path(),
+        pois: pois::path(),
     };
     let properties = read(&paths.areas, conditions::load);
     let mut shops = read(&paths.shops, shops::load);
     let mut items = read(&paths.items, items::load);
+    let pois = read(&paths.pois, pois::load);
     let smoke = std::env::var(SMOKE_ENV).ok();
     let shot = std::env::var(SHOT_ENV).ok().filter(|_| smoke.is_some());
     if shot.as_ref().is_some_and(|shot| shot.starts_with("shops")) {
         (shops, items) = samples();
     }
-    let mut panel = Panel::new(properties, shops, items, paths);
+    let mut panel = Panel::new(properties, shops, items, pois, paths);
     let mut splitter = Splitter {
         panel_w: PANEL_W,
         grab: None,
@@ -233,6 +237,7 @@ pub async fn run() {
                 _ if part == "none" => panel.mode = Mode::None,
                 _ if part == "areas" => {}
                 _ if part == "shops" => panel.mode = Mode::Shops,
+                _ if part == "osm" => panel.mode = Mode::Osm,
                 #[cfg(debug_assertions)]
                 _ if part == "pages" => pages = true,
                 _ if part == "dropdown" => panel.list_modes(),
@@ -282,7 +287,8 @@ pub async fn run() {
     };
     #[cfg(debug_assertions)]
     let mut pending_cells = VecDeque::new();
-    let mut placement: Option<(f64, Placement)> = None;
+    // With the zoom and the parts of POIs it is for.
+    let mut placement: Option<((f64, Pois), Placement)> = None;
     let mut tip_fade = ui::TipFade::default();
     let mut view = View {
         center: world_fraction(start.0, start.1),
@@ -466,18 +472,21 @@ pub async fn run() {
             let state = request_tile(&mut tiles, &fetcher, tile);
             loaded &= !matches!(state, TileState::Loading);
         }
+        let pois = panel.edits.pois();
         let unprepared = tiles.iter_mut().filter_map(|(tile, state)| match state {
-            TileState::Ready(ready) if nearby.contains(tile) && !ready.is_prepared(drawn.zoom) => {
+            TileState::Ready(ready)
+                if nearby.contains(tile) && !ready.is_prepared(drawn.zoom, pois) =>
+            {
                 Some((tile.z, ready.as_mut()))
             }
             _ => None,
         });
-        render::prepare(unprepared, drawn.zoom, &font);
+        render::prepare(unprepared, drawn.zoom, pois, &font);
 
-        if !matches!(&placement, Some((zoom, _)) if *zoom == drawn.zoom) {
+        if !matches!(&placement, Some((of, _)) if *of == (drawn.zoom, pois)) {
             let reference = visible[0];
             let scale = TILE_SIZE * 2f64.powf(drawn.zoom - reference.z as f64);
-            placement = Some((drawn.zoom, Placement::new(reference, scale as f32)));
+            placement = Some(((drawn.zoom, pois), Placement::new(reference, scale as f32)));
         }
         let (_, placement) = placement.as_mut().expect("set above");
         let ready_tile = |tile: &TileId| match tiles.get(tile) {

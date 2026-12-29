@@ -69,7 +69,7 @@ The app draws at the screen's real resolution; Windows never stretches it. At 10
 - Text origins, surface edges, horizontal map labels and POI icon boxes sit on whole real pixels. The shared helpers in `src/ui.rs` and `src/label_draw.rs` do this with `src/pixel.rs`; call sites don't. Map labels and icons round their place on the map and the map's offset separately, so they never shift against the map while it pans.
 - "1 px" borders and dividers are the scale rounded to whole real pixels, at least 1: 1 at 125%, 2 at 150% to 200%.
 - Curves, diagonals, rotated labels and map marks are not snapped; antialiasing smooths them.
-- POI icons use the 28 px PNGs, sharp up to 200%; above that they are scaled up and softer.
+- POI icons, off unless the editor's OSM mode turns them on, use the 28 px PNGs, sharp up to 200%; above that they are scaled up and softer.
 - The scale is read once at startup. On a second monitor with another scale the app stays sharp but keeps its UI size until restarted with that monitor as the main one.
 
 ## Elevation
@@ -99,7 +99,7 @@ Keyboard actions and values that change all the time (distance, FPS) never anima
 
 **Corner pill.** `SURFACE`, radius 8, lower edge `EDGE`, height 32, padding 10 to 12 sideways. Debug button: a sliders icon (three lines with knobs, `TEXT_MUTED`) and "Debug", Body, `TEXT`.
 
-**Switch.** The on/off control in the debug window; there are no checkboxes. In the bar, icon toggles do this. Track 36x20, fully round, `ACCENT` when on, `SWITCH_OFF` when off; white knob 16 with 2 inset, right when on. The label sits left in the row, the switch right-aligned; the whole row is the hit target.
+**Switch.** The on/off control in the debug window and the editor; there are no checkboxes. In the bar, icon toggles do this. Track 36x20, fully round, `ACCENT` when on, `SWITCH_OFF` when off; white knob 16 with 2 inset, right when on. The label sits left in the row, the switch right-aligned; the whole row is the hit target.
 
 **Button.** Height 28 (the shop's trip button 32), radius 8, Body SemiBold, padding 10 sideways, a lower edge of 3. While pressed it sits 2 lower.
 - Secondary: `SURFACE` fill, 1 px border and lower edge `CONTROL_EDGE`, `TEXT`.

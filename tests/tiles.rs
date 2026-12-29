@@ -1,3 +1,4 @@
+use osm_walker::pois::Pois;
 use osm_walker::{Shape, TileId, View, decode_tile, tile_point_to_world, world_fraction};
 
 const SOFIA_LAT: f64 = 42.6977;
@@ -107,7 +108,7 @@ fn fixture_placement() -> (
     let bytes = std::fs::read("tests/fixtures/14_9253_6039.pbf").unwrap();
     let tile = decode_tile(bytes).unwrap();
     let width = |text: &str, size: u16| text.chars().count() as f32 * size as f32 * 0.55;
-    let candidates = labels::collect(&tile, 2048.0, 17.0, &width);
+    let candidates = labels::collect(&tile, 2048.0, 17.0, Pois::ALL, &width);
     let id = TileId {
         z: 14,
         x: 9253,
@@ -193,6 +194,103 @@ fn headless_label_placement_keeps_a_screenful_of_labels_on_screen() {
     }
 }
 
+/// Each switch takes its own part of the POIs away and nothing else, and what is hidden takes no room.
+#[test]
+fn poi_switches_hide_only_their_part_of_pois() {
+    use osm_walker::labels::{self, Anchor, Placed, Placement};
+
+    let tile = decode_tile(std::fs::read("tests/fixtures/14_9253_6039.pbf").unwrap()).unwrap();
+    let width = |text: &str, size: u16| text.chars().count() as f32 * size as f32 * 0.55;
+    let collect = |zoom: f64, pois| {
+        let scale = (osm_walker::TILE_SIZE * 2f64.powf(zoom - 14.0)) as f32;
+        labels::collect(&tile, scale, zoom, pois, &width)
+    };
+
+    for zoom in [14.0, 15.0, 16.0, 17.0, 18.0] {
+        let all = collect(zoom, Pois::ALL);
+
+        for bits in 0..8 {
+            let pois = Pois {
+                icons: bits & 1 > 0,
+                names: bits & 2 > 0,
+                dots: bits & 4 > 0,
+            };
+            // Every label with all on, less what is off; only POIs have an icon or a dot.
+            let expected = all.iter().filter_map(|label| match label.anchor {
+                Anchor::Point {
+                    at,
+                    icon,
+                    dot,
+                    text,
+                } if icon.is_some() || dot => {
+                    let icon = icon.filter(|_| pois.icons);
+                    let (dot, text) = (dot && pois.dots, text && pois.names);
+                    let width = if text { label.width } else { 0.0 };
+                    let some = icon.is_some() || dot || text;
+                    some.then(|| format!("{} {width} {at} {icon:?} {dot} {text}", label.text))
+                }
+                _ => Some(describe(label)),
+            });
+            let got = collect(zoom, pois);
+            let got: Vec<_> = got.iter().map(describe).collect();
+            assert_eq!(got, expected.collect::<Vec<_>>(), "{pois:?} at z{zoom}");
+        }
+    }
+
+    // The fixture has POIs of both kinds, and nothing of them is left when all are off.
+    let marks = |pois| {
+        let labels = collect(18.0, pois);
+        let has = |mark: fn(&Anchor) -> bool| labels.iter().filter(|l| mark(&l.anchor)).count();
+        (
+            has(|anchor| matches!(anchor, Anchor::Point { icon: Some(_), .. })),
+            has(|anchor| matches!(anchor, Anchor::Point { dot: true, .. })),
+        )
+    };
+    let (icons, dots) = marks(Pois::ALL);
+    assert!(icons > 50 && dots > 50, "{icons} icons, {dots} dots");
+    assert_eq!(marks(Pois::default()), (0, 0));
+
+    // A name without its mark stands on the point itself.
+    let names = Pois {
+        names: true,
+        ..Pois::default()
+    };
+    let (names, none) = (collect(18.0, names), collect(18.0, Pois::default()));
+    assert!(names.len() > none.len() + 50);
+    let id = TileId {
+        z: 14,
+        x: 9253,
+        y: 6039,
+    };
+    let mut placement = Placement::new(id, 8192.0);
+    placement.add([(id, names.as_slice())]);
+    let everywhere = macroquad::math::Rect::new(-1e9, -1e9, 2e9, 2e9);
+    for label in placement.visible(macroquad::math::Vec2::ZERO, everywhere) {
+        if let Placed::Point {
+            at, text_centre, ..
+        } = label
+        {
+            assert!(text_centre.is_some_and(|centre| centre.distance(at) < 1e-3));
+        }
+    }
+}
+
+/// All that `collect` says of a label.
+fn describe(label: &osm_walker::labels::LabelCandidate) -> String {
+    use osm_walker::labels::Anchor;
+
+    let (text, width) = (&label.text, label.width);
+    match &label.anchor {
+        Anchor::Point {
+            at,
+            icon,
+            dot,
+            text: shown,
+        } => format!("{text} {width} {at} {icon:?} {dot} {shown}"),
+        Anchor::Line { centre, angle, .. } => format!("{text} {width} {centre} {angle}"),
+    }
+}
+
 #[test]
 fn fixture_tile_meshes_cover_the_tile_at_the_requested_scale() {
     use osm_walker::mesh::{GROUND, LINE_PARTS, build_areas, build_lines, road_part};
@@ -256,7 +354,13 @@ impl PanSim {
         let scale = osm_walker::TILE_SIZE * 2f64.powf(view.zoom - reference.z as f64);
 
         PanSim {
-            candidates: osm_walker::labels::collect(&tile, scale as f32, view.zoom, &width),
+            candidates: osm_walker::labels::collect(
+                &tile,
+                scale as f32,
+                view.zoom,
+                Pois::ALL,
+                &width,
+            ),
             placement: osm_walker::labels::Placement::new(reference, scale as f32),
             first_seen: Default::default(),
         }

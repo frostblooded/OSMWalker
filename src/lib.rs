@@ -12,6 +12,7 @@ pub mod items;
 pub mod labels;
 pub mod mesh;
 pub mod pathfind;
+pub mod pois;
 pub mod route;
 pub mod save;
 pub mod shops;

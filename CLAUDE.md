@@ -11,7 +11,7 @@ This file holds only what the code can't tell you. The `//!` header of each file
 - **Labels are never hidden because chrome covers them**, or they flicker while the map pans.
 - **A missing connection never costs the player his place.** When a tile under his saved position fails to load, he does not spawn at all and the save stays as it is.
 - **Only normal mode writes `save.json`.** Smoke UI shots read it and start where he stands, plain smoke and bench mode do neither, so they spawn at random and no two runs give the same picture.
-- **The editor, and any test that drives it, changes the game's own data** (the `properties.json` files in `assets/data/`) unless `OSM_WALKER_CONDITIONS=<file>`, `OSM_WALKER_SHOPS=<file>` and `OSM_WALKER_ITEMS=<file>` are set.
+- **The editor, and any test that drives it, changes the game's own data** (the `properties.json` files in `assets/data/`) unless `OSM_WALKER_CONDITIONS=<file>`, `OSM_WALKER_SHOPS=<file>`, `OSM_WALKER_ITEMS=<file>` and `OSM_WALKER_POIS=<file>` are set.
 - A running `osm_walker.exe` locks `target/debug/osm_walker.exe`, and the build fails. It may be the user's own window: ask before you stop one that you didn't start.
 - The old TypeScript game is on the `typescript-version` branch, for ideas.
 
@@ -58,7 +58,7 @@ The user wants hands-off work. They steer through occasional questions and revie
 
 - The user wants the UI to look and feel like a game, and gave `game-visuals-designer` a free hand with every existing visual. `docs/game-ui.md` and `docs/game-visuals.md` hold what it knows and the few rules that always hold; `docs/design-guidelines.md`, `docs/design-system.md` and `docs/editor-design-system.md` say what the app looks like now.
 - "UI" below means everything the window shows, the map included.
-- Every UI addition or change is shown to the user as a mockup and approved before any code. `game-visuals-designer` makes the proposals (up to 3 when there are ideas: throwaway HTML mockups over a real screenshot, one switcher, a recommendation) and, once the user picks, writes the spec the implementation follows. Build only the picked one.
+- Every UI addition or change is shown to the user as a mockup and approved before any code. `game-visuals-designer` makes the proposals (1 to 3, only as many as make sense: throwaway HTML mockups over a real screenshot, one switcher, a recommendation) and, once the user picks, writes the spec the implementation follows. Build only the picked one.
 - **Approval means the user saw the picture.** Send a full-window PNG of every option, looking as the app will render it (real font, colours, opacity and sizes; name any difference), even for a one-word change. Then end the turn with the question in chat, and start the code only after the user's reply. Ask in chat because a question card can cover the pictures, and its text previews don't show the UI.
 - Screenshot the real UI with smoke mode plus `OSM_WALKER_SMOKE_UI=panel` (or another page; a wrong name lists them). Show the user before and after shots of every UI change.
 - `game-visuals-designer` reviews every UI change (step 2 above) and must approve it.
