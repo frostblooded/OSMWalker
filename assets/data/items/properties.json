@@ -1,0 +1,24 @@
+{
+  "1798549688601": {
+    "modifiers": [
+      {
+        "euros": 1,
+        "type": "earn_more"
+      }
+    ],
+    "name": "Better Shoes",
+    "price": 10,
+    "sold": true
+  },
+  "1798549708219": {
+    "modifiers": [
+      {
+        "by": 1.1,
+        "type": "earn_times"
+      }
+    ],
+    "name": "Better Hat",
+    "price": 30,
+    "sold": true
+  }
+}
