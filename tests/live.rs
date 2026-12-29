@@ -708,7 +708,7 @@ fn normal_mode_saves_ten_euros_per_goal_reached() {
     let seeded = "{\"money\":120}";
     std::fs::write(&save, seeded).unwrap();
     let mut app = App::start(&dir, &[("OSM_WALKER_NEAR_GOAL", "1")]);
-    // Spawn plus a walk to a goal within 50 m (a few times that by road) at 10 m/s.
+    // Spawn plus a walk to a goal within 50 m (a few times that by road) at 7 m/s.
     let deadline = std::time::Instant::now() + Duration::from_secs(120);
     let money = |text: &str| whole_save(text).map(|(money, _, _)| money);
     let mut text = seeded.to_string();
@@ -724,7 +724,7 @@ fn normal_mode_saves_ten_euros_per_goal_reached() {
 }
 
 /// Writes a save of 120 € to `dir` that starts him in central Sofia with a goal 500 m or more away:
-/// 50 s of walking at least, so no arrival in a short test. Returns his place and the goal.
+/// 70 s of walking at least, so no arrival in a short test. Returns his place and the goal.
 #[cfg(windows)]
 fn seed_far_goal(dir: &Path) -> ((f64, f64), u64) {
     use osm_walker::conditions::Locks;
@@ -1873,7 +1873,7 @@ fn clicking_the_bar_icons_toggles_and_saves_them() {
 
 /// After spawn a left drag on the map pans only with the camera Free: the app runs on a fresh tile
 /// cache, strokes the map ~14 z14 tiles east, and only a panned view requests tiles that far from
-/// the start (z14 x 9253; the walker, at 10 m/s from within 1 km, can't reach them).
+/// the start (z14 x 9253; the walker, at 7 m/s from within 1 km, can't reach them).
 #[cfg(windows)]
 #[test]
 fn a_drag_pans_after_spawn_only_with_the_camera_free() {

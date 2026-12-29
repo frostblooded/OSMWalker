@@ -15,7 +15,8 @@ use crate::route::{Path, Stop, snap, snap_cells};
 use crate::shops::{ShopId, Shops};
 use crate::{TileId, world_lat_lon};
 
-pub const SPEED_MPS: f64 = 10.0;
+/// Walking pace in real life (1.4 m/s) times 5: the game runs about five times faster.
+pub const SPEED_MPS: f64 = 1.4 * 5.0;
 /// Most z14 tiles one goal's search may request before he gives up on it.
 pub const TILE_LIMIT: usize = 200;
 /// He starts on a node or a saved point of an edge and ends on a node, so the snaps only need to
@@ -922,7 +923,7 @@ mod tests {
     }
 
     #[test]
-    fn he_searches_then_walks_at_ten_metres_a_second_and_arrives() {
+    fn he_searches_then_walks_at_his_speed_and_arrives() {
         let (a, b, c) = (at(100, 100), at(600, 100), at(600, 600));
         let graph = graph_of(vec![(CELL, vec![way(RoadClass::Minor, "", vec![a, b, c])])]);
         let mut walker = Walker::new(a);
@@ -949,8 +950,8 @@ mod tests {
 
         walker.update(&graph, only_cell, 0.5, |_, _| None);
         assert_eq!(walker.arrived, None);
-        assert!((distance_m(node_world(a), walker.position()) - 5.0).abs() < 1e-6);
-        assert!((walker.remaining_m().unwrap() - (length - 5.0)).abs() < 1e-6);
+        assert!((distance_m(node_world(a), walker.position()) - SPEED_MPS / 2.0).abs() < 1e-6);
+        assert!((walker.remaining_m().unwrap() - (length - SPEED_MPS / 2.0)).abs() < 1e-6);
         let rest = walker.remaining();
         assert_eq!(rest[0], walker.position());
         assert_eq!(rest.last(), Some(&node_world(c)));
@@ -1027,7 +1028,7 @@ mod tests {
         saved.update(&graph, only_cell, 1.0, |_, _| Some(c));
         saved.update(&graph, only_cell, 1.0, |_, _| None);
         // Past the middle of a-b, so `b` is the nearer end.
-        saved.update(&graph, only_cell, 14.0, |_, _| None);
+        saved.update(&graph, only_cell, 140.0 / SPEED_MPS, |_, _| None);
         assert!(saved.position().0 > between(a, b, 0.5).0);
 
         let mut walker = Walker::resume(&graph, saved.position(), saved.goal(), saved.progress())
@@ -1400,12 +1401,12 @@ mod tests {
     fn times_round_to_the_nearest_minute() {
         for (m, want) in [
             (0.0, "<1 min"),
-            (599.0, "<1 min"),
-            (600.0, "1 min"),
-            (899.0, "1 min"),
-            (900.0, "2 min"),
-            (1900.0, "3 min"),
-            (12400.0, "21 min"),
+            (419.0, "<1 min"),
+            (420.0, "1 min"),
+            (629.0, "1 min"),
+            (631.0, "2 min"),
+            (1330.0, "3 min"),
+            (8680.0, "21 min"),
         ] {
             assert_eq!(time_text(m), want, "{m} m");
         }

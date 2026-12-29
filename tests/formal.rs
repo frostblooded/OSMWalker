@@ -1331,7 +1331,8 @@ fn street_loaded(graph: &StreetGraph, at: (f64, f64)) -> bool {
 #[test]
 fn a_resumed_walk_ends_as_the_saved_one_would() {
     let begin = Instant::now();
-    const DT: f64 = 1.7;
+    const STEP_M: f64 = 17.0;
+    const DT: f64 = STEP_M / walker::SPEED_MPS;
     // `distance_m` over a split edge does not add up to the last micrometres.
     const MM: f64 = 1e-3;
     // Resumed with his street loaded, with only some of it, and not at all.
@@ -1403,7 +1404,7 @@ fn a_resumed_walk_ends_as_the_saved_one_would() {
                             while resumed.arrived.is_none() {
                                 frame(&mut resumed, &mut graph, &world, DT, None);
                                 let next = resumed.remaining_m().unwrap_or(0.0);
-                                assert!((now - next - 17.0).abs() < 1e-6 || next == 0.0, "{ctx}");
+                                assert!((now - next - STEP_M).abs() < 1e-6 || next == 0.0, "{ctx}");
                                 now = next;
                             }
                             assert_eq!(resumed.at, goal, "{ctx}");

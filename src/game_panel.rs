@@ -1092,7 +1092,7 @@ mod tests {
         walker.update(&graph, state, 0.0, |_, _| None);
         let m = distance_m(node_world(a), node_world(b));
         assert!((1500.0..2100.0).contains(&m), "{m}");
-        want.route = Some((distance_text(m), " · 3 min".to_string()));
+        want.route = Some((distance_text(m), " · 4 min".to_string()));
         assert_eq!(text(&walker), want);
 
         // The word says how the name relates to the goal; the name stays bare.
