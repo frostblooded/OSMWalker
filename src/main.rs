@@ -23,6 +23,7 @@ mod render;
 mod shop_card;
 mod shop_review;
 mod side_panel;
+mod sign;
 mod text_field;
 #[cfg(debug_assertions)]
 mod tile_overlay;
@@ -59,6 +60,7 @@ use osm_walker::{MAX_TILE_ZOOM, TILE_SIZE, TileId, View, world_fraction};
 use render::{ReadyTile, TileTransform};
 use shop_card::{Shop, ShopCard};
 use side_panel::SidePanel;
+use sign::Signs;
 
 /// Sofia centre.
 const START_LAT: f64 = 42.6977;
@@ -78,8 +80,9 @@ const SMOKE_TIMEOUT: Duration = Duration::from_secs(60);
 /// With smoke mode, also draw the UI (the bar, FPS, Debug pill) and wait for a route,
 /// for design screenshots. `panel` is only that; a debug page name also opens the debug window on it,
 /// and `menu`, `menu_settings`, `menu_confirm` (the reset question) and `menu_tip` (the mouse on its
-/// gear) a page of the Esc menu. The `shop` pages (`shop_review::PAGES`) show the side panel and his
-/// trip with a sample player, items and shops, and none of the user's. `loading` and `load_failed`
+/// gear) a page of the Esc menu. The `shop` and `sign` pages (`shop_review::PAGES`) show the side
+/// panel, his trip and the signs in closed areas with a sample player, items, shops and areas, and
+/// none of the user's. `loading` and `load_failed`
 /// save only the loading screen, at once. Any other value exits 1 and lists the pages.
 const SMOKE_UI_ENV: &str = "OSM_WALKER_SMOKE_UI";
 /// With a smoke UI shot, `1` freezes the arrival feedback (the open, tinted bar) at `REVIEW_AGE`
@@ -284,11 +287,12 @@ async fn play() {
         },
         _ => Menu::Closed,
     };
+    let zoom = review.as_ref().map_or(START_ZOOM, |review| review.zoom);
     let (properties, shops, items, mut side_panel, mut shop_card, review) = match review {
         Some(review) => {
-            let properties = shop_review::closed_areas();
-            let shot = (review.trip, review.received, (review.mouse, review.held));
-            let (shops, items) = (review.shops, review.items);
+            let mouse = (review.mouse, review.held);
+            let shot = (review.trip, review.received, review.sign, mouse);
+            let (properties, shops, items) = (review.areas, review.shops, review.items);
             let (panel, card) = (review.panel, review.card);
             (properties, shops, items, panel, card, Some(shot))
         }
@@ -306,6 +310,8 @@ async fn play() {
     let locks = Rc::new(Locks::new(
         &properties,
         save.as_ref().map_or(0, |file| file.save.goals),
+        save.as_ref()
+            .map_or_else(Default::default, |file| file.save.bought_areas.clone()),
     ));
     // Where a saved player stood, was going, and how far he had got.
     let resume = save
@@ -343,7 +349,7 @@ async fn play() {
 
     let mut view = View {
         center: start,
-        zoom: START_ZOOM,
+        zoom,
     };
 
     let mut last_mouse = mouse_position();
@@ -385,6 +391,18 @@ async fn play() {
     // Made when they first show.
     #[cfg(debug_assertions)]
     let mut area_map: Option<area_map::AreaMap> = None;
+    // The areas as the debug window shows them to him: what he bought costs nothing more.
+    #[cfg(debug_assertions)]
+    let mut his_areas = properties.clone();
+    #[cfg(debug_assertions)]
+    for &area in locks.bought().iter() {
+        his_areas.set_price(area, 0);
+    }
+    // Not in a plain smoke shot, which is only the map.
+    let mut signs =
+        (save.is_some() || bench_out.is_some()).then(|| Signs::new(&properties, &locks));
+    // When he last bought an area (`get_time`).
+    let mut area_bought = f64::NEG_INFINITY;
     // Where the left button went down on the map, while it is held: it may pan, and a release close
     // by is a click (debug pathfind picking).
     let mut press: Option<Vec2> = None;
@@ -599,15 +617,47 @@ async fn play() {
             Some(shop_card::Action::TooDear) => mood.feel(Emotion::Worried, now),
             _ => {}
         }
-        let changed = done.is_some_and(|done| done != shop_card::Action::TooDear);
+        #[cfg(debug_assertions)]
+        let show_areas = debug_ui.as_ref().is_some_and(|ui| ui.settings.show_areas);
+        #[cfg(not(debug_assertions))]
+        let show_areas = false;
+        // The click is taken before this frame pans, so it lands where the user saw it. It is one
+        // only on release: until then the press may still become a pan.
+        let click = press
+            .filter(|_| is_mouse_button_released(MouseButton::Left))
+            .filter(|&press| is_click(press, mouse.into()));
+        let on_sign =
+            click
+                .zip(signs.as_mut().filter(|_| !show_areas))
+                .and_then(|(click, signs)| {
+                    let boards = signs.lay_out(
+                        &locks,
+                        &as_drawn(&view),
+                        screen,
+                        &measure,
+                        pixel::round_on_map,
+                    );
+                    signs.button_at(&boards, click)
+                });
+        let mut bought = false;
+        if let (Some(area), Some(file)) = (on_sign, &mut save) {
+            bought = file.save.buy_area(&locks, area);
+            if bought {
+                area_bought = now;
+                mood.feel(Emotion::Wow, now);
+                #[cfg(debug_assertions)]
+                his_areas.set_price(area, 0);
+            } else if locks.conditions_met(area) {
+                mood.feel(Emotion::Worried, now);
+            }
+        }
+        let changed = bought || done.is_some_and(|done| done != shop_card::Action::TooDear);
         if changed && let Some(panel) = &mut panel {
             panel.end_roll();
         }
-        // The click is taken before this frame pans, so it lands where the user saw it.
         #[cfg(debug_assertions)]
-        let map_click = press
-            .filter(|_| is_mouse_button_released(MouseButton::Left))
-            .filter(|&press| is_click(press, mouse.into()))
+        let map_click = click
+            .filter(|_| on_sign.is_none())
             .map(|_| as_drawn(&view).screen_to_world(mouse_pixel, screen));
         if !is_mouse_button_down(MouseButton::Left) {
             press = None;
@@ -774,9 +824,14 @@ async fn play() {
                 load(&mut tiles, &fetcher, fetch);
                 if let (Some(arrival), Some(save)) = (walker.arrived, &mut save) {
                     let arrived = match arrival {
-                        Arrival::Goal => Arrived::Goal {
-                            earned: save.save.earn(&items),
-                        },
+                        Arrival::Goal => {
+                            // `at` is the goal he reached; `goal` is the next one already.
+                            let multiplier = locks.multiplier_at(node_world(walker.at));
+                            Arrived::Goal {
+                                earned: save.save.earn(&items, multiplier),
+                                multiplier,
+                            }
+                        }
                         Arrival::Shop => {
                             let received = save.save.cart.len();
                             save.save.receive_cart();
@@ -787,7 +842,7 @@ async fn play() {
                         }
                     };
                     match arrived {
-                        Arrived::Goal { earned } => mood.earn(earned, now),
+                        Arrived::Goal { earned, .. } => mood.earn(earned, now),
                         Arrived::Shop { received: 0, .. } => {}
                         Arrived::Shop { .. } => mood.feel(Emotion::Proud, now),
                     }
@@ -818,21 +873,23 @@ async fn play() {
                 view.center = (x + dx, y + dy);
             }
         }
-        let received = review.is_some_and(|(_, received, _)| received);
+        let received = review.is_some_and(|(_, received, ..)| received);
         if (earn_review || received)
             && let (Some(panel), Some(walker), Some(save)) = (&mut panel, &walker, &save)
         {
-            let per_goal = save.save.earnings(&items);
             let since = now - REVIEW_AGE;
             let arrived = if received {
                 mood.feel(Emotion::Proud, since);
                 Arrived::Shop {
                     received: 2,
-                    per_goal,
+                    per_goal: save.save.earnings(&items),
                 }
             } else {
-                mood.earn(per_goal, since);
-                Arrived::Goal { earned: per_goal }
+                let multiplier = locks.multiplier_at(walker.position());
+                // A copy earns it, so nothing is credited.
+                let earned = save.save.clone().earn(&items, multiplier);
+                mood.earn(earned, since);
+                Arrived::Goal { earned, multiplier }
             };
             panel.arrive(since, game_panel::text(walker), arrived);
         }
@@ -944,14 +1001,26 @@ async fn play() {
         let mut blocked = chrome.clone();
         // Open, so an arrival never moves the goal's marker.
         blocked.extend(player.as_ref().map(|_| bar));
-        let (line_labels, point_labels): (Vec<_>, Vec<_>) = placement
-            .visible(offset, label_area)
+        let boards = match &mut signs {
+            Some(signs) if !show_areas => {
+                signs.lay_out(&locks, &draw_view, screen, &measure, pixel::round_on_map)
+            }
+            _ => Vec::new(),
+        };
+        let covered: Vec<Rect> = boards.iter().map(|board| board.covers).collect();
+        // The map leaves out its own name of an area with a sign.
+        let signed = signs
+            .as_ref()
+            .map_or_else(HashSet::new, |signs| signs.names(&locks, draw_view.zoom));
+        let (line_labels, mut point_labels): (Vec<_>, Vec<_>) = placement
+            .visible(offset, label_area, &covered)
             .into_iter()
             .filter_map(|placed| {
                 let (tile, index) = placed.source();
                 Some((ready_tile(&tile)?.labels.get(index)?, placed))
             })
             .partition(|(_, placed)| matches!(placed, Placed::Line { .. }));
+        point_labels.retain(|(label, _)| !signed.contains(area_map::bare(&label.text)));
         // The walker whose route and goal show: always in smoke and bench mode.
         let guide = walker
             .as_ref()
@@ -959,16 +1028,13 @@ async fn play() {
 
         clear_background(style::hex(style::BACKGROUND));
         render::draw_tiles(&map_pipeline, &ready, draw_view.zoom);
-        #[cfg(debug_assertions)]
-        let show_areas = debug_ui.as_ref().is_some_and(|ui| ui.settings.show_areas);
-        #[cfg(not(debug_assertions))]
-        let show_areas = false;
         // The areas, which take the place of the map's labels, and the one at the mouse.
         #[cfg(debug_assertions)]
         let mut hovered_area = None;
         #[cfg(debug_assertions)]
         if show_areas {
-            let areas = area_map.get_or_insert_with(|| area_map::AreaMap::new(&properties));
+            let areas = area_map.get_or_insert_with(|| area_map::AreaMap::new(&his_areas));
+            areas.update(&his_areas);
             areas.draw_fills(locks.goals(), &draw_view, screen);
             let picking = debug_ui
                 .as_ref()
@@ -1034,6 +1100,26 @@ async fn play() {
             areas.draw_labels(locks.goals(), &draw_view, screen, font);
         }
 
+        let money = save.as_ref().map_or(0, |file| file.save.money);
+        let sign_tip = signs.as_ref().and_then(|signs| {
+            let at: Vec2 = mouse.into();
+            let held = is_mouse_button_down(MouseButton::Left);
+            // A drag of the map across a button never lights it.
+            let on_same = |press: Vec2| {
+                let on = |at| signs.button_at(&boards, at);
+                is_click(press, at) && on(press) == on(at)
+            };
+            let free = !over_ui && !masked && (!held || press.is_some_and(on_same));
+            let (at, held) = match review {
+                Some((_, _, area, (_, held))) => {
+                    let button = area.and_then(|area| signs.button_of(&boards, area));
+                    (button.map_or(OFF_WINDOW, |r| r.center()), held)
+                }
+                None => (if free { at } else { OFF_WINDOW }, held),
+            };
+            signs.draw(&boards, (locks.goals(), money), (at, held), font)
+        });
+
         #[cfg(debug_assertions)]
         let show_shops = debug_ui.as_ref().is_some_and(|ui| ui.settings.show_shops);
         #[cfg(not(debug_assertions))]
@@ -1086,7 +1172,7 @@ async fn play() {
             let at = mouse.into();
             graph_overlay::draw_hover(&graph, &filter, &hover, &draw_view, screen, at, font, rect);
         } else if let Some((area, ui)) = hovered_area.zip(debug_ui.as_ref()) {
-            area_map::draw_card(area, &properties, mouse.into(), screen_size, ui.rect, font);
+            area_map::draw_card(area, &his_areas, mouse.into(), screen_size, ui.rect, font);
         }
 
         let mut pose = mood.pose(menu.is_open(), now);
@@ -1113,7 +1199,8 @@ async fn play() {
             .as_mut()
             .zip(player.as_ref())
             .and_then(|(panel, (money, text))| {
-                let his = (pose, shop_card.pulse(now));
+                let pulse = shop_card.pulse(now).max(shop_card::pulse(area_bought, now));
+                let his = (pose, pulse);
                 panel.draw(*money, text, his, now, font, bar_pointer)
             });
         #[cfg(debug_assertions)]
@@ -1168,6 +1255,7 @@ async fn play() {
         let tip = bar_tip.or(side_tip);
         #[cfg(debug_assertions)]
         let tip = tip.or_else(|| debug_ui.as_ref()?.tip.clone());
+        let tip = tip.or(sign_tip);
         let mut draw_tip = |tip: Option<ui::Tip>| {
             let shown = tip_fade.step(tip.as_ref().map(|tip| tip.label.as_str()), now);
             if let Some(tip) = &tip {

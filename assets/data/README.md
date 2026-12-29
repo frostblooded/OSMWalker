@@ -1,8 +1,8 @@
 # Game data files
 
 Everything the game is made of that is not code: places, rules, numbers, texts. It is the same for
-every player and committed to git. What belongs to one player (money, position, goals reached) never
-goes here: it all goes in the one save file, `save.json`.
+every player and committed to git. What belongs to one player (money, position, goals reached,
+areas bought) never goes here: it all goes in the one save file, `save.json`.
 
 ## Structure
 
@@ -42,10 +42,14 @@ By area: its name, with " (2)" on the second area of the same name.
 
 - `conditions`: the area is closed to the player until all of them are met. `goals_completed`: he
   has reached at least `goals` goals.
+- `price`: in whole euros. The area is closed until he buys it too, which he can once all conditions
+  are met. Left out when it is not for sale.
+- `multiplier`: the euros for each goal reached in the area times this, a number above 0, after what
+  his items change. Left out when it is 1.
 - `name`: shown in place of the built-in name. The id stays. Left out when it is not renamed.
 - `children`: the ids of the areas merged into this one. Together they are one area, with this one's
-  name and conditions. A child has no children and only one parent; its own name and conditions
-  stay in the file, unused until it is split off. Left out when there are none.
+  name, conditions, price and multiplier. A child has no children and only one parent; its own stay
+  in the file, unused until it is split off. Left out when there are none.
 
 `src/conditions.rs` reads and writes it; `cargo run editor` edits it.
 

@@ -1,9 +1,10 @@
 //! What the editor (`cargo run editor`) decides about the areas of `areas::AREAS`: their names,
-//! which are merged into one, and the conditions that open them for the player. `Locks` tells his
-//! start, goal picks and routes what is still closed. An area without a condition is open from the start.
+//! which are merged into one, the conditions and the price that open them for the player, and how
+//! much more their goals pay. `Locks` tells his start, goal picks and routes what is still closed.
+//! An area without a condition or a price is open from the start.
 
-use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::cell::{Cell, Ref, RefCell};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -12,6 +13,7 @@ use crate::areas::{AREAS, Area, index_of};
 use crate::cell::NodeId;
 use crate::data_file;
 use crate::graph::{closest_point, distance_m, node_world};
+use crate::items;
 
 /// What must be true for an area to open. A new type is a variant here plus its arms below.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -20,17 +22,35 @@ pub enum Condition {
     GoalsCompleted(u64),
 }
 
-/// What is set for one area. While it is merged into another, its name and conditions are only
-/// kept, for when it is split off.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// What is set for one area. While it is merged into another, all but its children is only kept,
+/// for when it is split off.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Properties {
     /// Shown in place of the built-in name.
     pub name: Option<String>,
-    /// The area opens when all of them are met.
+    /// The area opens when all of them are met and it is bought, if it has a price.
     pub conditions: Vec<Condition>,
+    /// Whole euros; 0 when it is not for sale.
+    pub price: u64,
+    /// The euros for each goal in it times this: finite and above 0.
+    pub multiplier: f64,
     /// The areas merged into this one (indices into `AREAS`): with it they are one area everywhere,
-    /// with its name and conditions. They have no children themselves.
+    /// with all that is set for it. They have no children themselves.
     pub children: Vec<usize>,
+}
+
+static NOTHING: Properties = Properties {
+    name: None,
+    conditions: Vec::new(),
+    price: 0,
+    multiplier: 1.0,
+    children: Vec::new(),
+};
+
+impl Default for Properties {
+    fn default() -> Self {
+        NOTHING.clone()
+    }
 }
 
 /// The properties of all areas. Every area is an index into `AREAS`, which a merge or a split never
@@ -44,11 +64,6 @@ pub struct AreaProperties(
 impl AreaProperties {
     /// The area's own properties, also while it is a child.
     pub fn get(&self, area: usize) -> &Properties {
-        static NOTHING: Properties = Properties {
-            name: None,
-            conditions: Vec::new(),
-            children: Vec::new(),
-        };
         self.0.get(&area).unwrap_or(&NOTHING)
     }
 
@@ -75,6 +90,15 @@ impl AreaProperties {
 
     pub fn set_conditions(&mut self, area: usize, conditions: Vec<Condition>) {
         self.change(area, |p| p.conditions = conditions);
+    }
+
+    pub fn set_price(&mut self, area: usize, price: u64) {
+        self.change(area, |p| p.price = price);
+    }
+
+    /// `items::parse_multiplier` gives one it can have.
+    pub fn set_multiplier(&mut self, area: usize, multiplier: f64) {
+        self.change(area, |p| p.multiplier = multiplier);
     }
 
     /// The area that `area` is merged into.
@@ -109,9 +133,13 @@ impl AreaProperties {
         Some(self.top(area))
     }
 
-    /// Whether top area `area` is closed to a player who has reached `goals` goals.
+    /// Whether top area `area` is closed to a player who has reached `goals` goals and bought nothing.
     pub fn is_closed(&self, area: usize, goals: u64) -> bool {
-        !self.get(area).conditions.iter().all(|c| c.is_met(goals))
+        self.get(area).price > 0 || !self.conditions_met(area, goals)
+    }
+
+    fn conditions_met(&self, area: usize, goals: u64) -> bool {
+        self.get(area).conditions.iter().all(|c| c.is_met(goals))
     }
 
     /// Merges `others` and what was merged into them into `into`, after the children it has. All
@@ -226,6 +254,8 @@ fn read(all: &mut AreaProperties, key: &str, json: &Value) -> Option<()> {
                 let list = value.as_array()?.iter().map(Condition::from_json);
                 all.set_conditions(area, list.collect::<Option<_>>()?);
             }
+            "price" => all.set_price(area, value.as_u64()?),
+            "multiplier" => all.set_multiplier(area, items::multiplier(value.as_f64()?)?),
             "children" => {
                 let keys = value.as_array()?.iter();
                 let children = keys.map(|key| index_of(key.as_str()?));
@@ -249,6 +279,12 @@ pub fn save(path: &Path, properties: &AreaProperties) -> std::io::Result<()> {
             if let Some(name) = &properties.name {
                 json["name"] = name.as_str().into();
             }
+            if properties.price != NOTHING.price {
+                json["price"] = properties.price.into();
+            }
+            if properties.multiplier != NOTHING.multiplier {
+                json["multiplier"] = properties.multiplier.into();
+            }
             if !properties.children.is_empty() {
                 json["children"] = properties.children.iter().map(key).collect();
             }
@@ -258,21 +294,27 @@ pub fn save(path: &Path, properties: &AreaProperties) -> std::io::Result<()> {
     data_file::save(path, &json)
 }
 
-/// What is closed to the player, and how many goals he has reached.
+/// What is closed to the player, how many goals he has reached and which areas he has bought.
 #[derive(Debug, Default)]
 pub struct Locks {
     properties: AreaProperties,
-    /// Every area of `AREAS` in a top area with a condition, with the index of that top area.
+    /// Every area of `AREAS` in a top area with a condition or a price, with the index of that top
+    /// area.
     locked: Vec<(&'static Area, usize)>,
     goals: Cell<u64>,
+    /// Top areas when he bought them. It stands for the price only: the conditions still count.
+    bought: RefCell<BTreeSet<usize>>,
     /// Which locked top area a node is in; asked many times per route search.
     nodes: RefCell<HashMap<NodeId, Option<usize>>>,
 }
 
 impl Locks {
-    pub fn new(properties: &AreaProperties, goals: u64) -> Self {
+    pub fn new(properties: &AreaProperties, goals: u64, bought: BTreeSet<usize>) -> Self {
         let mut tops = properties.tops();
-        tops.retain(|&top| !properties.get(top).conditions.is_empty());
+        tops.retain(|&top| {
+            let properties = properties.get(top);
+            !properties.conditions.is_empty() || properties.price > 0
+        });
         let members = |&top: &usize| {
             let members = properties.members(top).into_iter();
             members.map(move |area| (&AREAS[area], top))
@@ -281,6 +323,7 @@ impl Locks {
             locked: tops.iter().flat_map(members).collect(),
             properties: properties.clone(),
             goals: Cell::new(goals),
+            bought: RefCell::new(bought),
             nodes: RefCell::default(),
         }
     }
@@ -293,22 +336,48 @@ impl Locks {
         self.goals.set(self.goals.get() + 1);
     }
 
-    /// Whether an area has opened since he had reached `goals` goals.
+    /// The areas he has bought, as indices into `AREAS`.
+    pub fn bought(&self) -> Ref<'_, BTreeSet<usize>> {
+        self.bought.borrow()
+    }
+
+    /// `Save::buy_area` takes the money.
+    pub(crate) fn buy(&self, top: usize) {
+        self.bought.borrow_mut().insert(top);
+    }
+
+    /// What he still has to pay for top area `top`; None when it is not for sale or he bought it.
+    pub fn price(&self, top: usize) -> Option<u64> {
+        let price = self.properties.get(top).price;
+        (price > 0 && !self.bought().contains(&top)).then_some(price)
+    }
+
+    /// Whether all conditions of top area `top` are met; until then he can't buy it.
+    pub fn conditions_met(&self, top: usize) -> bool {
+        self.properties.conditions_met(top, self.goals())
+    }
+
+    /// Whether top area `top` is closed to him.
+    pub fn is_top_closed(&self, top: usize) -> bool {
+        self.price(top).is_some() || !self.conditions_met(top)
+    }
+
+    /// Whether the goals he has reached since he had `goals` opened an area.
     pub fn opened_since(&self, goals: u64) -> bool {
-        let closed = |top, goals| self.properties.is_closed(top, goals);
+        let was_met = |top| self.properties.conditions_met(top, goals);
         let mut locked = self.locked.iter();
-        locked.any(|&(_, top)| closed(top, goals) && !closed(top, self.goals()))
+        locked.any(|&(_, top)| !was_met(top) && !self.is_top_closed(top))
     }
 
     pub fn any_closed(&self) -> bool {
-        let closed = |&(_, top): &(_, usize)| self.properties.is_closed(top, self.goals());
-        self.locked.iter().any(closed)
+        let mut locked = self.locked.iter();
+        locked.any(|&(_, top)| self.is_top_closed(top))
     }
 
     /// The closed areas, as indices into `AREAS`.
     pub fn closed_areas(&self) -> Vec<usize> {
         let mut tops = self.properties.tops();
-        tops.retain(|&top| self.properties.is_closed(top, self.goals()));
+        tops.retain(|&top| self.is_top_closed(top));
         let members = |&top: &usize| self.properties.members(top);
         tops.iter().flat_map(members).collect()
     }
@@ -320,16 +389,16 @@ impl Locks {
         }
         let find = || self.locked_at(node_world(node));
         let area = *self.nodes.borrow_mut().entry(node).or_insert_with(find);
-        area.is_some_and(|top| self.properties.is_closed(top, self.goals()))
+        area.is_some_and(|top| self.is_top_closed(top))
     }
 
     /// `is_closed` for any point.
     pub fn is_closed_at(&self, world: (f64, f64)) -> bool {
         let area = self.locked_at(world);
-        area.is_some_and(|top| self.properties.is_closed(top, self.goals()))
+        area.is_some_and(|top| self.is_top_closed(top))
     }
 
-    /// The top area with a condition at `world`.
+    /// The top area with a condition or a price at `world`.
     fn locked_at(&self, world: (f64, f64)) -> Option<usize> {
         let mut locked = self.locked.iter();
         let &(_, top) = locked.find(|(area, _)| area.contains(world))?;
@@ -339,10 +408,7 @@ impl Locks {
     /// The point of the open areas nearest to `world`: `world` itself in an open one, else on the
     /// border of one. None when every area is closed.
     pub fn nearest_open(&self, world: (f64, f64)) -> Option<(f64, f64)> {
-        let is_open = |&area: &usize| {
-            let top = self.properties.top(area);
-            !self.properties.is_closed(top, self.goals())
-        };
+        let is_open = |&area: &usize| !self.is_top_closed(self.properties.top(area));
         let nearest = |area: usize| {
             let area = &AREAS[area];
             if area.contains(world) {
@@ -363,6 +429,12 @@ impl Locks {
         let area = self.properties.area_at(world)?;
         Some(self.properties.name(area))
     }
+
+    /// How many times more a goal at `world` pays: 1 outside Sofia municipality.
+    pub fn multiplier_at(&self, world: (f64, f64)) -> f64 {
+        let area = self.properties.area_at(world);
+        area.map_or(1.0, |area| self.properties.get(area).multiplier)
+    }
 }
 
 #[cfg(test)]
@@ -374,7 +446,7 @@ mod tests {
     fn an_area_opens_at_the_goal_that_meets_its_condition() {
         let mut all = AreaProperties::default();
         all.set_conditions(0, vec![Condition::GoalsCompleted(2)]);
-        let locks = Locks::new(&all, 0);
+        let locks = Locks::new(&all, 0, BTreeSet::new());
         let opens: Vec<bool> = (0..3)
             .map(|before| {
                 locks.goal_reached();
@@ -382,6 +454,89 @@ mod tests {
             })
             .collect();
         assert_eq!(opens, [false, true, false]);
+
+        // The goals alone don't open one with a price, unless he has bought it.
+        all.set_price(0, 5);
+        for (bought, opens) in [(BTreeSet::new(), false), (BTreeSet::from([0]), true)] {
+            let locks = Locks::new(&all, 1, bought);
+            locks.goal_reached();
+            assert_eq!(locks.opened_since(1), opens);
+        }
+    }
+
+    #[test]
+    fn an_area_is_open_once_its_conditions_are_met_and_its_price_is_paid() {
+        let here = node_in(0);
+        for (price, needed, bought, closed) in [
+            (0, None, false, false),
+            (0, Some(3), false, true),
+            (0, Some(2), false, false),
+            (5, None, false, true),
+            (5, None, true, false),
+            (5, Some(3), false, true),
+            (5, Some(2), false, true),
+            (5, Some(3), true, true),
+            (5, Some(2), true, false),
+            // It lost its price after he bought it.
+            (0, Some(3), true, true),
+            (0, Some(2), true, false),
+        ] {
+            let ctx = format!("{price} {needed:?} {bought}");
+            let mut all = AreaProperties::default();
+            all.set_price(0, price);
+            all.set_conditions(
+                0,
+                needed.map(Condition::GoalsCompleted).into_iter().collect(),
+            );
+            let locks = Locks::new(&all, 2, bought.then_some(0).into_iter().collect());
+            assert_eq!(locks.any_closed(), closed, "{ctx}");
+            assert_eq!(locks.is_closed(here), closed, "{ctx}");
+            assert_eq!(locks.is_closed_at(node_world(here)), closed, "{ctx}");
+            assert_eq!(!locks.closed_areas().is_empty(), closed, "{ctx}");
+            assert_eq!(locks.conditions_met(0), needed != Some(3), "{ctx}");
+            assert_eq!(locks.price(0), (price > 0 && !bought).then_some(5), "{ctx}");
+            let new_player = price > 0 || needed.is_some();
+            assert_eq!(all.is_closed(0, 0), new_player, "{ctx}");
+        }
+    }
+
+    /// A node inside `AREAS[area]`: the middle of its largest triangle.
+    fn node_in(area: usize) -> NodeId {
+        let size = |t: &[(f64, f64); 3]| {
+            let [a, b, c] = *t;
+            ((b.0 - a.0) * (c.1 - a.1) - (c.0 - a.0) * (b.1 - a.1)).abs()
+        };
+        let triangles = crate::areas::triangles(&AREAS[area]).into_iter();
+        let [a, b, c] = triangles
+            .max_by(|a, b| size(a).total_cmp(&size(b)))
+            .unwrap();
+        let units = 2f64.powi(26) / 3.0;
+        let at = |a: f64, b: f64, c: f64| ((a + b + c) * units) as i64;
+        node_id(at(a.0, b.0, c.0), at(a.1, b.1, c.1))
+    }
+
+    #[test]
+    fn a_merged_area_has_its_tops_price_and_multiplier() {
+        let (top, child) = (0, 1);
+        let mut all = AreaProperties::default();
+        all.set_price(child, 9);
+        all.set_multiplier(child, 9.0);
+        all.set_price(top, 5);
+        all.set_multiplier(top, 1.5);
+        let at = |area| node_world(node_in(area));
+        let multipliers = |all: &AreaProperties| {
+            let locks = Locks::new(all, 0, BTreeSet::new());
+            [top, child, 2].map(|area| locks.multiplier_at(at(area)))
+        };
+        assert_eq!(multipliers(&all), [1.5, 9.0, 1.0]);
+        all.merge(top, &[child]);
+        assert_eq!(multipliers(&all), [1.5, 1.5, 1.0]);
+        let locks = Locks::new(&all, 0, BTreeSet::new());
+        assert_eq!(locks.closed_areas(), [top, child]);
+        locks.buy(top);
+        assert!(!locks.any_closed() && !locks.is_closed_at(at(child)));
+        let outside = crate::world_fraction(42.1438, 24.7496);
+        assert_eq!(locks.multiplier_at(outside), 1.0);
     }
 
     fn area(key: &str) -> usize {
@@ -404,6 +559,8 @@ mod tests {
         let mut properties = AreaProperties::default();
         properties.set_conditions(area("Център"), vec![Condition::GoalsCompleted(3)]);
         properties.set_name(area("кв. Бояна"), "Σ Бояна 🖐");
+        properties.set_price(area("Център"), 250);
+        properties.set_multiplier(area("ж.к. Изток"), 0.1 + 0.2);
         properties.merge(area("ж.к. Изток"), &[area("кв. Бояна"), area("Център")]);
         save(&path, &properties).unwrap();
         assert_eq!(load(&path), Ok(properties));
@@ -412,6 +569,8 @@ mod tests {
         let mut properties = AreaProperties::default();
         properties.set_conditions(area("Център"), vec![]);
         properties.set_name(area("ж.к. Изток"), "Изток");
+        properties.set_price(area("Център"), 0);
+        properties.set_multiplier(area("Център"), 1.0);
         save(&path, &properties).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         let json: Value = serde_json::from_str(&text).unwrap();
@@ -429,6 +588,10 @@ mod tests {
             r#"{"Център": {"conditions": [], "colour": 3}}"#,
             r#"{"Няма такъв": {"conditions": []}}"#,
             r#"{"Център": {"name": 5}}"#,
+            r#"{"Център": {"price": -5}}"#,
+            r#"{"Център": {"price": 1.5}}"#,
+            r#"{"Център": {"multiplier": 0}}"#,
+            r#"{"Център": {"multiplier": "2"}}"#,
             r#"{"Център": {"children": "кв. Бояна"}}"#,
             r#"{"Център": {"children": ["Няма такъв"]}}"#,
             r#"{"Център": {"children": ["Център"]}}"#,
@@ -502,18 +665,29 @@ mod tests {
     fn the_nearest_open_point_is_here_or_on_an_open_areas_border() {
         let centre = crate::world_fraction(42.6977, 23.3219);
         let mut all = AreaProperties::default();
-        assert_eq!(Locks::new(&all, 0).nearest_open(centre), Some(centre));
+        assert_eq!(
+            Locks::new(&all, 0, BTreeSet::new()).nearest_open(centre),
+            Some(centre)
+        );
 
         let [boyana, bankya] = ["кв. Бояна", "гр. Банкя"].map(area);
         for i in 0..AREAS.len() {
             all.set_conditions(i, vec![Condition::GoalsCompleted(1)]);
         }
-        assert_eq!(Locks::new(&all, 0).nearest_open(centre), None);
-        assert_eq!(Locks::new(&all, 1).nearest_open(centre), Some(centre));
+        assert_eq!(
+            Locks::new(&all, 0, BTreeSet::new()).nearest_open(centre),
+            None
+        );
+        assert_eq!(
+            Locks::new(&all, 1, BTreeSet::new()).nearest_open(centre),
+            Some(centre)
+        );
         // Boyana is nearer to the centre than Bankya.
         all.set_conditions(boyana, vec![]);
         all.set_conditions(bankya, vec![]);
-        let at = Locks::new(&all, 0).nearest_open(centre).unwrap();
+        let at = Locks::new(&all, 0, BTreeSet::new())
+            .nearest_open(centre)
+            .unwrap();
         let corners = AREAS[boyana].rings().flatten();
         let nearest = corners
             .map(|&p| distance_m(centre, p))
@@ -524,7 +698,9 @@ mod tests {
         // A merged area opens with the one it is part of.
         let mut merged = all.clone();
         merged.merge(boyana, &[area("Център")]);
-        let nearest = Locks::new(&merged, 0).nearest_open(centre).unwrap();
+        let nearest = Locks::new(&merged, 0, BTreeSet::new())
+            .nearest_open(centre)
+            .unwrap();
         assert!(distance_m(centre, nearest) < distance_m(centre, at));
     }
 
@@ -540,7 +716,7 @@ mod tests {
         let (top, child) = (area("Център"), area("кв. Бояна"));
         all.set_conditions(child, vec![Condition::GoalsCompleted(9)]);
         let closed = |all: &AreaProperties, goals| {
-            let locks = Locks::new(all, goals);
+            let locks = Locks::new(all, goals, BTreeSet::new());
             let name = |node| locks.area_name(node_world(node)).unwrap().to_string();
             assert_eq!(
                 locks.any_closed(),
@@ -567,7 +743,10 @@ mod tests {
         let split = ["Голям център", "кв. Бояна"].map(String::from);
         assert_eq!(closed(&all, 2), ([false, true], split));
         let outside = crate::world_fraction(42.1438, 24.7496);
-        assert_eq!(Locks::new(&all, 0).area_name(outside), None);
+        assert_eq!(
+            Locks::new(&all, 0, BTreeSet::new()).area_name(outside),
+            None
+        );
     }
 
     #[test]

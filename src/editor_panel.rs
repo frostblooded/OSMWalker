@@ -1,7 +1,7 @@
-//! The editor's property panel: the Mode, and the name, conditions and merges of the selected
-//! areas, all shops and the items they sell, or what the map shows of POIs. What a press or
-//! a key does is tested without a window; `area_edits` has the edits themselves. Every edit is
-//! saved at once.
+//! The editor's property panel: the Mode, and the name, unlock price, multiplier, conditions and
+//! merges of the selected areas, all shops and the items they sell, or what the map shows of POIs.
+//! What a press or a key does is tested without a window; `area_edits` has the edits themselves.
+//! Every edit is saved at once.
 
 use std::path::PathBuf;
 
@@ -13,7 +13,7 @@ use osm_walker::pois::{self, Pois};
 use osm_walker::shops::{self, Shop, ShopId, Shops};
 use osm_walker::style::{self, hex};
 
-use crate::area_edits::{AreaEdits, Kind, Line, objects};
+use crate::area_edits::{AreaEdits, Kind, Line, Number, objects};
 use crate::label_draw::{self, LabelFont, Weight};
 use crate::text_field::{TextField, caret_at};
 use crate::ui::{
@@ -62,6 +62,8 @@ impl Mode {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Field {
     Name,
+    /// Of all selected areas.
+    Number(Number),
     /// The value of this row of the conditions.
     Row(usize),
     ItemName(ItemId),
@@ -79,6 +81,13 @@ pub enum Fold {
     Items,
     Item(ItemId),
     Modifiers(ItemId),
+}
+
+/// A property whose different values have lines under it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Values {
+    Number(Number),
+    Row(Kind),
 }
 
 /// The open list, over everything else.
@@ -104,11 +113,12 @@ enum Action {
     /// With the place of the caret.
     Focus(Field, usize),
     Reset,
+    ResetNumber(Number),
     Deselect,
     Add,
     Remove(usize),
-    /// Shows all values of a row.
-    Unfold(Kind),
+    /// Shows all values.
+    Unfold(Values),
     Narrow(Vec<usize>),
     Merge,
     SplitAll,
@@ -228,8 +238,8 @@ pub struct Panel {
     turned: Vec<Fold>,
     list: Option<List>,
     typing: Option<(Field, TextField)>,
-    /// The rows that show all their values.
-    unfolded: Vec<Kind>,
+    /// What shows all its values.
+    unfolded: Vec<Values>,
     /// Scrolls to the row being typed in.
     reveal: bool,
     /// The selection that `scroll` and `unfolded` are for.
@@ -387,7 +397,9 @@ impl Panel {
     }
 
     pub fn unfold_all(&mut self) {
-        self.unfolded = self.edits.rows().iter().map(|row| row.kind).collect();
+        let rows = self.edits.rows().iter().map(|row| Values::Row(row.kind));
+        self.unfolded = Number::ALL.map(Values::Number).into();
+        self.unfolded.extend(rows);
     }
 
     /// Starts typing in `field`, with the caret at the end.
@@ -397,6 +409,14 @@ impl Panel {
                 let area = self.edits.one().expect("one area has a name");
                 let name = self.edits.properties().name(area);
                 TextField::new(name, MAX_NAME, |_, c| label_draw::is_common(c), now)
+            }
+            Field::Number(number) => {
+                let value = self.edits.number(number).unwrap_or_default();
+                let (limit, accepts): (_, fn(&[char], char) -> bool) = match number {
+                    Number::Price => (MAX_PRICE_DIGITS, |_, c| c.is_ascii_digit()),
+                    Number::Multiplier => (MAX_TIMES, times_accepts),
+                };
+                TextField::new(value, limit, accepts, now)
             }
             Field::Row(row) => {
                 let value = self.edits.rows()[row].value();
@@ -415,9 +435,7 @@ impl Panel {
                 let modifier = self.edits.items()[&id].modifiers[row];
                 let (limit, accepts): (_, fn(&[char], char) -> bool) = match modifier {
                     Modifier::EarnMore(_) => (MAX_DIGITS, |_, c| c.is_ascii_digit()),
-                    Modifier::EarnTimes(_) => (MAX_TIMES, |text, c| {
-                        c.is_ascii_digit() || c == '.' && !text.contains(&'.')
-                    }),
+                    Modifier::EarnTimes(_) => (MAX_TIMES, times_accepts),
                 };
                 TextField::new(&modifier.value(), limit, accepts, now)
             }
@@ -437,6 +455,7 @@ impl Panel {
                 let area = self.edits.one();
                 area.is_some_and(|area| self.edits.rename(area, &text))
             }
+            Field::Number(number) => self.edits.set_number(number, &text),
             Field::Row(row) => {
                 let value = self.edits.rows()[row].values[0].0.with_value(&text);
                 value.is_some_and(|value| self.edits.set_value(row, value))
@@ -550,6 +569,10 @@ impl Panel {
             Action::Reset => {
                 let area = self.edits.one();
                 let changed = area.is_some_and(|area| self.edits.rename(area, ""));
+                self.edited(changed);
+            }
+            Action::ResetNumber(number) => {
+                let changed = self.edits.set_number(number, number.default());
                 self.edited(changed);
             }
             Action::Deselect => self.edits.select(None),
@@ -681,14 +704,16 @@ impl Panel {
         if under.pressed {
             // What was pressed is known by now, so the commit can't move it.
             let typed = self.typing.as_ref().map(|(field, _)| *field);
-            let keeps = match shown.action {
-                Some(Action::Focus(field, _)) => typed == Some(field),
-                Some(Action::Reset) => {
-                    self.typing = None;
-                    true
-                }
-                _ => false,
+            let reset = match shown.action {
+                Some(Action::Reset) => Some(Field::Name),
+                Some(Action::ResetNumber(number)) => Some(Field::Number(number)),
+                _ => None,
             };
+            if reset.is_some() && reset == typed {
+                self.typing = None;
+            }
+            let keeps =
+                matches!(shown.action, Some(Action::Focus(field, _)) if typed == Some(field));
             if !keeps {
                 self.commit();
             }
@@ -1122,8 +1147,59 @@ impl Panel {
         }
     }
 
-    /// Conditions and what is under them.
+    /// The row of a number of the selected areas, with the lines of its different values.
+    fn number(&self, column: &mut Column, shown: &mut Shown, number: Number, now: f64) {
+        let (name, unit, tip) = match number {
+            Number::Price => ("Unlock price", "€", "Reset to 0 €"),
+            Number::Multiplier => ("Multiplier", "× per goal", "Reset to 1"),
+        };
+        let mut r = property_row(column, name);
+        let reset = Rect::new(r.right() - 28.0, r.y, 28.0, r.h);
+        r.w = 72.0;
+        let field = Field::Number(number);
+        let value = self.edits.number(number);
+        self.number_box(
+            column,
+            shown,
+            r,
+            field,
+            value.unwrap_or_default().into(),
+            now,
+        );
+        let look = ui::body(style::TEXT_SUBTLE);
+        let cy = r.center().y;
+        if self.typed(field).is_some() {
+            shown.active = Some(r);
+        } else if value.is_none() {
+            column.text_right("Mixed", r.right() - 8.0, cy, look);
+        }
+        let x = r.right() + 6.0;
+        // The narrowest panel has no room for the longer one.
+        if x + column.width(unit) <= reset.x {
+            column.text(unit, x, cy, look);
+        }
+        if self.edits.is_set(number) && column.icon_button(reset, Icon::Reset, tip) {
+            shown.action = Some(Action::ResetNumber(number));
+        }
+        let values = Values::Number(number);
+        for text in self
+            .edits
+            .number_lines(number, self.unfolded.contains(&values))
+        {
+            column.gap(4.0);
+            let line = column.take(LINE_H);
+            // Under those of the conditions, which are in a frame.
+            let line = Rect::new(line.x + PAD, line.y, line.w - 2.0 * PAD, line.h);
+            value_line(column, shown, line, &text, values);
+        }
+    }
+
+    /// The properties of the selected areas and what is under them.
     fn areas(&self, column: &mut Column, shown: &mut Shown, now: f64) {
+        for number in Number::ALL {
+            self.number(column, shown, number, now);
+            column.gap(8.0);
+        }
         let edits = &self.edits;
         let size = match edits.sizes() {
             (min, max) if min == max => format!("Size {max}"),
@@ -1164,7 +1240,12 @@ impl Panel {
     fn conditions(&self, column: &mut Column, shown: &mut Shown, now: f64) {
         let rows = self.edits.rows().iter();
         let rows: Vec<_> = rows
-            .map(|row| (row, row.lines(self.unfolded.contains(&row.kind))))
+            .map(|row| {
+                (
+                    row,
+                    row.lines(self.unfolded.contains(&Values::Row(row.kind))),
+                )
+            })
             .collect();
         let height = |lines: &Vec<Line>| 32.0 + lines.len() as f32 * (LINE_H + 4.0);
         let mut h: f32 = rows.iter().map(|(_, lines)| height(lines)).sum();
@@ -1173,7 +1254,6 @@ impl Panel {
             h += 4.0;
         }
         let r = frame(column, h + ui::CONTROL_H);
-        let names = r.x + INDENT;
         let mut y = r.y;
         for (i, (row, lines)) in rows.iter().enumerate() {
             let line = Rect::new(r.x, y, r.w, ui::CONTROL_H);
@@ -1188,38 +1268,7 @@ impl Panel {
             for text in lines {
                 let line = Rect::new(r.x, y, r.w, LINE_H);
                 y += LINE_H + 4.0;
-                if !sees(column, line) {
-                    continue;
-                }
-                let hit = Rect::new(line.x + 20.0, line.y - 1.0, line.w - 48.0, 22.0);
-                column.controls.push((hit, Control::Row));
-                let look = ui::body(style::TEXT_SUBTLE);
-                let cy = line.center().y;
-                match text {
-                    Line::Areas(text, areas) => {
-                        if column.hovered(hit) {
-                            if column.font.is_some() {
-                                ui::rounded_rect(hit, 6.0, hex(style::TRACK));
-                            }
-                            shown.hovered = areas.to_vec();
-                        }
-                        cut_text(column, text, names, line, r.w - INDENT, look);
-                        if column.pressed(hit) {
-                            shown.action = Some(Action::Narrow(areas.to_vec()));
-                        }
-                    }
-                    Line::More(more) => {
-                        let text = format!("{more} more values");
-                        column.text(&text, names, cy, look);
-                        if column.font.is_some() {
-                            let at = vec2(names + column.width(&text) + 12.0, cy);
-                            ui::icon(Icon::ChevronDown, at, hex(style::TEXT_SUBTLE));
-                        }
-                        if column.pressed(hit) {
-                            shown.action = Some(Action::Unfold(row.kind));
-                        }
-                    }
-                }
+                value_line(column, shown, line, text, Values::Row(row.kind));
             }
         }
         if add_button(column, r) {
@@ -1282,7 +1331,7 @@ impl Panel {
         }
     }
 
-    /// Under the conditions of several areas.
+    /// Under the properties of several areas.
     fn merging(&self, column: &mut Column, shown: &mut Shown) {
         let into = property_row(column, "Merge into");
         shown.anchor = Some(into);
@@ -1293,7 +1342,7 @@ impl Panel {
             shown.action = Some(Action::ListInto);
         }
         column.gap(4.0);
-        column.line("Its name and conditions stay", style::TEXT_SUBTLE, None);
+        column.line("Its name and properties stay", style::TEXT_SUBTLE, None);
         if self.edits.differ() {
             let line = "Children get theirs back on a split";
             column.line(line, style::TEXT_SUBTLE, None);
@@ -1404,6 +1453,47 @@ impl Panel {
             self.list = None;
         }
         listed.tip
+    }
+}
+
+/// The characters of a multiplier.
+fn times_accepts(text: &[char], c: char) -> bool {
+    c.is_ascii_digit() || c == '.' && !text.contains(&'.')
+}
+
+/// A line under the property that `values` names.
+fn value_line(column: &mut Column, shown: &mut Shown, line: Rect, text: &Line, values: Values) {
+    if !sees(column, line) {
+        return;
+    }
+    let hit = Rect::new(line.x + 20.0, line.y - 1.0, line.w - 48.0, 22.0);
+    column.controls.push((hit, Control::Row));
+    let look = ui::body(style::TEXT_SUBTLE);
+    let (x, cy) = (line.x + INDENT, line.center().y);
+    match text {
+        Line::Areas(text, areas) => {
+            if column.hovered(hit) {
+                if column.font.is_some() {
+                    ui::rounded_rect(hit, 6.0, hex(style::TRACK));
+                }
+                shown.hovered = areas.to_vec();
+            }
+            cut_text(column, text, x, line, line.w - INDENT, look);
+            if column.pressed(hit) {
+                shown.action = Some(Action::Narrow(areas.to_vec()));
+            }
+        }
+        Line::More(more) => {
+            let text = format!("{more} more values");
+            column.text(&text, x, cy, look);
+            if column.font.is_some() {
+                let at = vec2(x + column.width(&text) + 12.0, cy);
+                ui::icon(Icon::ChevronDown, at, hex(style::TEXT_SUBTLE));
+            }
+            if column.pressed(hit) {
+                shown.action = Some(Action::Unfold(values));
+            }
+        }
     }
 }
 
@@ -1649,7 +1739,7 @@ mod tests {
     fn a_value_is_typed_into_all_and_saved_when_pressed_elsewhere() {
         let mut test = Test::new("typing", &[&[10], &[20], &[]]);
         // Row 0's field is empty, for its values differ.
-        test.press(300.0 - 12.0 - 8.0 - 40.0, 154.0);
+        test.press(300.0 - 12.0 - 8.0 - 40.0, 226.0);
         assert_eq!(test.typed().as_deref(), Some(""));
         test.type_in("7x5");
         test.press(20.0, 600.0);
@@ -1666,11 +1756,11 @@ mod tests {
     #[test]
     fn esc_and_an_empty_value_change_nothing() {
         let mut test = Test::new("esc", &[&[10]]);
-        test.press(240.0, 154.0);
+        test.press(240.0, 226.0);
         test.type_in("5");
         test.key(KeyCode::Escape, false);
         assert_eq!((test.typed(), test.goals(0)), (None, vec!["10".into()]));
-        test.press(240.0, 154.0);
+        test.press(240.0, 226.0);
         test.key(KeyCode::A, true);
         test.key(KeyCode::Backspace, false);
         test.key(KeyCode::Enter, false);
@@ -1682,7 +1772,7 @@ mod tests {
     #[test]
     fn a_new_element_is_typed_in_at_once() {
         let mut test = Test::new("add", &[&[], &[]]);
-        test.press(150.0, 154.0);
+        test.press(150.0, 226.0);
         assert_eq!(test.typed().as_deref(), Some("0"));
         test.type_in("12");
         test.key(KeyCode::Enter, false);
@@ -1692,6 +1782,61 @@ mod tests {
         assert_eq!(test.goals(0), ["0"]);
         test.key(KeyCode::Z, true);
         assert!(test.goals(0).is_empty());
+    }
+
+    #[test]
+    fn numbers_are_typed_mixed_and_reset() {
+        let mut test = Test::new("numbers", &[&[], &[]]);
+        let numbers = |test: &Test| {
+            let areas = [0, 1].map(|area| test.panel.edits.properties().get(area).clone());
+            areas.map(|area| (area.price, area.multiplier))
+        };
+        // Unlock price is at y 100, Multiplier at 136.
+        assert_eq!(test.tip(274.0, 114.0), "");
+        test.fill(130.0, 114.0, "1x234567");
+        test.fill(130.0, 150.0, "1.2.5x9999");
+        assert_eq!(numbers(&test), [(12345, 1.259); 2]);
+        for bad in ["0", ".", ""] {
+            test.fill(130.0, 150.0, bad);
+        }
+        test.fill(130.0, 114.0, "");
+        assert_eq!(numbers(&test), [(12345, 1.259); 2]);
+        assert!(test.saved() == *test.panel.edits.properties());
+
+        // Its button drops what is being typed there, another one keeps it.
+        test.press(130.0, 114.0);
+        test.type_in("9");
+        assert_eq!(test.tip(274.0, 114.0), "Reset to 0 €");
+        test.press(274.0, 114.0);
+        assert_eq!((numbers(&test), test.typed()), ([(0, 1.259); 2], None));
+        test.fill(130.0, 114.0, "");
+        test.press(130.0, 114.0);
+        test.key(KeyCode::A, true);
+        test.type_in("60");
+        assert_eq!(test.tip(274.0, 150.0), "Reset to 1");
+        test.press(274.0, 150.0);
+        assert_eq!(numbers(&test), [(60, 1.0); 2]);
+
+        // Two different prices have a line each, at y 132 and 156.
+        test.panel.select(|edits| edits.select(Some(1)));
+        test.fill(130.0, 114.0, "75");
+        test.panel.select(|edits| edits.add(&[0]));
+        assert_eq!(numbers(&test), [(60, 1.0), (75, 1.0)]);
+        test.press(130.0, 114.0);
+        assert_eq!(test.typed().as_deref(), Some(""));
+        test.key(KeyCode::Escape, false);
+        test.show(vec2(test.r.x + 100.0, 142.0), false, 0.0);
+        assert_eq!(test.panel.hovered, [0]);
+        test.press(130.0, 198.0);
+        test.key(KeyCode::A, true);
+        test.type_in("2");
+        test.key(KeyCode::Enter, false);
+        assert_eq!(numbers(&test), [(60, 2.0), (75, 2.0)]);
+        test.press(274.0, 114.0);
+        assert_eq!(numbers(&test), [(0, 2.0); 2]);
+        test.key(KeyCode::Z, true);
+        test.press(100.0, 166.0);
+        assert_eq!(test.panel.edits.selected(), [1]);
     }
 
     #[test]
@@ -1719,42 +1864,42 @@ mod tests {
     #[test]
     fn a_line_shows_and_selects_its_areas() {
         let mut test = Test::new("line", &[&[10], &[20], &[10], &[]]);
-        assert_eq!(test.tip(274.0, 154.0), "Remove from 3 objects");
-        // The lines are at y 172, 196 and 220.
-        test.show(vec2(test.r.x + 100.0, 182.0), false, 0.0);
+        assert_eq!(test.tip(274.0, 226.0), "Remove from 3 objects");
+        // The lines are at y 244, 268 and 292.
+        test.show(vec2(test.r.x + 100.0, 254.0), false, 0.0);
         assert_eq!(test.panel.hovered, [0, 2]);
-        test.show(vec2(test.r.x + 100.0, 230.0), false, 0.0);
+        test.show(vec2(test.r.x + 100.0, 302.0), false, 0.0);
         assert_eq!(test.panel.hovered, [3]);
-        test.press(100.0, 182.0);
+        test.press(100.0, 254.0);
         assert_eq!(test.panel.edits.selected(), [0, 2]);
-        assert_eq!(test.tip(274.0, 154.0), "Remove from all 2");
-        test.press(100.0, 206.0);
+        assert_eq!(test.tip(274.0, 226.0), "Remove from all 2");
+        test.press(100.0, 278.0);
         assert_eq!(test.panel.edits.selected(), [0, 2]);
     }
 
     #[test]
     fn areas_merge_into_the_picked_one_and_split() {
         let mut test = Test::new("merge", &[&[10], &[10]]);
-        // Conditions end at y 220; Merge into is at 232, its line at 264, the button at 292.
-        test.press(200.0, 246.0);
+        // Conditions end at y 292; Merge into is at 304, its line at 336, the button at 364.
+        test.press(200.0, 318.0);
         assert!(test.panel.covers());
         let Some(List::Into { areas, .. }) = &test.panel.list else {
             panic!("no list");
         };
         let (into, other) = (areas[1], areas[0]);
-        // Under the value: the second of the rows from y 268 on.
-        test.show(vec2(test.r.x + 200.0, 310.0), false, 0.0);
+        // Under the value: the second of the rows from y 340 on.
+        test.show(vec2(test.r.x + 200.0, 382.0), false, 0.0);
         assert_eq!(test.panel.hovered, [into]);
-        test.press(200.0, 310.0);
+        test.press(200.0, 382.0);
         assert!(!test.panel.covers());
         assert_eq!(test.panel.edits.target(), Some(into));
-        test.press(150.0, 306.0);
+        test.press(150.0, 378.0);
         assert_eq!(test.panel.edits.selected(), [into]);
         assert_eq!(test.saved().get(into).children, [other]);
-        // Its child is at y 276, in the frame from 264 on.
-        assert_eq!(test.tip(266.0, 286.0), "Split off");
+        // Its child is at y 348, in the frame from 336 on.
+        assert_eq!(test.tip(266.0, 358.0), "Split off");
         assert_eq!(test.panel.hovered, [other]);
-        test.press(266.0, 286.0);
+        test.press(266.0, 358.0);
         assert!(test.saved().get(into).children.is_empty());
         test.key(KeyCode::Z, true);
         test.key(KeyCode::Z, true);
@@ -1772,9 +1917,9 @@ mod tests {
             if folded {
                 test.panel.fold(Fold::Children);
             }
-            // With no conditions, Children is at y 188.
-            assert_eq!(test.tip(274.0, 202.0), "Split into 3 areas");
-            test.press(274.0, 202.0);
+            // With no conditions, Children is at y 260.
+            assert_eq!(test.tip(274.0, 274.0), "Split into 3 areas");
+            test.press(274.0, 274.0);
             let mut parts = test.panel.edits.selected().to_vec();
             parts.sort();
             assert_eq!(parts, [0, 1, 2]);
@@ -1790,7 +1935,7 @@ mod tests {
         let mut test = Test::new("retry", &[&[10]]);
         let dir = test.panel.paths.areas.parent().unwrap().to_path_buf();
         std::fs::remove_dir_all(&dir).unwrap();
-        test.press(266.0, 154.0);
+        test.press(266.0, 226.0);
         assert!(test.goals(0).is_empty());
         assert_eq!(test.panel.saved, Some(false));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1871,8 +2016,8 @@ mod tests {
         test.panel.act(Action::Add, 0.0);
         test.panel.scroll = 0.0;
         test.show(OFF_WINDOW, false, 0.0);
-        // The bottom of the ninth row is 40 + 9 * 32 - 4 down.
-        assert_eq!(test.panel.scroll, 324.0 - 224.0);
+        // The bottom of the ninth row is 72 + 40 + 9 * 32 - 4 down.
+        assert_eq!(test.panel.scroll, 396.0 - 224.0);
     }
 
     #[test]
@@ -1915,7 +2060,7 @@ mod tests {
         test.show(OFF_WINDOW, false, 1.0);
         assert_eq!(first(&test), Some(11));
         // A press off it only closes it.
-        test.press(150.0, 154.0);
+        test.press(150.0, 226.0);
         assert!(!test.panel.covers());
         assert!(test.goals(0).is_empty());
         assert_eq!(test.panel.edits.target(), Some(last));
@@ -2027,7 +2172,7 @@ mod tests {
     #[test]
     fn one_undo_order_covers_all_modes() {
         let mut test = Test::new("one-undo", &[&[10]]);
-        test.press(266.0, 154.0);
+        test.press(266.0, 226.0);
         assert!(test.goals(0).is_empty());
         test.press(200.0, 26.0);
         test.press(200.0, 118.0);

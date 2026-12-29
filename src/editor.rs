@@ -506,7 +506,7 @@ pub async fn run() {
         let offset = transform(placement.reference()).origin;
         let label_area = Rect::new(-4.0, -4.0, map.x + 8.0, map.y + 8.0);
         let placed: Vec<_> = placement
-            .visible(offset, label_area)
+            .visible(offset, label_area, &[])
             .into_iter()
             .filter_map(|placed| {
                 let (tile, index) = placed.source();

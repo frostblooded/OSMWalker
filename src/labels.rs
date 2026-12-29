@@ -262,15 +262,16 @@ impl Placement {
 
     /// Labels with any box on `screen` when the reference tile's corner is at `offset` on it.
     /// Their positions stay in pixels from that corner. Chrome never hides one: that would make
-    /// it flicker while panning.
+    /// it flicker while panning. The rects of `signs` on it do: signs move with the map.
     // shortcut: linear in the labels placed at this zoom; bucket them by tile if long sessions make it slow.
-    pub fn visible(&self, offset: Vec2, screen: Rect) -> Vec<Placed> {
+    pub fn visible(&self, offset: Vec2, screen: Rect, signs: &[Rect]) -> Vec<Placed> {
         self.placed
             .iter()
             .filter(|(_, range)| {
-                self.boxes[range.clone()]
-                    .iter()
-                    .any(|rect| rect.offset(offset).overlaps(&screen))
+                let boxes = self.boxes[range.clone()].iter();
+                let mut boxes = boxes.map(|rect| rect.offset(offset));
+                boxes.clone().any(|rect| rect.overlaps(&screen))
+                    && !boxes.any(|rect| signs.iter().any(|sign| sign.overlaps(&rect)))
             })
             .map(|&(placed, _)| placed)
             .collect()
@@ -680,8 +681,8 @@ mod tests {
         }
 
         for d in [vec2(0.37, 0.0), vec2(1.0, 1.0), vec2(500.0, -200.0)] {
-            let before = here.visible(CENTRED, SCREEN);
-            let after = here.visible(CENTRED + d, SCREEN);
+            let before = here.visible(CENTRED, SCREEN, &[]);
+            let after = here.visible(CENTRED + d, SCREEN, &[]);
             let on_both: Vec<_> = fully_on_screen(&here, CENTRED)
                 .into_iter()
                 .filter(|source| fully_on_screen(&here, CENTRED + d).contains(source))
@@ -756,10 +757,10 @@ mod tests {
         placement.add([(TILE, candidates.as_slice())]);
 
         // Its box spans x -10..30 from the tile corner.
-        assert_eq!(placement.visible(Vec2::ZERO, SCREEN).len(), 1);
-        assert_eq!(placement.visible(vec2(-29.0, 0.0), SCREEN).len(), 1);
-        assert!(placement.visible(vec2(-31.0, 0.0), SCREEN).is_empty());
-        assert!(placement.visible(vec2(0.0, 600.0), SCREEN).is_empty());
+        assert_eq!(placement.visible(Vec2::ZERO, SCREEN, &[]).len(), 1);
+        assert_eq!(placement.visible(vec2(-29.0, 0.0), SCREEN, &[]).len(), 1);
+        assert!(placement.visible(vec2(-31.0, 0.0), SCREEN, &[]).is_empty());
+        assert!(placement.visible(vec2(0.0, 600.0), SCREEN, &[]).is_empty());
     }
 
     #[test]

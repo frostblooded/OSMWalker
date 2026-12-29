@@ -1,6 +1,6 @@
 //! The areas on the map: a colour per area, dark with a padlock where conditions keep it
-//! closed at the start, its name with every condition as large as fits inside it, and the card at
-//! the mouse. The editor and the game's debug window (Areas page) show it.
+//! closed at the start, its name with every condition and its price as large as fits inside it, and
+//! the card at the mouse. The editor and the game's debug window (Areas page) show it.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
@@ -8,15 +8,16 @@ use std::rc::Rc;
 use macroquad::prelude::*;
 use osm_walker::View;
 use osm_walker::areas::{self, AREAS, Outline, Ring};
-use osm_walker::conditions::{AreaProperties, Condition};
+use osm_walker::conditions::{AreaProperties, Properties};
 use osm_walker::style::{self, hex, rgba};
 
 use crate::label_draw::{LabelFont, Weight};
 use crate::pixel;
+use crate::shop_card;
 use crate::ui::{self, Icon, Measure};
 
 /// The form of one or more areas as one, in world fractions.
-struct Geometry {
+pub(crate) struct Geometry {
     outline: Outline,
     /// Points inside it with their distance to its edge: the one furthest from the edge first,
     /// then the nearest to that one.
@@ -42,13 +43,13 @@ impl Shape {
     }
 }
 
-/// How much of the conditions a label shows.
+/// How much of what opens the area a label shows.
 #[derive(Clone, Copy, PartialEq)]
 enum Detail {
     Name,
     /// A padlock and the values.
     Values,
-    /// A heading and a row for each condition.
+    /// A heading and all rows.
     Rows,
     /// A padlock alone.
     Lock,
@@ -300,7 +301,7 @@ pub const HALO: [Vec2; 8] = [
 const PREFIXES: [&str; 7] = ["ж.к.", "кв.", "в.з.", "м.", "с.", "гр.", "яз."];
 
 /// `name` without the kind of area before it; a name that is only that stays.
-fn bare(name: &str) -> &str {
+pub(crate) fn bare(name: &str) -> &str {
     let rest = PREFIXES.iter().find_map(|prefix| name.strip_prefix(prefix));
     rest.map(str::trim_start)
         .filter(|rest| !rest.is_empty())
@@ -309,12 +310,24 @@ fn bare(name: &str) -> &str {
 
 /// `name` on two lines of the most even width; None when a line would be only a prefix or under
 /// three characters.
-fn wrap(name: &str, width: impl Fn(&str) -> f32) -> Option<Vec<&str>> {
+pub(crate) fn wrap(name: &str, width: impl Fn(&str) -> f32) -> Option<Vec<&str>> {
     let widest = |lines: &Vec<&str>| lines.iter().map(|s| width(s)).fold(0.0, f32::max);
     name.match_indices(' ')
         .map(|(i, _)| vec![&name[..i], &name[i + 1..]])
         .filter(|lines| !PREFIXES.contains(&lines[0]) && lines[1].chars().count() > 2)
         .min_by(|a, b| widest(a).total_cmp(&widest(b)))
+}
+
+/// What opens an area, as a name and a value for each: its conditions, then its price.
+type Row = (&'static str, String);
+
+fn rows(properties: &Properties) -> Vec<Row> {
+    let conditions = properties.conditions.iter();
+    let mut rows: Vec<Row> = conditions.map(|c| (c.name(), c.value())).collect();
+    if properties.price > 0 {
+        rows.push(("Unlock price", shop_card::price(properties.price)));
+    }
+    rows
 }
 
 fn heading(rows: usize) -> &'static str {
@@ -334,7 +347,7 @@ const LOCK_GAP: f32 = 16.0;
 /// From the padlock's left edge to the values.
 const LOCK_W: f32 = 14.0;
 
-fn block(names: &[&str], size: u16, list: &[Condition], detail: Detail, measure: Measure) -> Block {
+fn block(names: &[&str], size: u16, list: &[Row], detail: Detail, measure: Measure) -> Block {
     let (weight, name_h) = match size {
         ui::TITLE => (Weight::Bold, 22.0),
         ui::BODY => (Weight::SemiBold, 18.0),
@@ -350,7 +363,7 @@ fn block(names: &[&str], size: u16, list: &[Condition], detail: Detail, measure:
         push(Line::Name(name.to_string(), size, weight), w, name_h);
     }
     if detail == Detail::Values {
-        let values: Vec<String> = list.iter().map(|c| c.value()).collect();
+        let values: Vec<&str> = list.iter().map(|(_, value)| value.as_str()).collect();
         let lines: Vec<String> = values.chunks(LINE_VALUES).map(|v| v.join(" · ")).collect();
         let widths = lines
             .iter()
@@ -372,13 +385,13 @@ fn block(names: &[&str], size: u16, list: &[Condition], detail: Detail, measure:
         // Two columns, so the values line up.
         let names = &mut list
             .iter()
-            .map(|c| measure(c.name(), ui::BODY, Weight::Regular));
+            .map(|(name, _)| measure(name, ui::BODY, Weight::Regular));
         let values = &mut list
             .iter()
-            .map(|c| measure(&c.value(), ui::BODY, Weight::SemiBold));
+            .map(|(_, value)| measure(value, ui::BODY, Weight::SemiBold));
         let w = widest(names) + ROW_GAP + widest(values);
-        for condition in list {
-            push(Line::Row(condition.name(), condition.value()), w, 18.0);
+        for (name, value) in list {
+            push(Line::Row(name, value.clone()), w, 18.0);
         }
     }
     if detail == Detail::Lock {
@@ -447,7 +460,7 @@ fn draw_block(block: &Block, centre: Vec2, closed: bool, halo: bool, font: &Labe
 }
 
 /// Every area's label at `scale` pixels per world: closed areas first, then the larger ones.
-/// Off-screen areas count too, so the labels depend only on the zoom and the conditions.
+/// Off-screen areas count too, so the labels depend only on the zoom and the properties.
 fn place(
     shapes: &[Shape],
     properties: &AreaProperties,
@@ -455,10 +468,10 @@ fn place(
     scale: f64,
     measure: Measure,
 ) -> Vec<Label> {
-    let mut order: Vec<(&Shape, &[Condition], bool)> = shapes
+    let mut order: Vec<(&Shape, Vec<Row>, bool)> = shapes
         .iter()
         .map(|shape| {
-            let list = properties.get(shape.top()).conditions.as_slice();
+            let list = rows(properties.get(shape.top()));
             (shape, list, properties.is_closed(shape.top(), goals))
         })
         .collect();
@@ -474,11 +487,11 @@ fn place(
     let mut taken: Vec<(Rect, bool)> = Vec::new();
     let mut labels = Vec::new();
     let mut small = Vec::new();
-    for (shape, list, closed) in order {
+    for &(shape, ref list, closed) in &order {
         let found = blocks(shape, list, closed, measure)
             .into_iter()
             .find_map(|block| {
-                let at = fit(shape, block.size + 6.0, scale)?;
+                let at = fit(&shape.geometry, block.size + 6.0, scale)?;
                 Some(Label { at, block, closed })
             });
         match found {
@@ -542,7 +555,7 @@ fn place(
     for (shape, list) in nameless {
         let values = || {
             let block = block(&[], ui::CAPTION, list, Detail::Values, measure);
-            let at = fit(shape, block.size, scale)?;
+            let at = fit(&shape.geometry, block.size, scale)?;
             free(&taken, at, block.size, 2.0, LOCK_GAP).then_some((at, block))
         };
         let lock = || {
@@ -574,7 +587,7 @@ fn names<'a>(name: &'a str, size: u16, measure: Measure) -> Vec<Vec<&'a str>> {
 }
 
 /// What an area's label may say, the best first.
-fn blocks(shape: &Shape, list: &[Condition], closed: bool, measure: Measure) -> Vec<Block> {
+fn blocks(shape: &Shape, list: &[Row], closed: bool, measure: Measure) -> Vec<Block> {
     let (full, short) = (shape.name.as_str(), shape.short.as_str());
     let rows = [
         (full, ui::TITLE, Detail::Rows),
@@ -603,8 +616,8 @@ fn blocks(shape: &Shape, list: &[Condition], closed: bool, measure: Measure) -> 
 }
 
 /// The first of the area's spots where a box of `size` pixels lies wholly inside it.
-fn fit(shape: &Shape, size: Vec2, scale: f64) -> Option<(f64, f64)> {
-    let Geometry { outline, spots } = &*shape.geometry;
+pub(crate) fn fit(geometry: &Geometry, size: Vec2, scale: f64) -> Option<(f64, f64)> {
+    let Geometry { outline, spots } = geometry;
     let half = (size.x as f64 / 2.0 / scale, size.y as f64 / 2.0 / scale);
     if 2.0 * half.0 > outline.max.0 - outline.min.0 || 2.0 * half.1 > outline.max.1 - outline.min.1
     {
@@ -644,8 +657,9 @@ fn crosses(a: (f64, f64), b: (f64, f64), min: (f64, f64), max: (f64, f64)) -> bo
     from <= to
 }
 
-/// The card at the mouse: the area's name and its conditions, as many as fit in half the height
-/// of `screen`, inside `screen` and off `avoid`. `area` is the `AREAS` index of a top area.
+/// The card at the mouse: the area's name, what its goals pay when that is not the usual, and what
+/// opens it, as much as fits in half the height of `screen`, inside `screen` and off `avoid`.
+/// `area` is the `AREAS` index of a top area.
 pub fn draw_card(
     area: usize,
     properties: &AreaProperties,
@@ -655,8 +669,11 @@ pub fn draw_card(
     font: &LabelFont,
 ) {
     let name = properties.name(area);
-    let list = properties.get(area).conditions.as_slice();
-    let max = ((screen.y / 2.0 - 68.0) / 20.0) as usize;
+    let list = rows(properties.get(area));
+    let multiplier = properties.get(area).multiplier;
+    let pays = (multiplier != 1.0).then(|| format!("Goals pay ×{multiplier}"));
+    let below = if pays.is_some() { 20.0 } else { 0.0 };
+    let max = ((screen.y / 2.0 - 68.0 - below) / 20.0) as usize;
     let max = max.max(1);
     let shown = if list.len() > max {
         max - 1
@@ -665,13 +682,16 @@ pub fn draw_card(
     };
     let mut rows: Vec<(String, String)> = list[..shown]
         .iter()
-        .map(|c| (c.name().to_string(), c.value()))
+        .map(|(name, value)| (name.to_string(), value.clone()))
         .collect();
     if shown < list.len() {
         rows.push((format!("and {} more", list.len() - shown), String::new()));
     }
     let mut w = font.measure(name, ui::BODY, Weight::SemiBold);
-    let mut h = 2.0 * ui::PAD + 20.0;
+    let mut h = 2.0 * ui::PAD + 20.0 + below;
+    if let Some(pays) = &pays {
+        w = w.max(font.measure(pays, ui::BODY, Weight::SemiBold));
+    }
     if !rows.is_empty() {
         w = w.max(ui::heading_glyphs(heading(list.len()), &font.measurer()).1);
         h += 24.0 + 20.0 * rows.len() as f32;
@@ -691,6 +711,11 @@ pub fn draw_card(
     ui::card(card);
     let left = x + ui::PAD;
     ui::text(font, name, left, y + 22.0, ui::strong(style::TEXT));
+    if let Some(pays) = &pays {
+        let look = ui::strong(style::ACCENT_STRONG);
+        ui::text(font, pays, left, y + 42.0, look);
+    }
+    let y = y + below;
     if !rows.is_empty() {
         let baseline = ui::baseline(y + 48.0, ui::CAPTION);
         ui::heading(font, heading(list.len()), left, baseline);
@@ -738,7 +763,7 @@ fn mark(outline: &Outline, view: &View, screen: (f64, f64), strokes: [(f32, u32)
 }
 
 /// The form of `areas` (indices into `AREAS`) as one.
-fn geometry(areas: &[usize]) -> Geometry {
+pub(crate) fn geometry(areas: &[usize]) -> Geometry {
     let outline = areas::outline(areas);
     let mut boxes = vec![(outline.min, outline.max)];
     if areas.len() > 1 {
@@ -893,6 +918,7 @@ fn area_colors(neighbours: &[HashSet<usize>]) -> Vec<u32> {
 mod tests {
     use super::*;
     use crate::ui::tests::fake_measure;
+    use osm_walker::conditions::Condition;
 
     #[test]
     fn neighbours_never_share_a_colour() {
@@ -917,15 +943,18 @@ mod tests {
     }
 
     #[test]
-    fn labels_show_every_condition_and_never_overlap() {
+    fn labels_show_every_condition_and_the_price_and_never_overlap() {
         let closed = |count: usize| {
             let goals = (1..=count as u64).map(|i| 5 * i);
             let list: Vec<Condition> = goals.map(Condition::GoalsCompleted).collect();
             let mut properties = AreaProperties::default();
             for area in (0..AREAS.len()).step_by(3) {
                 properties.set_conditions(area, list.clone());
+                properties.set_price(area, 300);
             }
-            (properties, list)
+            let rows = rows(properties.get(0));
+            assert_eq!(rows.last(), Some(&("Unlock price", "300 €".to_string())));
+            (properties, rows)
         };
         for count in [3, LINE_VALUES + 2] {
             let (properties, list) = closed(count);
@@ -939,8 +968,8 @@ mod tests {
         check_labels(&properties, &list);
     }
 
-    /// At zooms 10 to 19; every closed area is closed by `list`.
-    fn check_labels(properties: &AreaProperties, list: &[Condition]) {
+    /// At zooms 10 to 19; every closed area has the rows `list`.
+    fn check_labels(properties: &AreaProperties, list: &[Row]) {
         let (map, count) = (AreaMap::new(properties), list.len());
         for zoom in (0..=36).map(|step| 10.0 + step as f64 * 0.25) {
             let scale = osm_walker::TILE_SIZE * 2f64.powf(zoom);
@@ -976,7 +1005,7 @@ mod tests {
                 if values.is_empty() {
                     continue;
                 }
-                let all: Vec<String> = list.iter().map(|c| c.value()).collect();
+                let all: Vec<&str> = list.iter().map(|(_, value)| value.as_str()).collect();
                 assert_eq!(values, all, "z{zoom}");
                 if count > LINE_VALUES {
                     // Never over a neighbour.

@@ -2,15 +2,17 @@
 //! the app again goes on as if it was never closed. Each missing or bad key falls back to its
 //! default; it is written only on change, and always whole.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
+use crate::areas::{AREAS, index_of};
 use crate::cell::NodeId;
+use crate::conditions::Locks;
 use crate::data_file;
 use crate::graph::node_world;
-use crate::items::{self, ItemId, Items};
+use crate::items::{self, ItemId, Items, Modifier};
 use crate::walker::{Kept, Trip, Walker};
 use crate::{world_fraction, world_lat_lon};
 
@@ -37,6 +39,9 @@ pub struct Save {
     pub progress: f64,
     /// Goals reached so far; they open areas.
     pub goals: u64,
+    /// As they were at the last `store`; the walker's locks have the current ones. Indices into
+    /// `AREAS`, keys in the file.
+    pub bought_areas: BTreeSet<usize>,
     /// In the order he added them; two of an item are two entries.
     pub cart: Vec<CartEntry>,
     /// How many he has of each item. One that no longer exists stays, without any effect.
@@ -46,24 +51,35 @@ pub struct Save {
 }
 
 impl Save {
-    /// What a goal earns him now.
+    /// What a goal earns him now, before the multiplier of its area.
     pub fn earnings(&self, items: &Items) -> u64 {
         self.earnings_with(items, [])
     }
 
     /// What a goal would earn him with one more of each of `extra`.
     pub fn earnings_with(&self, items: &Items, extra: impl IntoIterator<Item = ItemId>) -> u64 {
+        self.earnings_in(items, extra, 1.0)
+    }
+
+    fn earnings_in(
+        &self,
+        items: &Items,
+        extra: impl IntoIterator<Item = ItemId>,
+        area_multiplier: f64,
+    ) -> u64 {
         let owned = self.owned.iter().map(|(&id, &count)| (id, count));
         let owned = owned.chain(extra.into_iter().map(|id| (id, 1)));
         let owned = owned.filter_map(|(id, count)| Some((items.get(&id)?, count)));
         let modifiers =
             owned.flat_map(|(item, count)| item.modifiers.iter().map(move |&m| (m, count)));
-        items::earnings(EARN, modifiers)
+        // One more factor, so the euros are rounded only once.
+        let area = (Modifier::EarnTimes(area_multiplier), 1);
+        items::earnings(EARN, modifiers.chain([area]))
     }
 
-    /// Pays him for a goal; returns how much.
-    pub fn earn(&mut self, items: &Items) -> u64 {
-        let earned = self.earnings(items);
+    /// Pays him for a goal in an area with this multiplier; returns how much.
+    pub fn earn(&mut self, items: &Items, area_multiplier: f64) -> u64 {
+        let earned = self.earnings_in(items, [], area_multiplier);
         self.money = self.money.saturating_add(earned);
         earned
     }
@@ -81,6 +97,18 @@ impl Save {
         let paid = found.price;
         self.money -= paid;
         self.cart.push(CartEntry { item, paid });
+        true
+    }
+
+    /// Pays for top area `area`, which opens it. False, with nothing changed, when it is not for
+    /// sale, already his or too expensive, or not all its conditions are met.
+    pub fn buy_area(&mut self, locks: &Locks, area: usize) -> bool {
+        let price = locks.price(area).filter(|&price| price <= self.money);
+        let Some(price) = price.filter(|_| locks.conditions_met(area)) else {
+            return false;
+        };
+        self.money -= price;
+        locks.buy(area);
         true
     }
 
@@ -126,6 +154,7 @@ pub fn parse_save(text: &str) -> Save {
         money,
         // Saves from before it was counted: every goal earned the same.
         goals: json["goals"].as_u64().unwrap_or(money / EARN),
+        bought_areas: parse_areas(&json["bought_areas"]),
         position: data_file::parse_lat_lon(&json["position"])
             .map(|(lat, lon)| world_fraction(lat, lon)),
         goal: json["goal"].as_u64().filter(|&goal| {
@@ -145,6 +174,12 @@ pub fn parse_save(text: &str) -> Save {
             _ => Trip::None,
         },
     }
+}
+
+/// Skips an area that no longer exists, so he keeps the others he paid for.
+fn parse_areas(json: &Value) -> BTreeSet<usize> {
+    let keys = json.as_array().into_iter().flatten();
+    keys.filter_map(|key| index_of(key.as_str()?)).collect()
 }
 
 fn parse_cart(json: &Value) -> Option<Vec<CartEntry>> {
@@ -172,6 +207,7 @@ fn save_json(save: &Save) -> Value {
         goal,
         progress,
         goals,
+        bought_areas,
         cart,
         owned,
         trip,
@@ -180,6 +216,10 @@ fn save_json(save: &Save) -> Value {
         let (lat, lon) = world_lat_lon(at);
         [lat, lon]
     });
+    let bought_areas: Vec<&str> = bought_areas
+        .iter()
+        .map(|&area| AREAS[area].key.as_str())
+        .collect();
     let cart: Vec<Value> = cart
         .iter()
         .map(|CartEntry { item, paid }| json!({ "item": item.0, "paid": paid }))
@@ -199,6 +239,7 @@ fn save_json(save: &Save) -> Value {
         "goal": goal,
         "progress": progress,
         "goals": goals,
+        "bought_areas": bought_areas,
         "cart": cart,
         "owned": owned,
         "trip": trip,
@@ -249,6 +290,7 @@ impl SaveFile {
             goal,
             progress,
             goals,
+            bought_areas,
             trip,
         } = walker.kept();
         self.save = Save {
@@ -256,6 +298,7 @@ impl SaveFile {
             goal,
             progress,
             goals,
+            bought_areas,
             trip,
             // What only the save has.
             money: self.save.money,
@@ -291,10 +334,13 @@ impl SaveFile {
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use super::*;
     use crate::cell::node_id;
+    use crate::conditions::{AreaProperties, Condition};
     use crate::graph::StreetGraph;
-    use crate::items::{Item, Modifier};
+    use crate::items::Item;
     use crate::pathfind::CellState;
 
     /// 9253 * 4096 + 7, 6039 * 4096 + 9 on the node grid, in central Sofia.
@@ -350,7 +396,10 @@ mod tests {
         );
         assert_eq!(got.progress, want.progress);
         assert_eq!((&got.cart, &got.owned), (&want.cart, &want.owned));
-        assert_eq!(got.trip, want.trip);
+        assert_eq!(
+            (&got.bought_areas, got.trip),
+            (&want.bought_areas, want.trip)
+        );
         assert_eq!(got.position.is_some(), want.position.is_some());
         if let (Some(got), Some(want)) = (got.position, want.position) {
             let off = (got.0 - want.0).hypot(got.1 - want.1);
@@ -360,7 +409,7 @@ mod tests {
 
     #[test]
     fn save_round_trips_with_every_key() {
-        let empty = "{\n  \"cart\": [],\n  \"goal\": null,\n  \"goals\": 12,\n  \"money\": 120,\n  \
+        let empty = "{\n  \"bought_areas\": [],\n  \"cart\": [],\n  \"goal\": null,\n  \"goals\": 12,\n  \"money\": 120,\n  \
                      \"owned\": {},\n  \"position\": null,\n  \"progress\": 0.0,\n  \"trip\": null\n}\n";
         assert_eq!(save_text(&money(120)), empty);
         assert_eq!(parse_save(empty), money(120));
@@ -378,6 +427,7 @@ mod tests {
             let full = Save {
                 cart: vec![entry(MAP, 20), entry(SHOES, 45), entry(MAP, 25)],
                 owned: BTreeMap::from([(OLD, 2), (ItemId(1_735_689_600_000), 1)]),
+                bought_areas: BTreeSet::from([0, 7]),
                 trip,
                 ..sofia()
             };
@@ -442,24 +492,65 @@ mod tests {
             r#""owned":{"x":1}"#,
             r#""owned":{"1":-1}"#,
             r#""trip":"flying""#,
+            r#""bought_areas":["Няма такъв"]"#,
+            r#""bought_areas":[0]"#,
+            r#""bought_areas":"Център""#,
         ] {
             let text = format!(r#"{{"money":120,{bad}}}"#);
             assert_eq!(parse_save(&text), money(120), "{bad}");
         }
+        let kept = parse_save(r#"{"bought_areas":["Няма такъв","Център"]}"#).bought_areas;
+        assert_eq!(kept, BTreeSet::from([index_of("Център").unwrap()]));
     }
 
     #[test]
     fn a_goal_earns_ten_and_what_his_items_add() {
         let items = stock();
         let mut save = money(120);
-        assert_eq!((save.earn(&items), save.money), (10, 130));
+        assert_eq!((save.earn(&items, 1.0), save.money), (10, 130));
         // An owned item works after it is no longer sold, and one that is gone does nothing.
         save.owned = BTreeMap::from([(SHOES, 2), (MAP, 1), (OLD, 1), (ItemId(99), 7)]);
         assert_eq!(save.earnings(&items), 32); // (10 + 2 * 5 + 1) * 1.5
-        assert_eq!((save.earn(&items), save.money), (32, 162));
+        assert_eq!((save.earn(&items, 1.0), save.money), (32, 162));
         save.money = u64::MAX - 3;
-        save.earn(&items);
+        save.earn(&items, 1.0);
         assert_eq!(save.money, u64::MAX);
+    }
+
+    #[test]
+    fn an_areas_multiplier_comes_after_his_items_and_is_rounded_once() {
+        let items = stock();
+        let mut save = money(120);
+        assert_eq!((save.earn(&items, 2.5), save.money), (25, 145));
+        assert_eq!(save.earn(&items, 0.01), 0);
+        save.owned = BTreeMap::from([(SHOES, 1), (MAP, 1)]);
+        // (10 + 5) * 1.5 = 22.5; rounded before the area's 3 it would be 69.
+        assert_eq!(save.earn(&items, 3.0), 68);
+        assert_eq!(save.earnings(&items), 23);
+    }
+
+    #[test]
+    fn an_area_is_bought_once_when_its_conditions_are_met_and_he_can_pay() {
+        let mut properties = AreaProperties::default();
+        properties.set_conditions(0, vec![Condition::GoalsCompleted(1)]);
+        properties.set_price(0, 50);
+        let locks = Locks::new(&properties, 0, BTreeSet::new());
+        let mut save = money(99);
+        let refused = |save: &mut Save, area| {
+            let (before, bought) = (save.clone(), locks.bought().clone());
+            assert!(!save.buy_area(&locks, area));
+            assert_eq!((&*save, &*locks.bought()), (&before, &bought));
+        };
+        refused(&mut save, 0);
+        locks.goal_reached();
+        save.money = 49;
+        refused(&mut save, 0);
+        refused(&mut save, 1);
+        save.money = 99;
+        assert!(locks.any_closed() && save.buy_area(&locks, 0));
+        assert_eq!((save.money, locks.any_closed()), (49, false));
+        save.money = 99;
+        refused(&mut save, 0);
     }
 
     #[test]
@@ -525,7 +616,7 @@ mod tests {
         };
 
         let mut file = SaveFile::load(&path, true);
-        file.save.earn(&Items::new());
+        file.save.earn(&Items::new(), 1.0);
         assert!(file.store(&walker), "written");
         assert_eq!(read(), Some(save_text(&at(10, None))));
         // The goal alone changed: money and position are written with it.
@@ -549,12 +640,25 @@ mod tests {
             assert_eq!((loaded.cart.len(), loaded.owned.len()), (1, 1));
             assert_eq!((loaded.money, loaded.trip), (0, Trip::Queued));
         }
+        // So is an area he buys.
+        let mut properties = AreaProperties::default();
+        properties.set_price(7, 30);
+        let locks = Rc::new(Locks::new(&properties, 0, BTreeSet::new()));
+        shopper.set_locks(&StreetGraph::default(), locks.clone());
+        file.save.money = 50;
+        assert!(file.save.buy_area(&locks, 7) && file.store(&shopper));
+        let loaded = SaveFile::load(&path, true).save;
+        assert_eq!(
+            (loaded.money, &loaded.bought_areas),
+            (20, &BTreeSet::from([7]))
+        );
+        assert!(!Locks::new(&properties, loaded.goals, loaded.bought_areas).any_closed());
         std::fs::remove_file(&path).unwrap();
         let left: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
         assert!(left.is_empty(), "files left behind: {left:?}");
 
         let mut file = SaveFile::load(&path, false);
-        file.save.earn(&Items::new());
+        file.save.earn(&Items::new(), 1.0);
         assert!(file.store(&walker), "read-only");
         assert_eq!(read(), None, "a read-only save was written");
 

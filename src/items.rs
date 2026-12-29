@@ -63,7 +63,7 @@ impl Modifier {
     pub fn with_value(self, text: &str) -> Option<Self> {
         match self {
             Modifier::EarnMore(_) => text.parse().ok().map(Modifier::EarnMore),
-            Modifier::EarnTimes(_) => text.parse().ok().and_then(times),
+            Modifier::EarnTimes(_) => parse_multiplier(text).map(Modifier::EarnTimes),
         }
     }
 
@@ -92,14 +92,20 @@ impl Modifier {
     fn from_json(json: &Value) -> Option<Self> {
         match json["type"].as_str()? {
             "earn_more" => Some(Modifier::EarnMore(json["euros"].as_u64()?)),
-            "earn_times" => times(json["by"].as_f64()?),
+            "earn_times" => multiplier(json["by"].as_f64()?).map(Modifier::EarnTimes),
             _ => None,
         }
     }
 }
 
-fn times(by: f64) -> Option<Modifier> {
-    (by.is_finite() && by > 0.0).then_some(Modifier::EarnTimes(by))
+/// `by` if it can multiply what a goal pays: finite and above 0.
+pub(crate) fn multiplier(by: f64) -> Option<f64> {
+    (by.is_finite() && by > 0.0).then_some(by)
+}
+
+/// A typed multiplier, of an item or an area; None when it can't be one.
+pub fn parse_multiplier(text: &str) -> Option<f64> {
+    text.parse().ok().and_then(multiplier)
 }
 
 /// What a goal pays: `base` and every addition, then times every multiplier, to the nearest euro.

@@ -294,6 +294,12 @@ const HOVER_DIM: f32 = 0.93;
 /// Draws a raised control at `r`, darker when `hovered`, pressed in while the mouse is held on it.
 /// Gives where its face is now and the colour of what goes on it.
 pub fn raised(r: Rect, face: Face, hovered: bool) -> (Rect, Color) {
+    let held = hovered && is_mouse_button_down(MouseButton::Left);
+    raised_held(r, face, hovered, held)
+}
+
+/// `raised` for a control that knows itself whether it is `held`.
+pub fn raised_held(r: Rect, face: Face, hovered: bool, held: bool) -> (Rect, Color) {
     let color = |rgb| {
         let c = hex(rgb);
         let light = if hovered { HOVER_DIM } else { 1.0 };
@@ -304,7 +310,6 @@ pub fn raised(r: Rect, face: Face, hovered: bool) -> (Rect, Color) {
             a: c.a,
         }
     };
-    let held = hovered && is_mouse_button_down(MouseButton::Left);
     let mut at = r;
     if let Some(edge) = face.edge {
         rounded_rect(lower(r, EDGE_H), BUTTON_RADIUS, color(edge));
@@ -1747,8 +1752,14 @@ pub mod tests {
             "a goal",
             "Goals would pay",
             "Still to save",
-            "Every goal pays",
-            "Every goal will pay",
+            "A goal pays",
+            "A goal will pay",
+            "Buy this area",
+            "0123456789 more goals needed",
+            "1 more goal needed",
+            "Goals pay ×1.5",
+            "Unlock price",
+            "Multiplier",
             "No effect",
             "Nothing for sale",
             "Remove, get 0123456789 € back",

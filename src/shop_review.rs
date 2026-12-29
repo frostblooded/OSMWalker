@@ -1,5 +1,5 @@
-//! The shop pages of a smoke UI shot: a fixed player, items and shops, so a shot never depends on or
-//! touches the user's own.
+//! The shop and sign pages of a smoke UI shot: a fixed player, items, shops and areas, so a shot
+//! never depends on or touches the user's own.
 
 use macroquad::prelude::*;
 use osm_walker::areas;
@@ -20,7 +20,7 @@ use crate::side_panel::SidePanel;
 const PLAYER: (f64, f64) = (42.6724338669399, 23.296380043029785);
 const SHOPS: [(f64, f64); 2] = [(42.6694, 23.2923), (42.6700, 23.3034)];
 
-pub const PAGES: [&str; 21] = [
+pub const PAGES: [&str; 29] = [
     "shop",
     "shop_tip",
     "shop_cart",
@@ -42,6 +42,14 @@ pub const PAGES: [&str; 21] = [
     "shop_tab_down",
     "shop_faces",
     "shop_locked",
+    "sign",
+    "sign_hover",
+    "sign_down",
+    "sign_dear",
+    "sign_shut",
+    "sign_bought",
+    "sign_z14",
+    "sign_z16",
 ];
 
 /// What a page shows.
@@ -49,6 +57,8 @@ pub struct Review {
     pub save: Save,
     pub items: Items,
     pub shops: Shops,
+    pub areas: AreaProperties,
+    pub zoom: f64,
     pub panel: SidePanel,
     pub card: ShopCard,
     /// The trip the shot waits for.
@@ -56,6 +66,8 @@ pub struct Review {
     /// He has just reached the shop.
     pub received: bool,
     pub mouse: Vec2,
+    /// The area (an `AREAS` index) whose price on its sign the mouse is on instead.
+    pub sign: Option<usize>,
     /// Its button is held down.
     pub held: bool,
 }
@@ -107,6 +119,15 @@ impl Review {
         if name == "shop_bar_poor" {
             save.money = 0;
         }
+        let signs = name.starts_with("sign");
+        if signs {
+            save.goals = 12;
+            save.money = 240;
+        }
+        if name == "sign_bought" {
+            save.bought_areas = [area(FOR_SALE)].into();
+            save.money = 60;
+        }
         if trip == Trip::Going {
             // With no other goal he sets off at once.
             save.trip = Trip::Queued;
@@ -119,7 +140,18 @@ impl Review {
             save,
             items,
             shops: shops.collect(),
+            areas: if signs {
+                signed_areas()
+            } else {
+                closed_areas(1)
+            },
+            zoom: match name {
+                "sign_shut" | "sign_z14" => 14.0,
+                "sign_z16" => 16.0,
+                _ => crate::START_ZOOM,
+            },
             panel: SidePanel::held_at(match name {
+                _ if signs => 0.0,
                 "shop_bar" | "shop_bar_poor" | "shop_received" | "shop_tab_tip"
                 | "shop_tab_down" | "shop_faces" | "shop_locked" => 0.0,
                 "shop_slide" => 0.5,
@@ -139,17 +171,55 @@ impl Review {
                 "shop_tab_tip" | "shop_tab_down" => vec2(778.0, 126.0),
                 _ => crate::OFF_WINDOW,
             },
-            held: name == "shop_tab_down",
+            sign: match name {
+                "sign_hover" | "sign_down" => Some(area(FOR_SALE)),
+                "sign_dear" => Some(area("Южен парк")),
+                "sign_shut" => Some(area("ж.к. Лозенец")),
+                _ => None,
+            },
+            held: matches!(name, "shop_tab_down" | "sign_down"),
         })
     }
 }
 
-/// Closes every area but the one he stands in.
-pub fn closed_areas() -> AreaProperties {
-    let his = areas::index_of("ж.к. Стрелбище");
+/// He stands in this one.
+const HIS: &str = "ж.к. Стрелбище";
+/// The one that he can buy on the sign pages.
+const FOR_SALE: &str = "ж.к. Гоце Делчев";
+
+fn area(key: &str) -> usize {
+    areas::index_of(key).expect("an area's key")
+}
+
+/// Closes every area but the one he stands in until he has reached `goals`.
+fn closed_areas(goals: u64) -> AreaProperties {
     let mut properties = AreaProperties::default();
-    for area in (0..areas::AREAS.len()).filter(|&area| Some(area) != his) {
-        properties.set_conditions(area, vec![Condition::GoalsCompleted(1)]);
+    for area in (0..areas::AREAS.len()).filter(|&at| at != area(HIS)) {
+        properties.set_conditions(area, vec![Condition::GoalsCompleted(goals)]);
+    }
+    properties
+}
+
+/// Areas in every state a sign shows, to one with 12 goals and 240 €.
+fn signed_areas() -> AreaProperties {
+    let mut properties = closed_areas(25);
+    // Goals (0 for no condition), price, multiplier.
+    for (key, goals, price, multiplier) in [
+        (HIS, 0, 0, 1.5),
+        (FOR_SALE, 0, 180, 1.5),
+        ("Южен парк", 0, 500, 1.0),
+        ("ж.к. Борово", 15, 0, 1.0),
+        ("кв. Манастирски ливади", 30, 0, 1.0),
+        ("кв. Кръстова вада", 20, 700, 1.0),
+        ("ж.к. Лозенец", 40, 1200, 1.0),
+        ("кв. Витоша", 100, 99999, 1.25),
+        ("кв. Хладилника", 0, 120, 1.0),
+    ] {
+        let area = area(key);
+        let condition = (goals > 0).then_some(Condition::GoalsCompleted(goals));
+        properties.set_conditions(area, condition.into_iter().collect());
+        properties.set_price(area, price);
+        properties.set_multiplier(area, multiplier);
     }
     properties
 }

@@ -263,9 +263,10 @@ impl ShopCard {
 
     /// How large his money and what a goal pays are drawn: they grow and shrink on a purchase.
     pub fn pulse(&self, now: f64) -> f32 {
-        let since = self.flights.last().map_or(f64::NEG_INFINITY, |f| f.since);
-        let t = ((now - since) / PULSE_S).min(1.0) as f32;
-        1.0 + 0.25 * (t * std::f32::consts::PI).sin()
+        pulse(
+            self.flights.last().map_or(f64::NEG_INFINITY, |f| f.since),
+            now,
+        )
     }
 
     /// Draws the page; returns the tooltip under the mouse.
@@ -426,7 +427,13 @@ pub fn tab_label(in_cart: usize) -> String {
     }
 }
 
-fn price(euros: u64) -> String {
+/// How large an amount is drawn at `now` after a purchase at `since`.
+pub fn pulse(since: f64, now: f64) -> f32 {
+    let t = ((now - since) / PULSE_S).min(1.0) as f32;
+    1.0 + 0.25 * (t * std::f32::consts::PI).sin()
+}
+
+pub fn price(euros: u64) -> String {
     format!("{euros} €")
 }
 
@@ -531,6 +538,18 @@ fn row_text(column: &mut Column, r: Rect, shape: &Rows, right: f32, item: Option
     }
 }
 
+/// The bar under a price at `r` that he can't pay: how much of `euros` is in his `money`.
+pub fn savings_bar(r: Rect, money: u64, euros: u64) {
+    let bar = Rect::new(r.x, r.y + 19.0, r.w, 7.0);
+    let share = (money as f64 / euros as f64) as f32;
+    let has = Rect {
+        w: (bar.w * share).max(7.0),
+        ..bar
+    };
+    ui::rounded_rect(bar, 4.0, hex(style::SAVINGS_TRACK));
+    ui::rounded_rect(has, 4.0, hex(style::TEXT_SUBTLE));
+}
+
 /// The price in a row, true when pressed. With less than `euros` in his `money` it is no button: a
 /// bar shows how much of it he has.
 fn price_button(column: &mut Column, r: Rect, euros: u64, money: u64) -> bool {
@@ -551,14 +570,7 @@ fn price_button(column: &mut Column, r: Rect, euros: u64, money: u64) -> bool {
         } else {
             let x = r.right() - strong_width(column.measure, &label);
             ui::text_on(font, &label, x, r.y + 13.0, ui::strong(style::TEXT_SUBTLE));
-            let bar = Rect::new(r.x, r.y + 19.0, r.w, 7.0);
-            let share = (money as f64 / euros as f64) as f32;
-            let has = Rect {
-                w: (bar.w * share).max(7.0),
-                ..bar
-            };
-            ui::rounded_rect(bar, 4.0, hex(style::SAVINGS_TRACK));
-            ui::rounded_rect(has, 4.0, hex(style::TEXT_SUBTLE));
+            savings_bar(r, money, euros);
         }
     }
     column.pressed(r)
@@ -628,7 +640,7 @@ fn draw_showcase(font: &LabelFont, wall: Rect, shop: &Shop, (id, item): (ItemId,
     text(&price(amount), 0.0, 45.0, lead);
 }
 
-/// What every goal pays him, and with what is in the cart will pay, the amount drawn `pulse` times
+/// What a goal pays him, and with what is in the cart will pay, the amount drawn `pulse` times
 /// as large.
 fn draw_pay(font: &LabelFont, l: &Layout, shop: &Shop, pulse: f32) {
     let (x, right) = (l.panel.x, l.footer.right());
@@ -636,10 +648,10 @@ fn draw_pay(font: &LabelFont, l: &Layout, shop: &Shop, pulse: f32) {
     let (pays, will_pay) = (shop.save.earnings(shop.items), shop.will_earn(None));
     let (label, baseline, look) = if pays == will_pay {
         let look = Look(ui::TITLE, Weight::Bold, hex(style::TEXT));
-        ("Every goal pays", l.pay + 19.0, look)
+        ("A goal pays", l.pay + 19.0, look)
     } else {
         let look = Look(ui::FIGURE, Weight::Bold, hex(style::ACCENT_STRONG));
-        ("Every goal will pay", l.pay + 20.0, look)
+        ("A goal will pay", l.pay + 20.0, look)
     };
     let muted = ui::body(style::TEXT_MUTED);
     ui::text_on(font, label, x + 46.0, l.pay + 17.5, muted);

@@ -11,7 +11,7 @@ All values are in logical pixels at the 800x600 window; Windows' display scale m
 | `SURFACE` | `#ffffff` | Cards, the bar, debug window, hover card, buttons, Debug pill, attribution strip, loading screen |
 | `TEXT` | `#1f2933` | Main text, values, tab badges, shops on the map |
 | `TEXT_MUTED` | `#44505c` | Secondary values, FPS, unselected tabs |
-| `TEXT_SUBTLE` | `#5f6b77` | Section headings, units, time left, labels of disabled buttons, edge of a closed tab, the line around closed areas, "near" and "in" before a goal name, the loading screen's tile count (4.5:1 on white) |
+| `TEXT_SUBTLE` | `#5f6b77` | Section headings, units, time left, labels of disabled buttons, edge of a closed tab, the line around closed areas, "near" and "in" before a goal name, the loading screen's tile count, the legs of a sign and the filled part of its bar (4.5:1 on white) |
 | `HAIRLINE` | `#e4e7eb` | Dividers, the debug window's progress track, the way left on the loading screen |
 | `CONTROL_BORDER` | `#cfd5dc` | Field borders |
 | `CONTROL_EDGE` | `#7f8b98` | Border and lower edge of Secondary buttons (3:1 on white) |
@@ -19,7 +19,7 @@ All values are in logical pixels at the 800x600 window; Windows' display scale m
 | `ACCENT_EDGE` | `#0b47a8` | Lower edge of what is filled with `ACCENT` |
 | `TINT_EDGE` | `#9dbdf0` | Border and lower edge of icon toggles that are on; the bar's lower edge on arrival |
 | `DISABLED` | `#e6ebf0` | Disabled buttons |
-| `BAR_TRACK` | `#dde3ea` | The way left in the bar |
+| `BAR_TRACK` | `#dde3ea` | The way left in the bar and of a sign's condition |
 | `BAR_TRACK_TINT` | `#c4d8f7` | The same on arrival |
 | `WALL` | `#dfeafb` | Behind item pictures and in the showcase |
 | `WALL_GRAY` | `#e1e6ec` | Behind the picture of an item he can't pay for |
@@ -30,7 +30,7 @@ All values are in logical pixels at the 800x600 window; Windows' display scale m
 | `SWITCH_OFF` | `#8a96a3` | Switch track when off (3:1 on white), the scrollbar of a shop list |
 | `TRACK` | `#eef1f4` | Segmented control track, hovered buttons, tabs and rows |
 | `ACCENT` | `#1a73e8` | Walk route, edge goal marker wedge, the player's halo, switch on, primary button, the awning, progress fill, a shop being placed in the editor, the way walked on the loading screen |
-| `ACCENT_STRONG` | `#0b57d0` | Text and icons on `ACCENT_TINT` (armed state, icon toggles that are on, arrival), item effects, what a goal will pay, "+18 €" over the player, the shop front on the tab and in the panel's title |
+| `ACCENT_STRONG` | `#0b57d0` | Text and icons on `ACCENT_TINT` (armed state, icon toggles that are on, arrival), item effects, what a goal will pay, what goals pay in an area, "+18 €" over the player, the shop front on the tab and in the panel's title |
 | `ACCENT_TINT` | `#e8f0fe` | Armed button fill (waiting for a map click), icon toggles that are on, the bar on arrival, selected text in a field |
 | `SHADOW` | `#000000` | Faked shadow layers (see Elevation) |
 | `SCRIM` | `#000000` | Dim behind the Esc menu, at 35% |
@@ -48,10 +48,10 @@ Noto Sans, bundled in `assets/fonts/` in three weights: Regular, SemiBold and Bo
 | Style | Size | Weight | Use |
 |---|---|---|---|
 | Figure | 20 | Bold | The showcase's effect, what a goal will pay |
-| Lead | 15 | Bold | The showcase's item name and what goals would pay with it |
+| Lead | 15 | Bold | The showcase's item name and what goals would pay with it, the area name on a sign |
 | Title | 17 | SemiBold (goal name), Bold (money, what a goal earned or pays, area names, the side panel's title, "Paused") | Goal name, money, reward, area names, panel title |
-| Body | 13 | Regular; Bold for what a goal pays now and an item's effect; SemiBold for button labels, item names and prices, the window title, the selected tab, the route distance, "Arrived" and "2 items received", area names, and in the Esc menu the title of its settings, the reset question and "Could not reset" | Controls, "near" and "in", route distance and time, debug values, menu rows, the loading screen's error |
-| Caption | 11 | Regular; SemiBold, uppercase with 0.06 em tracking for section headings, plain for small area names and their numbers, tab badges and shop numbers | Section headings, "a goal" after an item's effect, FPS and zoom, attribution, the Esc menu's save line (SemiBold when the last save failed), the loading screen's tile count |
+| Body | 13 | Regular; Bold for what a goal pays now and an item's effect; SemiBold for button labels, item names and prices, the window title, the selected tab, the route distance, "Arrived" and "2 items received", area names and what goals pay there on a sign, "×1.5" on arrival, and in the Esc menu the title of its settings, the reset question and "Could not reset" | Controls, "near" and "in", route distance and time, debug values, menu rows, the loading screen's error |
+| Caption | 11 | Regular; SemiBold, uppercase with 0.06 em tracking for section headings, plain for small area names and their numbers, an area name too long for its sign, tab badges and shop numbers | Section headings, "a goal" after an item's effect, FPS and zoom, attribution, the Esc menu's save line (SemiBold when the last save failed), the loading screen's tile count |
 
 Numbers that change (distances, FPS, counts, coordinates) use the same advance for every digit where the font allows; at least their right edge stays put (except the money, which keeps its left edge, and the centred Esc menu save line and loading screen tile count).
 
@@ -87,7 +87,7 @@ Keyboard actions and values that change all the time (distance, FPS) never anima
 - State changes on the press itself; motion only follows it. A new press continues from the current position.
 - Ease-out (0.23, 1, 0.32, 1), in code `1 - (1 - t)^5`, for things that appear or slide; ease-in-out (0.77, 0, 0.175, 1), in code `8t^4` mirrored, for the camera.
 - Knobs and tabs 150 ms, tooltips fade in over 125 to 200 (150 in code) and go at once, camera 300, the side panel 200 out and 150 back (a press on the way turns it from where it is), arrival up to 1.5 s. Icon toggles change at once. Exits are faster than entries.
-- A purchase is done on the press. Then its picture flies to the Cart tab in 260, and the money and a goal's pay grow to 125% and back in 220.
+- A purchase is done on the press. Then its picture flies to the Cart tab in 260, and the money and a goal's pay grow to 125% and back in 220. Buying an area opens it on the release and the money grows the same way.
 - The player's face pops when it changes: 200, from 0.75 over 1.12 to 1. "+18 €" rises 8 over his head in 300 and fades in its last 200.
 - Smoke shots show the end of all of it.
 - Loading screen, no fixed delays: its marks show from the first frame and it opens as soon as everything has loaded. The player slides to each new place in 150 and never goes back, and the screen fades out in 200. Its tile count changes at once.
@@ -103,7 +103,7 @@ Keyboard actions and values that change all the time (distance, FPS) never anima
 
 **Button.** Height 28 (the shop's trip button 32), radius 8, Body SemiBold, padding 10 sideways, a lower edge of 3. While pressed it sits 2 lower.
 - Secondary: `SURFACE` fill, 1 px border and lower edge `CONTROL_EDGE`, `TEXT`.
-- Primary: `ACCENT` fill, lower edge `ACCENT_EDGE`, white text. At most one per view besides the shop's prices (Go to shop after this goal; Start pathfind; Save in the Esc menu, which dims everything else, and Cancel in its reset question; Retry on the loading screen).
+- Primary: `ACCENT` fill, lower edge `ACCENT_EDGE`, white text. At most one per view besides the shop's prices and the areas for sale (Go to shop after this goal; Start pathfind; Save in the Esc menu, which dims everything else, and Cancel in its reset question; Retry on the loading screen).
 - Armed (waiting for a map click, e.g. Set end): `ACCENT_TINT` fill, `ACCENT` border and lower edge, `ACCENT_STRONG` text, label "Cancel".
 - Disabled: `DISABLED` fill, no border and no lower edge, `TEXT_SUBTLE` label, no hover. A tooltip says what is missing.
 - Hover: secondary darkens its fill to `TRACK`; primary darkens to `ACCENT_STRONG`.
@@ -118,7 +118,7 @@ A button that would do nothing is hidden, not disabled. One exception keeps its 
 
 **Badge.** 18 high, round ends, `TEXT` with a `SURFACE` ring, Caption SemiBold `SURFACE`, on a tab's top left corner. "99+" above 99, none at 0. The shop's counts what is in the cart.
 
-**Price button.** A Primary button with the price in the middle, at least 58 wide and all equally wide in a list. It adds the item to the cart. When the player can't pay, there is no button: the price in `TEXT_SUBTLE` stands over a bar 7 high, `SAVINGS_TRACK` filled with `TEXT_SUBTLE` as far as his money goes, and the tooltip says "125 € more needed".
+**Price button.** A Primary button with the price in the middle, at least 58 wide and all equally wide in a list. It adds the item to the cart. When the player can't pay, there is no button: the price in `TEXT_SUBTLE` stands over a bar 7 high, `SAVINGS_TRACK` filled with `TEXT_SUBTLE` as far as his money goes, and the tooltip says "125 € more needed". The signs of areas for sale use the same button and bar, with the price in the middle of both.
 
 **Segmented control.** `TRACK` fill, radius 9, padding 3, equal cells. Selected cell: `SURFACE` with a lower edge of 2 in `EDGE`, SemiBold `TEXT`; others `TEXT_MUTED`, or `TEXT` while hovered. Used for the shop's Items and Cart.
 
@@ -153,7 +153,7 @@ A button that would do nothing is hidden, not disabled. One exception keeps its 
 
 **The bar** (top left, 12 in and 12 from the top): a Card 500 wide and 48 high with everything the player needs. From the left: a coin 18 wide, the money at x 36 ("120 €", Title Bold, "€" in `TEXT_SUBTLE`), a divider, the goal over the way, and the Follow and Path icon toggles, whose tooltips name the state ("Follow: on"). While the last save has failed, a warning sign (16 wide, `TEXT`) stands after the money's slot and moves the goal 24 right; its tooltip says "Could not save". The goal is "near" or "in" (Body, `TEXT_SUBTLE`) when it has no street of its own, its name (Title SemiBold), and right-aligned the distance (Body SemiBold) and time left (Body, `TEXT_SUBTLE`), "1.90 km · 3 min"; "Finding route…" while searching, "No goal" without one. The way is a progress bar with a goal ring at its end and the player's face, 18 on a white circle, where he is. The bar keeps 8 from the Debug button and 12 from the place of the open side panel; under 460 wide it is 72 high with the distance and time on a second row. A long name is cut with "…" and hovering it shows the full one; money, distance and time are never cut. The bar never moves with the goal, the money, the side panel or the debug window.
 
-On arrival it opens to 72 high in 0.2 s, tinted `ACCENT_TINT`, with the player's face (26, happy, or proud at a shop; the one on the way goes), "Arrived" and what the goal earned ("+18 €") on the second row, while the money's digits roll for 0.7 s. At a shop it says "2 items received" and what a goal pays now ("36 € per goal"), and the money does not roll. In a narrow bar " per goal" goes first, then " received". Money spent or refunded changes at once. After 1.2 s it closes in 0.15 s on the next goal. An arrival while it closes opens it again from its current height. The space it opens into stays reserved.
+On arrival it opens to 72 high in 0.2 s, tinted `ACCENT_TINT`, with the player's face (26, happy, or proud at a shop; the one on the way goes), "Arrived" and what the goal earned ("+18 €", with "×1.5" before it when the goal's area has a multiplier; in a narrow bar that goes first) on the second row, while the money's digits roll for 0.7 s. At a shop it says "2 items received" and what a goal pays now ("36 € per goal"), and the money does not roll. In a narrow bar " per goal" goes first, then " received". Money spent or refunded changes at once. After 1.2 s it closes in 0.15 s on the next goal. An arrival while it closes opens it again from its current height. The space it opens into stays reserved.
 
 **Side panel** (docked right, 276 wide, full height): slides out from the right edge under its tab, with an awning of `ACCENT` and white scallops along its top, a title with its picture, and a close icon button. The map's centre moves to the middle of what it leaves free. In a window under 768 wide it is a Card 248 wide from y 92 to 24 above the bottom, without awning and title. The tab, the close button and Esc close it; the game goes on beside it. While it is out it may cover the Debug button.
 
@@ -161,7 +161,7 @@ On arrival it opens to 72 high in 0.2 s, tinted `ACCENT_TINT`, with the player's
 - **Showcase**, on Items in a high enough window: `WALL`, radius 9, up to 132 high, with a larger picture on a lit stand of the item he last pointed at, its name, its effect, and what goals would pay with it, or what he still has to save.
 - **Item row**, 40 high and 46 apart, `ROW` with a lower edge of 2: the picture (28 on a `WALL` tile of 34) with a badge "×2" for how many he owns, the name, under it the effect ("+5 € a goal"), and a price button. The picture of one he can't pay for is gray. A long name goes on beside the effect.
 - **Cart row**, 48 high and 54 apart: one unit with a picture of 36, the price paid and a close icon button that refunds it.
-- **What a goal pays**: the player's face (26), "Every goal pays" and the amount. When the cart changes it: "Every goal will pay", today's amount, an arrow and the new one.
+- **What a goal pays**: the player's face (26), "A goal pays" and the amount. When the cart changes it: "A goal will pay", today's amount, an arrow and the new one.
 - The footer is "Go to shop after this goal" (Primary, disabled with an empty cart); "Shop is next" and Cancel once the trip is queued; "On the way to the shop"; or "No shop in the open areas yet".
 
 **Debug window** (top right, 8 left of the side panel's tab and moving with it, 300 wide, height fits its content; it starts 8 under the opened bar, y 92, when they share columns): a Card. Header row: "Debug" Body SemiBold, the page dropdown (Graph, Pathfind, Tiles, Areas, Shops) and a close icon button. Then the page, sections 12 apart. Every checkbox of the old window is a switch row. Filter sections (Levels, Classes, Paths with All/None buttons) sit in a collapsible "Filters" row on the Graph and Pathfind pages. The Debug corner pill is hidden while the window is open. In a window under 768 wide it and the side panel don't fit side by side, so the one opened last closes the other.
@@ -170,23 +170,24 @@ On arrival it opens to 72 high in 0.2 s, tinted `ACCENT_TINT`, with the player's
 
 Item pictures, the coin and the faces are colour PNGs in `assets/items`, `assets/ui` and `assets/faces`, with their SVGs. `src/art.rs` picks an item's picture by a word in its name; anything else gets the parcel.
 
-The player's face shows what happens to him, on the map and in "Every goal pays". The highest rank wins; one of the same rank replaces the one shown, a lower one is dropped.
+The player's face shows what happens to him, on the map and in "A goal pays". The highest rank wins; one of the same rank replaces the one shown, a lower one is dropped.
 
 | Face | When | For | Rank |
 |---|---|---|---|
 | calm | Nothing else | | 0 |
 | wink | He put an item in the cart | 0.9 s | 1 |
-| worried | He pressed a price he can't pay | 0.9 s | 1 |
+| worried | He pressed a price he can't pay, in the shop or on a sign | 0.9 s | 1 |
 | happy | He reached a goal | 1.5 s | 2 |
 | proud | He got his items at a shop | 1.5 s | 2 |
-| wow | A new area opened | 1.5 s | 3 |
+| wow | A new area opened or was bought | 1.5 s | 3 |
 | sleep | The Esc menu is open; beside the map he stays calm | While open | 4 |
 
 ## Map marks
 
 All marks but area names keep their pixel size at every zoom. The loading screen draws the player, route and goal on `SURFACE` in the same sizes, without the casing; there `ACCENT` is the way walked and `HAIRLINE` the way left.
 
-- **Closed areas:** the map inside them, street names included, goes 72% of the way to its own gray and keeps 92% of its light, with a line 2 wide in `TEXT_SUBTLE` around them, none between two of them. Point labels that stand in one are muted as a whole, halo and icon too. The route, marks and chrome keep their colours, and so does the ground outside all areas. When an area opens its colours return at once. The debug window's area tones and the editor show closed areas their own way instead.
+- **Closed areas:** the map inside them, street names included, goes 72% of the way to its own gray and keeps 92% of its light, with a line 2 wide in `TEXT_SUBTLE` around them, none between two of them. Point labels that stand in one are muted as a whole, halo and icon too. The route, marks and chrome keep their colours, and so does the ground outside all areas. When an area opens or is bought its colours return at once. The debug window's area tones and the editor show closed areas their own way instead.
+- **Sign** (`src/sign.rs`): from z14, one in each closed area where it fits: a Card 152 wide on two legs (5 wide, 12 showing, `TEXT_SUBTLE`), with the area's name (Lead, centred, up to two lines), "Goals pay ×1.5" when its multiplier is not 1 (Body SemiBold, `ACCENT_STRONG`), a padlock and "12 / 25 goals" over a progress bar (6 high, `BAR_TRACK`, filled with `TEXT_SUBTLE`) until the conditions are met, and its price. The price is a Disabled button until then, a savings bar while he can't pay, and a Primary button that buys the area on release. A small one, 104 wide with the short name and no bar, goes where the full one doesn't fit; where neither does the map's own name stays. Signs are placed once per zoom, wholly inside their area. The map leaves out its own name of that area and every label a sign would touch.
 - **Player:** halo circle r 21 `ACCENT` at 28%, white circle r 15, his face 26 wide. All of it 1.35 times larger while he is happy, proud or amazed. On a goal "+18 €" (Title Bold, `ACCENT_STRONG`, white outline) stands over his head. The halo means "you".
 - **Walk route:** white casing 9 wide under an `ACCENT` line 5 wide, round joins and caps.
 - **Goal:** white circle r 9, `TEXT` circle r 6, white centre r 2.5.
@@ -196,4 +197,4 @@ All marks but area names keep their pixel size at every zoom. The loading screen
 - **Pathfind start and end:** white circle r 7 with a 3 wide ring in `PATH_START` or `PATH_END`; snap points are 3 r dots in the same colour with a white 1 px edge.
 - **Area name** (the debug window's Areas page and the editor, instead of the map's labels): see [`editor-design-system.md`](editor-design-system.md#areas-on-the-map).
 
-**Order, bottom to top:** map, area tones, line labels (street names), closed areas and their line, walk route, point labels (places, water, parks, POIs), debug tile and graph overlays, area names, shops, goal ring or edge marker, debug pathfind, hover card, player, chrome, tooltips, loading screen, scrim, Esc menu, its tooltip.
+**Order, bottom to top:** map, area tones, line labels (street names), closed areas and their line, walk route, point labels (places, water, parks, POIs), debug tile and graph overlays, area names, signs, shops, goal ring or edge marker, debug pathfind, hover card, player, chrome, tooltips, loading screen, scrim, Esc menu, its tooltip.

@@ -382,7 +382,7 @@ fn assert_in_open_area(dir: &Path, properties: &osm_walker::conditions::AreaProp
     let (_, (lat, lon), _) = whole_save(&text).expect(&text);
     // A street between two open nodes may cut a corner of the border.
     let at = osm_walker::world_fraction(lat, lon);
-    let locks = osm_walker::conditions::Locks::new(properties, 0);
+    let locks = osm_walker::conditions::Locks::new(properties, 0, Default::default());
     let nearest = locks.nearest_open(at).unwrap();
     assert!(osm_walker::graph::distance_m(at, nearest) < 100.0, "{text}");
 }
@@ -575,10 +575,18 @@ fn whole_save(text: &str) -> Option<(u64, (f64, f64), Option<u64>)> {
     let goal = json["goal"].as_u64();
     let whole =
         keys == [
-            "cart", "goal", "goals", "money", "owned", "position", "progress", "trip",
+            "bought_areas",
+            "cart",
+            "goal",
+            "goals",
+            "money",
+            "owned",
+            "position",
+            "progress",
+            "trip",
         ] && (goal.is_some() || json["goal"].is_null())
             && (0.0..=1.0).contains(&json["progress"].as_f64()?)
-            && text.starts_with("{\n  \"cart\": ")
+            && text.starts_with("{\n  \"bought_areas\": ")
             && text.ends_with("\n}\n");
     let position = (lat.as_f64()?, lon.as_f64()?);
     whole.then_some((json["money"].as_u64()?, position, goal))
@@ -1263,8 +1271,9 @@ fn follow_tooltip_sits_under_the_bar_and_path_off_hides_the_guide() {
         .current_dir(&dir)
         .env("OSM_WALKER_SMOKE_SCREENSHOT", &screenshot)
         .env("OSM_WALKER_SMOKE_UI", "panel")
-        // No shops: their marks have the colour of the goal's.
+        // No shops and no closed areas: their marks and signs have the colour of the goal's.
         .env("OSM_WALKER_SHOPS", dir.join("shops.json"))
+        .env("OSM_WALKER_CONDITIONS", dir.join("conditions.json"))
         .env(
             "HTTPS_PROXY",
             format!("http://{}", proxy.local_addr().unwrap()),
@@ -1454,6 +1463,119 @@ fn he_buys_an_item_and_fetches_it_at_the_shop() {
     assert_eq!(now["money"].as_u64(), left(&now), "{now}");
 }
 
+/// The middle of the price button of `sale_game`'s sign while the map stands where he starts.
+#[cfg(windows)]
+const PRICE: (i32, i32) = (378, 536);
+/// Half the width of the button.
+#[cfg(windows)]
+const PRICE_HALF: i32 = 66;
+
+/// A new game in Strelbishte with 60 €, a map that stays where it is, and ж.к. Гоце Делчев for sale
+/// for 60 €; everything else is open. The save counts what he has bought.
+#[cfg(windows)]
+fn sale_game(name: &str) -> PathBuf {
+    use osm_walker::{areas::index_of, conditions};
+
+    let dir = seeded_dir(name);
+    let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+    write("settings.json", r#"{"camera":"free"}"#);
+    write(
+        "save.json",
+        r#"{"money":60,"goals":0,"position":[42.6724338669399,23.296380043029785]}"#,
+    );
+    let mut properties = conditions::AreaProperties::default();
+    let area = index_of("ж.к. Гоце Делчев").unwrap();
+    properties.set_price(area, 60);
+    properties.set_multiplier(area, 1.5);
+    conditions::save(&dir.join("conditions.json"), &properties).unwrap();
+    dir
+}
+
+/// Presses the mouse at `from`, moves it to `to` and lets go there.
+#[cfg(windows)]
+fn drag_window(pid: u32, from: (i32, i32), to: (i32, i32)) {
+    let [from, to] = [from, to].map(|(x, y)| (y << 16) | x);
+    let strokes = [
+        (0x200, 0, from),
+        (0x201, 1, from),
+        (0x200, 1, to),
+        (0x202, 0, to),
+    ];
+    post_to_window(pid, &strokes);
+}
+
+/// The names of the areas he has bought, and his money.
+#[cfg(windows)]
+fn bought_and_money(dir: &Path) -> (Vec<String>, u64) {
+    let save = read_json(&dir.join("save.json"));
+    let names = save["bought_areas"].as_array().cloned().unwrap_or_default();
+    let names = names.iter().map(|name| name.as_str().unwrap().to_string());
+    (names.collect(), save["money"].as_u64().unwrap())
+}
+
+/// A drag that begins on the price pans the map and buys nothing; a click buys the area, which is
+/// saved at once, and it is still his after a restart.
+#[cfg(windows)]
+#[test]
+fn he_buys_an_area_on_its_sign_and_keeps_it() {
+    if !window_tests_enabled() {
+        return;
+    }
+    let dir = sale_game("area_buy");
+    let app = App::start(&dir, &[]);
+    app.wait_opened();
+    let pid = app.child.id();
+    let edge = PRICE.0 + PRICE_HALF;
+    drag_window(pid, (edge - 14, PRICE.1), (edge - 4, PRICE.1));
+    assert_eq!(bought_and_money(&dir).0, [""; 0], "a drag bought it");
+
+    // Only on the button if the drag has moved the map.
+    click_window(pid, (edge + 5, PRICE.1));
+    let (names, money) = bought_and_money(&dir);
+    assert_eq!(names, ["ж.к. Гоце Делчев"]);
+    // A goal on the way may have paid 10 €, but none of 60.
+    assert!(money < 60, "{money} € left");
+    assert_eq!(app.close().code(), Some(0));
+
+    let app = App::start(&dir, &[]);
+    app.wait_opened();
+    let before = bought_and_money(&dir);
+    click_window(app.child.id(), PRICE);
+    assert_eq!(app.close().code(), Some(0));
+    let after = bought_and_money(&dir);
+    assert_eq!(after.0, ["ж.к. Гоце Делчев"]);
+    assert!(after.1 >= before.1, "paid twice: {before:?}, {after:?}");
+}
+
+/// The open side panel takes the clicks on a price it covers.
+#[cfg(windows)]
+#[test]
+fn a_price_under_the_side_panel_cannot_be_pressed() {
+    if !window_tests_enabled() {
+        return;
+    }
+    let dir = sale_game("area_buy_covered");
+    let app = App::start(&dir, &[]);
+    app.wait_opened();
+    let pid = app.child.id();
+    // The open panel, 276 wide, moves the map 138 to the left: this puts the price at x 690 then.
+    let to = 690 + 138 - PRICE.0;
+    drag_window(pid, (200, 400), (200 + to, 400));
+    click_window(pid, (778, 126));
+    click_window(pid, (690, PRICE.1));
+    assert_eq!(
+        bought_and_money(&dir).0,
+        [""; 0],
+        "bought through the panel"
+    );
+
+    // It was there: with the panel closed and the map moved back 200 the same price can be pressed.
+    click_window(pid, (502, 126));
+    drag_window(pid, (500, 400), (300, 400));
+    click_window(pid, (690 + 138 - 200, PRICE.1));
+    assert_eq!(bought_and_money(&dir).0, ["ж.к. Гоце Делчев"]);
+}
+
 /// The editor at work: Areas mode, a click on an area, a new condition, a number typed at
 /// the text cursor, all saved at once to the conditions file and to no other.
 #[cfg(windows)]
@@ -1483,7 +1605,7 @@ fn the_editor_saves_the_conditions_of_the_clicked_area() {
     let centre = |list: &[u64]| vec![("Център".to_string(), list.to_vec())];
 
     // The map's middle, then the panel's right part; the window is 1280x720, the panel 300 wide.
-    let (map, add, field) = ((490, 360), (1130, 154), (1184, 154));
+    let (map, add, field) = ((490, 360), (1130, 226), (1184, 226));
     click_window(pid, map);
     click_window(pid, add);
     assert!(goals().is_empty(), "edited in mode None");
@@ -1532,7 +1654,7 @@ fn the_editor_saves_the_conditions_of_the_clicked_area() {
     click_window(pid, (1170, 26));
     click_window(pid, (1170, 90));
     click_window(pid, map);
-    click_window(pid, (1246, 154));
+    click_window(pid, (1246, 226));
     assert!(goals().is_empty());
     assert!(app.close().success());
 }
@@ -1602,7 +1724,7 @@ fn the_editor_edits_all_areas_at_once() {
         assert!(areas.values().all(|area| *area == expected), "not {goals}");
     };
     press_ctrl(pid, A.0, A.1);
-    click_window(pid, (1130, 154));
+    click_window(pid, (1130, 226));
     assert_all(0);
     type_chars(pid, "25");
     press_key(pid, ENTER.0, ENTER.1);
@@ -1630,9 +1752,9 @@ fn the_editor_merges_splits_and_undoes() {
     click_window(pid, (490, 360));
     let l = (181 << 16) | 598;
     with_ctrl(pid, &[(0x200, 0, l), (0x201, 1, l), (0x202, 0, l)]);
-    click_window(pid, (1130, 270));
+    click_window(pid, (1130, 342));
     assert_eq!(read_json(&file), merged);
-    click_window(pid, (1246, 250));
+    click_window(pid, (1246, 322));
     assert_eq!(read_json(&file), nothing);
     press_ctrl(pid, Z.0, Z.1);
     assert_eq!(read_json(&file), merged);

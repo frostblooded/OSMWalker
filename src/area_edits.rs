@@ -6,7 +6,7 @@ use std::mem::{Discriminant, discriminant};
 
 use osm_walker::areas::AREAS;
 use osm_walker::conditions::{AreaProperties, Condition};
-use osm_walker::items::{Item, ItemId, Items};
+use osm_walker::items::{self, Item, ItemId, Items};
 use osm_walker::pois::Pois;
 use osm_walker::shops::Shops;
 
@@ -42,6 +42,25 @@ pub struct Row {
     pub missing: Vec<usize>,
 }
 
+/// A number that every area has.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Number {
+    Price,
+    Multiplier,
+}
+
+impl Number {
+    pub const ALL: [Number; 2] = [Number::Price, Number::Multiplier];
+
+    /// What an area has when nothing is set.
+    pub fn default(self) -> &'static str {
+        match self {
+            Number::Price => "0",
+            Number::Multiplier => "1",
+        }
+    }
+}
+
 /// A line under a row.
 #[derive(Debug, PartialEq)]
 pub enum Line<'a> {
@@ -75,20 +94,7 @@ impl Row {
         if !self.differs() {
             return Vec::new();
         }
-        let shown = if unfolded || self.values.len() <= MANY_VALUES {
-            self.values.len()
-        } else {
-            MANY_VALUES - 1
-        };
-        let mut lines = Vec::new();
-        for (value, areas) in &self.values[..shown] {
-            let has = if areas.len() == 1 { "has" } else { "have" };
-            let text = format!("{} {has} value \"{}\"", objects(areas.len()), value.value());
-            lines.push(Line::Areas(text, areas));
-        }
-        if shown < self.values.len() {
-            lines.push(Line::More(self.values.len() - shown));
-        }
+        let mut lines = value_lines(&self.values, unfolded, |value| value.value());
         if !self.missing.is_empty() {
             let one = self.missing.len() == 1;
             let lack = if one { "doesn't" } else { "don't" };
@@ -97,6 +103,29 @@ impl Row {
         }
         lines
     }
+}
+
+/// A line for each of `values`, or for the first ones; `text` is how a value shows.
+fn value_lines<T>(
+    values: &[(T, Vec<usize>)],
+    unfolded: bool,
+    text: impl Fn(&T) -> String,
+) -> Vec<Line<'_>> {
+    let shown = if unfolded || values.len() <= MANY_VALUES {
+        values.len()
+    } else {
+        MANY_VALUES - 1
+    };
+    let mut lines = Vec::new();
+    for (value, areas) in &values[..shown] {
+        let has = if areas.len() == 1 { "has" } else { "have" };
+        let text = format!("{} {has} value \"{}\"", objects(areas.len()), text(value));
+        lines.push(Line::Areas(text, areas));
+    }
+    if shown < values.len() {
+        lines.push(Line::More(values.len() - shown));
+    }
+    lines
 }
 
 /// "1 object" or "3 objects".
@@ -112,6 +141,8 @@ pub struct AreaEdits {
     undo: Vec<State>,
     /// Of the selection, like `all`: worked out again only when something changes.
     rows: Vec<Row>,
+    /// In the order of `Number::ALL`, each like `Row::values`.
+    numbers: [Vec<(String, Vec<usize>)>; 2],
     all: bool,
 }
 
@@ -180,9 +211,31 @@ impl AreaEdits {
         &self.rows
     }
 
-    /// Whether the selected areas don't all have the same conditions.
+    /// The number of every selected area; None when they differ.
+    pub fn number(&self, number: Number) -> Option<&str> {
+        match &self.numbers[number as usize][..] {
+            [(value, _)] => Some(value),
+            _ => None,
+        }
+    }
+
+    /// The lines that say which areas have which number, when they differ.
+    pub fn number_lines(&self, number: Number, unfolded: bool) -> Vec<Line<'_>> {
+        match &self.numbers[number as usize][..] {
+            [] | [_] => Vec::new(),
+            values => value_lines(values, unfolded, String::clone),
+        }
+    }
+
+    /// Whether the number of any selected area is set.
+    pub fn is_set(&self, number: Number) -> bool {
+        let mut values = self.numbers[number as usize].iter();
+        values.any(|(value, _)| value != number.default())
+    }
+
+    /// Whether the selected areas don't all have the same properties, their names aside.
     pub fn differ(&self) -> bool {
-        self.rows.iter().any(Row::differs)
+        self.rows.iter().any(Row::differs) || self.numbers.iter().any(|values| values.len() > 1)
     }
 
     /// Whether every area is selected.
@@ -301,6 +354,22 @@ impl AreaEdits {
         self.edit(|state| state.properties.set_name(area, name))
     }
 
+    /// Gives every selected area the typed number, if it can be one.
+    pub fn set_number(&mut self, number: Number, text: &str) -> bool {
+        self.edit(|state| {
+            for &area in &state.selected {
+                match number {
+                    Number::Price => {
+                        let price = text.parse().ok();
+                        price.map(|price| state.properties.set_price(area, price))
+                    }
+                    Number::Multiplier => items::parse_multiplier(text)
+                        .map(|by| state.properties.set_multiplier(area, by)),
+                };
+            }
+        })
+    }
+
     /// Gives the row this value in every area that has it.
     pub fn set_value(&mut self, row: usize, value: Condition) -> bool {
         let row = self.rows[row].clone();
@@ -383,6 +452,12 @@ impl AreaEdits {
         }
         self.all = !selected.is_empty() && selected.len() == state.properties.tops().len();
         self.rows = rows(state);
+        let area = |&area: &usize| (state.properties.get(area), area);
+        let selected = state.selected.iter().map(area);
+        self.numbers = [
+            numbers(selected.clone().map(|(p, area)| (p.price, area))),
+            numbers(selected.map(|(p, area)| (p.multiplier, area))),
+        ];
     }
 }
 
@@ -439,6 +514,25 @@ fn rows(state: &State) -> Vec<Row> {
         row.values.sort_by_key(order);
     }
     rows
+}
+
+/// The different values and the areas that have them, ordered like `Row::values`.
+fn numbers<T: PartialOrd + ToString>(
+    all: impl Iterator<Item = (T, usize)>,
+) -> Vec<(String, Vec<usize>)> {
+    let mut values: Vec<(T, Vec<usize>)> = Vec::new();
+    for (value, area) in all {
+        match values.iter_mut().find(|(v, _)| *v == value) {
+            Some((_, areas)) => areas.push(area),
+            None => values.push((value, vec![area])),
+        }
+    }
+    values.sort_by(|(a, with_a), (b, with_b)| {
+        let most = with_b.len().cmp(&with_a.len());
+        most.then(a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
+    });
+    let text = |(value, areas): (T, Vec<usize>)| (value.to_string(), areas);
+    values.into_iter().map(text).collect()
 }
 
 #[cfg(test)]
@@ -535,6 +629,47 @@ pub mod tests {
         let unfolded = lines(&six.rows()[0], true);
         assert_eq!(unfolded.len(), 7);
         assert_eq!(unfolded[5], "1 object has value \"6\"");
+    }
+
+    #[test]
+    fn numbers_are_set_in_all_and_say_where_they_differ() {
+        let mut edits = selected(&[&[] as &[u64]; 7]);
+        for (area, price) in [100, 20, 100, 3, 4, 5, 6].into_iter().enumerate() {
+            edits.state.properties.set_price(area, price);
+        }
+        edits.refresh();
+        let texts = |edits: &AreaEdits, unfolded| -> Vec<String> {
+            let lines = edits.number_lines(Number::Price, unfolded).into_iter();
+            let text = |line| match line {
+                Line::Areas(text, _) => text,
+                Line::More(more) => format!("+{more}"),
+            };
+            lines.map(text).collect()
+        };
+        let folded = [
+            "2 objects have value \"100\"",
+            "1 object has value \"3\"",
+            "1 object has value \"4\"",
+            "1 object has value \"5\"",
+            "+2",
+        ];
+        assert_eq!(texts(&edits, false), folded);
+        assert_eq!(texts(&edits, true)[5], "1 object has value \"20\"");
+        assert_eq!(edits.number(Number::Price), None);
+        assert!(edits.is_set(Number::Price) && edits.differ());
+        assert_eq!(edits.number(Number::Multiplier), Some("1"));
+        assert!(!edits.is_set(Number::Multiplier));
+
+        assert!(!edits.set_number(Number::Price, ""));
+        assert!(!edits.set_number(Number::Multiplier, "0"));
+        assert!(edits.set_number(Number::Price, "250"));
+        assert!(edits.set_number(Number::Multiplier, "1.5"));
+        assert_eq!(edits.number(Number::Price), Some("250"));
+        assert_eq!(edits.number(Number::Multiplier), Some("1.5"));
+        assert!(!edits.differ() && texts(&edits, true).is_empty());
+        assert_eq!(edits.properties().get(6).price, 250);
+        assert!(edits.undo() && edits.undo(), "one step for all areas");
+        assert_eq!(texts(&edits, false), folded);
     }
 
     #[test]

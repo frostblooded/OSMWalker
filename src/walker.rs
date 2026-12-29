@@ -3,7 +3,7 @@
 //! and on arrival picks the next goal, or the nearest shop when a trip there is queued. Rail edges are
 //! never walked.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::cell::{NodeId, RoadClass};
@@ -200,7 +200,7 @@ pub struct Walker {
     shops: Vec<(ShopId, (f64, f64))>,
     /// Set from when a trip to a shop is queued until he gets there.
     tries: Option<Tries>,
-    /// The areas still closed to his goals and routes, and the goals he has reached.
+    /// The areas still closed to his goals and routes, the goals he has reached and what he bought.
     pub locks: Rc<Locks>,
 }
 
@@ -219,6 +219,7 @@ pub struct Kept {
     pub goal: Option<NodeId>,
     pub progress: f64,
     pub goals: u64,
+    pub bought_areas: BTreeSet<usize>,
     pub trip: Trip,
 }
 
@@ -259,6 +260,7 @@ impl Walker {
             goal: self.state.goal().map(node),
             progress: self.progress(),
             goals: locks.goals(),
+            bought_areas: locks.bought().clone(),
             trip: self.trip(),
         }
     }
@@ -824,7 +826,7 @@ mod tests {
         let end = properties.area_at(node_world(last)).unwrap();
         properties.set_conditions(end, vec![Condition::GoalsCompleted(1)]);
         properties.set_name(properties.area_at(node_world(street[1])).unwrap(), "Нов");
-        let locks = Rc::new(Locks::new(&properties, 0));
+        let locks = Rc::new(Locks::new(&properties, 0, BTreeSet::new()));
         let closed = street.iter().position(|&n| locks.is_closed(n)).unwrap();
         assert!(closed > 1 && locks.is_closed(last) && locks.any_closed());
         assert_eq!(open_nodes(&graph, first, &locks), street[..closed]);
@@ -866,6 +868,36 @@ mod tests {
         assert_eq!((locks.goals(), locks.any_closed()), (1, false));
         assert_eq!(picks.len(), street.len());
         assert_eq!(walker.goal(), Some(last));
+    }
+
+    #[test]
+    fn he_picks_goals_in_an_area_once_he_bought_it() {
+        let street: Vec<NodeId> = (1..40).map(|i| at(100 * i, 3000)).collect();
+        let (first, last) = (street[0], street[38]);
+        let graph = graph_of(vec![(
+            CELL,
+            vec![way(RoadClass::Minor, "", street.clone())],
+        )]);
+        let mut properties = AreaProperties::default();
+        let end = properties.area_at(node_world(last)).unwrap();
+        properties.set_price(end, 30);
+        properties.set_multiplier(end, 2.0);
+        let locks = Rc::new(Locks::new(&properties, 0, BTreeSet::new()));
+        let mut walker = Walker::new(first);
+        walker.set_locks(&graph, locks.clone());
+        assert!(!open_nodes(&graph, first, &locks).contains(&last));
+        let mut save = crate::save::Save {
+            money: 30,
+            ..Default::default()
+        };
+        assert!(save.buy_area(&locks, end));
+        assert_eq!(open_nodes(&graph, first, &locks), street);
+        walker.update(&graph, all_loaded, 0.0, |_, _| Some(last));
+        // With the next goal picked already, `at` is still in the area that pays for this one.
+        assert_eq!(arrive(&mut walker, &graph, first), (Arrival::Goal, last));
+        assert_eq!(walker.goal(), Some(first));
+        assert_eq!(locks.multiplier_at(node_world(walker.at)), 2.0);
+        assert_eq!(walker.kept().bought_areas, BTreeSet::from([end]));
     }
 
     #[test]
@@ -1508,7 +1540,7 @@ mod tests {
         let end = properties.area_at(node_world(last)).unwrap();
         properties.set_conditions(end, vec![Condition::GoalsCompleted(1)]);
         let mut walker = Walker::new(first);
-        walker.set_locks(&graph, Rc::new(Locks::new(&properties, 0)));
+        walker.set_locks(&graph, Rc::new(Locks::new(&properties, 0, BTreeSet::new())));
         walker.set_shops(&shops(&[(1, last)]), Trip::Queued);
         assert_eq!(walker.open_shops().count(), 0);
         assert_eq!(

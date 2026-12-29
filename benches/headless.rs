@@ -89,7 +89,7 @@ fn benches(c: &mut Criterion) {
     let screen = Rect::new(0.0, 0.0, 800.0, 600.0);
 
     c.bench_function("label_visible", |b| {
-        b.iter(|| placement.visible(black_box(offset), screen))
+        b.iter(|| placement.visible(black_box(offset), screen, &[]))
     });
 }
 

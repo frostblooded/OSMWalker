@@ -25,7 +25,7 @@ The look and parts of the editor (`cargo run editor`, `src/editor.rs`; the panel
 |---|---|
 | Mode None | Only the Mode row |
 | Nothing selected | "Click an area", Body `TEXT_SUBTLE` |
-| One selected | Its Name row in the title's place, 8 under it its properties |
+| One selected | Its Name row in the title's place, 8 under it its properties: Unlock price, Multiplier, Conditions, Children |
 | Several selected | "3 areas" (Title SemiBold) and a close icon button "Clear selection", then the properties of all of them |
 | Mode Shops | The Shops and Items arrays, 12 apart |
 | Mode OSM | The switches "POI Icons", "POI Names" and "POI Dots", 4 apart. Icons show from z16, dots from z17, names from z17 (z18 without an icon); hospitals, museums, places of worship and stations one zoom earlier for icons and names. Park names, which include some ruins and playgrounds, always show |
@@ -48,12 +48,12 @@ The look and parts of the editor (`cargo run editor`, `src/editor.rs`; the panel
 
 **Several values.** With several areas selected, a property shows what all of them have, and an edit sets it for all of them.
 
-- A field whose values differ says "Mixed" (`TEXT_SUBTLE`). Under the row, a line per value, the most frequent first: `2 objects have value "5"`. From 6 values on, the first 4 and "2 more values", which unfolds the rest.
+- A field whose values differ says "Mixed" (`TEXT_SUBTLE`), a condition's as well as the unlock price's and the multiplier's. Under the row, a line per value, the most frequent first: `2 objects have value "5"`. From 6 values on, the first 4 and "2 more values", which unfolds the rest.
 - A row that only some have ends in a missing line: `2 objects don't have it`. Its value line shows even when there is only one value, so the lines add up to the selection.
 - The lines say "objects" and never name what is listed. They are 20 high, 4 apart; hovering one outlines those it counts on the map, and a press selects them.
 - "Add element" first fills the row that some lack; the number typed then is set for all.
 
-**Children.** The areas merged into this one: a property row "Children" with "Size N" and a frame with a row each. Always one level: merging a merged area brings its children along beside it. The split button of a row makes that child an area of its own again, with the name and conditions it had. The one at the end of the Children row, folded or open, does it for all of them: "Split into 298 areas".
+**Children.** The areas merged into this one: a property row "Children" with "Size N" and a frame with a row each. Always one level: merging a merged area brings its children along beside it. The split button of a row makes that child an area of its own again, with the name and properties it had. The one at the end of the Children row, folded or open, does it for all of them: "Split into 298 areas".
 
 **Merge.** Under the properties of several areas: a "Merge into" dropdown, a line or two on what stays, and "Merge 3 areas" (Secondary). With merged areas among them also "Split 1 merged".
 
@@ -68,7 +68,7 @@ The look and parts of the editor (`cargo run editor`, `src/editor.rs`; the panel
 **Number field** (`Column::field`). The game's number field, with a text cursor:
 
 - A click puts the cursor at the nearest place between digits. It is solid right after typing or moving, then blinks once a second.
-- Digits go in at the cursor. In a new field with 0, 1 typed left of the 0 gives 10. Left, Right, Home, End, Backspace and Delete work as in any text field. At most 4 digits; a price takes 5, in a field 72 wide, and a multiplier takes a decimal point and 5 characters.
+- Digits go in at the cursor. In a new field with 0, 1 typed left of the 0 gives 10. Left, Right, Home, End, Backspace and Delete work as in any text field. At most 4 digits; a price or an unlock price takes 5, in a field 72 wide, and a multiplier, of an item or an area, takes a decimal point and 5 characters, in a field 72 wide for an area. Its unit is left out where the panel has no room for it.
 - Enter or a press anywhere else saves; Esc or Ctrl+Z brings the old value back. Ctrl+A selects the text, and typing replaces it. Closing the window saves too. An empty field keeps the old value.
 
 **Text field.** The value of the Name row: 28 high, the text left-aligned 10 in, cut with "…" at rest. It has the keys of the number field, scrolls so that the cursor stays inside, and shows selected text on `ACCENT_TINT`. It takes at most 40 characters, only those the game's bar can draw. An area's empty name brings the built-in one back; an item keeps the old one.
@@ -84,7 +84,7 @@ Drawn by `src/area_map.rs`, in the editor and on the debug window's Areas page. 
 - **Tone:** each area has one of `AREA_COLORS`, never a neighbour's, over the map. A merged area is one area, in its parent's colour unless a neighbour has it; the others keep theirs. An area that is locked at the start is dark, an open one light. Every area has a thin border.
 - **Hovered and selected:** an `ACCENT` line on a white casing along the border; selected it is thicker, over an `ACCENT` tint. Several selected share one outline, and the borders between them stay thin.
 - **Name:** the largest that fits inside the area, on one line or two: Title Bold, Body SemiBold, then Caption SemiBold without its prefix ("ж.к.", "кв."). Open: `TEXT` on a white halo. Locked: white on a `TEXT` halo.
-- **Conditions under a locked area's name:** every one, never only the highest. With room: a heading "Unlock condition(s)" and a row each, "Goals completed 10". With less: a padlock and all numbers, "5 · 10 · 20", 6 to a line. With less still: the padlock alone. The hover card always has the list; it is hidden while a shop is being placed.
+- **Conditions under a locked area's name:** every one, never only the highest. With room: a heading "Unlock condition(s)" and a row each, "Goals completed 10". With less: a padlock and all numbers, "5 · 10 · 20", 6 to a line. With less still: the padlock alone. The unlock price comes last, as a row "Unlock price 300 €" or as the last value, "5 · 10 · 180 €". The hover card always has the list; it also says "Goals pay ×1.5" when the area's multiplier is not 1; it is hidden while a shop is being placed.
 - **No room for the name:** a padlock alone, inside its area, 2 px from locked labels and 16 px from open ones, or nothing.
 - Labels are placed once per zoom for the whole city, so panning never moves them.
 

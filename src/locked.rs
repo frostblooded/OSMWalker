@@ -90,10 +90,10 @@ void main() {{
     }
 }
 
-/// The closed areas, as of a goal count.
+/// The closed areas, as of a goal count and a number of areas bought.
 #[derive(Default)]
 struct Closed {
-    goals: Option<u64>,
+    at: Option<(u64, usize)>,
     /// Indices into `AREAS`.
     areas: Vec<usize>,
 }
@@ -101,10 +101,11 @@ struct Closed {
 impl Closed {
     /// Whether the areas changed since the last call.
     fn update(&mut self, locks: &Locks) -> bool {
-        if self.goals == Some(locks.goals()) {
+        let at = Some((locks.goals(), locks.bought().len()));
+        if self.at == at {
             return false;
         }
-        self.goals = Some(locks.goals());
+        self.at = at;
         let areas = locks.closed_areas();
         let changed = areas != self.areas;
         self.areas = areas;
@@ -134,7 +135,10 @@ fn mesh(closed: &[usize]) -> Option<GpuMesh> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use osm_walker::conditions::{AreaProperties, Condition};
+    use osm_walker::save::Save;
 
     use super::*;
 
@@ -143,7 +147,7 @@ mod tests {
         let mut properties = AreaProperties::default();
         properties.set_conditions(0, vec![Condition::GoalsCompleted(2)]);
         properties.set_conditions(1, vec![Condition::GoalsCompleted(4)]);
-        let locks = Locks::new(&properties, 0);
+        let locks = Locks::new(&properties, 0, BTreeSet::new());
         let mut closed = Closed::default();
         let mut seen = Vec::new();
         for _ in 0..6 {
@@ -160,5 +164,16 @@ mod tests {
             (false, vec![]),
         ];
         assert_eq!(seen, expected);
+
+        // A purchase changes them with no goal reached.
+        properties.set_price(2, 5);
+        let locks = Locks::new(&properties, 4, BTreeSet::new());
+        assert!(closed.update(&locks) && closed.areas == [2]);
+        let mut save = Save {
+            money: 5,
+            ..Save::default()
+        };
+        assert!(save.buy_area(&locks, 2));
+        assert!(closed.update(&locks) && closed.areas.is_empty());
     }
 }

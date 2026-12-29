@@ -1,9 +1,9 @@
 //! The player's bar, top left, shown once he has spawned: a coin and the money, the goal ("near" or "in", its
 //! name, the route's distance and time left, and his face on the way there), and the Follow and Path toggles; a
 //! warning sign after the money while the last save has failed. On an arrival it opens to 72 px for
-//! about a second and says what he earned, or at a shop what he received. It keeps clear of the open
-//! side panel's place, so it never moves. Drawn by hand with the label font (Cyrillic street
-//! names). The settings are saved to `settings.json` in the working directory whenever they change.
+//! about a second and says what he earned and how much more its area pays, or at a shop what he
+//! received. It keeps clear of the open side panel's place, so it never moves. Drawn by hand with
+//! the label font (Cyrillic street names). The settings are saved to `settings.json` in the working directory whenever they change.
 
 use macroquad::prelude::*;
 use osm_walker::style::{self, hex, rgba};
@@ -36,6 +36,8 @@ const FINDING: &str = "Finding route…";
 const ARRIVED: &str = "Arrived";
 /// Where the text after the check mark starts.
 const ARRIVED_X: f32 = 33.0;
+/// Between "×1.5" and what the goal paid.
+const TIMES_GAP: f32 = 8.0;
 pub const SAVE_FAILED: &str = "Could not save";
 /// How far the warning sign pushes the goal right.
 const WARNING_W: f32 = 24.0;
@@ -224,17 +226,32 @@ fn layout(
 /// What reaching a goal brought him.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Arrived {
-    /// Euros it paid.
-    Goal { earned: u64 },
+    /// Euros it paid, `multiplier` times the usual.
+    Goal { earned: u64, multiplier: f64 },
     /// `received` items from his cart; a goal now pays `per_goal` euros.
     Shop { received: usize, per_goal: u64 },
+}
+
+/// "×1.5" before `gain`, what a goal paid, in a row `w` wide: none for the usual pay, and where it
+/// has no room.
+fn times(arrived: Arrived, gain: &str, w: f32, measure: Measure) -> Option<String> {
+    let Arrived::Goal { multiplier, .. } = arrived else {
+        return None;
+    };
+    let times = format!("×{multiplier}");
+    let strong = |s: &str| measure(s, BODY, Weight::SemiBold);
+    let texts = strong(ARRIVED) + strong(&times) + measure(gain, TITLE, Weight::Bold);
+    let fits = ARRIVED_X + texts + 12.0 + TIMES_GAP <= w;
+    (multiplier != 1.0 && fits).then_some(times)
 }
 
 /// The opened bar's second row, `w` wide: what happened, then at the right the euros (empty for none)
 /// and their type size.
 fn arrival_row(arrived: Arrived, w: f32, measure: Measure) -> (String, String, u16) {
     let (received, per_goal) = match arrived {
-        Arrived::Goal { earned } => return (ARRIVED.to_string(), format!("+{earned} €"), TITLE),
+        Arrived::Goal { earned, .. } => {
+            return (ARRIVED.to_string(), format!("+{earned} €"), TITLE);
+        }
         Arrived::Shop { received: 0, .. } => {
             return ("Nothing to pick up".to_string(), String::new(), BODY);
         }
@@ -322,7 +339,7 @@ impl GamePanel {
             text,
             arrived,
             rolls: match arrived {
-                Arrived::Goal { earned } => earned,
+                Arrived::Goal { earned, .. } => earned,
                 Arrived::Shop { .. } => 0,
             },
         });
@@ -576,7 +593,10 @@ fn draw_goal(
         let (left, gain, size) = arrival_row(arrived, g.right - g.left, &font.measurer());
         let line = y + 62.0;
         ui::text_on(font, &left, g.left + ARRIVED_X, line, look);
-        ending(&gain, g.right, line, Look(size, Weight::Bold, ink));
+        let gain_x = ending(&gain, g.right, line, Look(size, Weight::Bold, ink));
+        if let Some(times) = times(arrived, &gain, g.right - g.left, &font.measurer()) {
+            ending(&times, gain_x - TIMES_GAP, line, look);
+        }
     }
 
     if held || (l.two_rows && reward > 0.0) {
@@ -920,7 +940,10 @@ mod tests {
         assert!(!panel.is_mouse_over(follow));
     }
 
-    const PAID: Arrived = Arrived::Goal { earned: 10 };
+    const PAID: Arrived = Arrived::Goal {
+        earned: 10,
+        multiplier: 1.0,
+    };
 
     #[test]
     fn an_arrival_opens_the_bar_and_holds_the_reached_goal() {
@@ -965,7 +988,14 @@ mod tests {
             received,
             per_goal: 36,
         };
-        assert_eq!(row(Arrived::Goal { earned: 18 }, 300.0), "Arrived|+18 €");
+        let goal = |multiplier| Arrived::Goal {
+            earned: 18,
+            multiplier,
+        };
+        assert_eq!(row(goal(1.5), 300.0), "Arrived|+18 €");
+        let times = |multiplier, w| times(goal(multiplier), "+18 €", w, &noto_measure);
+        assert_eq!(times(1.5, 300.0).as_deref(), Some("×1.5"));
+        assert_eq!((times(1.0, 300.0), times(1.5, 148.0)), (None, None));
         assert_eq!(row(shop(2), 300.0), "2 items received|36 € per goal");
         assert_eq!(row(shop(1), 300.0), "1 item received|36 € per goal");
         assert_eq!(row(shop(0), 300.0), "Nothing to pick up|");
@@ -980,12 +1010,12 @@ mod tests {
         let mut panel = GamePanel::new(Settings::default());
         let rolls = |panel: &GamePanel| panel.arrival.as_ref().unwrap().rolls;
         let t = walking("", "ул. А");
-        panel.arrive(0.0, t.clone(), Arrived::Goal { earned: 18 });
-        assert_eq!(rolls(&panel), 18);
+        panel.arrive(0.0, t.clone(), PAID);
+        assert_eq!(rolls(&panel), 10);
         panel.end_roll();
         assert_eq!(rolls(&panel), 0);
         let arrived = panel.arrival.as_ref().unwrap().arrived;
-        assert_eq!(arrived, Arrived::Goal { earned: 18 });
+        assert_eq!(arrived, PAID);
         let shop = Arrived::Shop {
             received: 2,
             per_goal: 36,

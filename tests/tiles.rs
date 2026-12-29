@@ -178,7 +178,7 @@ fn headless_label_placement_keeps_a_screenful_of_labels_on_screen() {
     let (candidates, placement) = fixture_placement();
     let screen = Rect::new(0.0, 0.0, 800.0, 600.0);
     let offset = vec2(-624.0, -724.0);
-    let visible = placement.visible(offset, screen);
+    let visible = placement.visible(offset, screen, &[]);
 
     assert!(candidates.len() > visible.len(), "nothing was dropped");
     assert!(visible.len() > 20, "only {} labels visible", visible.len());
@@ -265,7 +265,7 @@ fn poi_switches_hide_only_their_part_of_pois() {
     let mut placement = Placement::new(id, 8192.0);
     placement.add([(id, names.as_slice())]);
     let everywhere = macroquad::math::Rect::new(-1e9, -1e9, 2e9, 2e9);
-    for label in placement.visible(macroquad::math::Vec2::ZERO, everywhere) {
+    for label in placement.visible(macroquad::math::Vec2::ZERO, everywhere, &[]) {
         if let Placed::Point {
             at, text_centre, ..
         } = label
@@ -392,7 +392,7 @@ impl PanSim {
         let offset = Self::corner(&draw_view, self.placement.reference());
         let screen = macroquad::math::Rect::new(0.0, 0.0, SCREEN.0 as f32, SCREEN.1 as f32);
 
-        (self.placement.visible(offset, screen), offset)
+        (self.placement.visible(offset, screen, &[]), offset)
     }
 }
 
@@ -465,7 +465,7 @@ fn panning_with_tiles_arriving_never_moves_or_drops_a_label_on_screen() {
             // screen.
             let everything: HashMap<_, _> = sim
                 .placement
-                .visible(offset, Rect::new(-1e9, -1e9, 2e9, 2e9))
+                .visible(offset, Rect::new(-1e9, -1e9, 2e9, 2e9), &[])
                 .into_iter()
                 .map(|label| (label.source(), label))
                 .collect();
