@@ -1,5 +1,5 @@
-//! The game's colour pictures: the player's faces, the shop's items, and the coins, padlocks,
-//! shops, restaurants, clients and orders (`assets/faces`, `assets/items`, `assets/ui`), and which picture an item gets.
+//! The game's colour pictures: the player's faces, and the coins, padlocks, shops,
+//! restaurants, clients and orders (`assets/faces`, `assets/ui`).
 
 use std::sync::LazyLock;
 
@@ -9,41 +9,6 @@ use osm_walker::style::{self, rgba};
 
 use crate::face::Emotion;
 use crate::pixel;
-
-/// How much of a picture shows when he can't pay for the item.
-const GRAY_ALPHA: f32 = 0.6;
-
-macro_rules! items {
-    ($($name:ident: $words:expr,)*) => {
-        /// An item's picture and the words in its name that ask for it. The first line that fits
-        /// wins, and the last one takes any name.
-        const ITEMS: &[(&str, &[&str], &[u8])] = &[$((
-            stringify!($name),
-            &$words,
-            include_bytes!(concat!("../assets/items/", stringify!($name), ".png")),
-        ),)*];
-    };
-}
-
-items! {
-    boots: ["boot"],
-    shoes: ["shoe", "sneaker"],
-    thermos: ["thermos", "flask", "bottle"],
-    backpack: ["backpack", "bag", "satchel"],
-    jacket: ["jacket", "coat"],
-    compass: ["compass"],
-    parcel: [""],
-}
-
-/// The line of `ITEMS` for an item called `name`.
-fn item_index(name: &str) -> usize {
-    let name = name.to_lowercase();
-    let fits = |(_, words, _): &(_, &[&str], _)| words.iter().any(|word| name.contains(word));
-    ITEMS
-        .iter()
-        .position(fits)
-        .expect("the last line takes any name")
-}
 
 fn face_png(emotion: Emotion) -> &'static [u8] {
     match emotion {
@@ -96,8 +61,6 @@ struct Art {
     coin: Texture2D,
     /// In the order of `Picture`.
     pictures: Vec<Texture2D>,
-    /// For each line of `ITEMS`, the picture and its gray version.
-    items: Vec<[Texture2D; 2]>,
 }
 
 static ART: LazyLock<Art> = LazyLock::new(|| {
@@ -107,28 +70,11 @@ static ART: LazyLock<Art> = LazyLock::new(|| {
         zz: load(include_bytes!("../assets/faces/zz.png")),
         coin: load(include_bytes!("../assets/ui/coin.png")),
         pictures: PICTURES.iter().map(|png| load(png)).collect(),
-        items: ITEMS
-            .iter()
-            .map(|(_, _, png)| {
-                let mut image = decode(png);
-                let colour = texture(&image);
-                image.get_image_data_mut().iter_mut().for_each(gray);
-                [colour, texture(&image)]
-            })
-            .collect(),
     }
 });
 
 fn decode(png: &[u8]) -> Image {
     Image::from_file_with_format(png, Some(ImageFormat::Png)).expect("bundled picture")
-}
-
-fn gray(pixel: &mut [u8; 4]) {
-    let [r, g, b, _] = pixel.map(f32::from);
-    let light = 0.213 * r + 0.715 * g + 0.072 * b;
-    for c in &mut pixel[..3] {
-        *c = (0.35 * f32::from(*c) + 0.65 * light).round() as u8;
-    }
 }
 
 /// With mipmaps, or a picture drawn far below its size looks rough.
@@ -168,55 +114,14 @@ pub fn draw_picture(picture: Picture, r: Rect) {
     draw(&ART.pictures[picture as usize], r, 1.0);
 }
 
-/// The picture of an item called `name`.
-pub fn draw_item(name: &str, r: Rect, alpha: f32) {
-    draw(&ART.items[item_index(name)][0], r, alpha);
-}
-
-/// As `draw_item`, for one he can't pay for.
-pub fn draw_gray_item(name: &str, r: Rect) {
-    draw(&ART.items[item_index(name)][1], r, GRAY_ALPHA);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn an_items_name_decides_its_picture() {
-        for (name, picture) in [
-            ("Hiking boots", "boots"),
-            ("Running SHOES", "shoes"),
-            ("Old sneakers", "shoes"),
-            ("Thermos", "thermos"),
-            ("Hip flask", "thermos"),
-            ("Water bottle", "thermos"),
-            ("Backpack", "backpack"),
-            ("Messenger bag", "backpack"),
-            ("Leather satchel", "backpack"),
-            ("Waterproof jacket with a detachable hood", "jacket"),
-            ("Raincoat", "jacket"),
-            ("Compass", "compass"),
-            ("Boot bag", "boots"),
-            ("Unknown item", "parcel"),
-            ("Чадър", "parcel"),
-            ("", "parcel"),
-        ] {
-            assert_eq!(ITEMS[item_index(name)].0, picture, "{name}");
-        }
-    }
 
     #[test]
     fn faces_are_in_the_order_of_the_emotions() {
         for (i, emotion) in Emotion::ALL.into_iter().enumerate() {
             assert_eq!(emotion as usize, i, "{emotion:?}");
         }
-    }
-
-    #[test]
-    fn gray_keeps_a_third_of_the_colour_and_the_transparency() {
-        let mut pixel = [200, 100, 0, 40];
-        gray(&mut pixel);
-        assert_eq!(pixel, [144, 109, 74, 40]);
     }
 }

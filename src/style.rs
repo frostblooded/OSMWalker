@@ -92,11 +92,6 @@ pub const DISABLED: u32 = 0xe6ebf0;
 /// The way to the goal in the bar: its track at rest and on arrival.
 pub const BAR_TRACK: u32 = 0xdde3ea;
 pub const BAR_TRACK_TINT: u32 = 0xc4d8f7;
-/// Behind item pictures; behind the picture of one he can't pay for; the shadow of the showcase's
-/// stand.
-pub const WALL: u32 = 0xdfeafb;
-pub const WALL_GRAY: u32 = 0xe1e6ec;
-pub const WALL_SHADE: u32 = 0xa8bfdf;
 /// A shop row and its lower edge.
 pub const ROW: u32 = 0xf3f6fa;
 pub const ROW_EDGE: u32 = 0xd5dde6;

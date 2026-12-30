@@ -15,7 +15,7 @@ use crate::label_draw::{LabelFont, Weight};
 use crate::menu::Menu;
 use crate::{OFF_WINDOW, pixel};
 
-/// The chrome's type sizes. `FIGURE` and `LEAD` are only for Bold on the shop page.
+/// The chrome's type sizes. `FIGURE` and `LEAD` are only for Bold.
 pub const FIGURE: u16 = 20;
 pub const TITLE: u16 = 17;
 pub const LEAD: u16 = 15;

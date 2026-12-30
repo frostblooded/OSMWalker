@@ -4,20 +4,19 @@
 use macroquad::prelude::*;
 use osm_walker::items::{Item, ItemId, Items, Modifier};
 use osm_walker::save::Save;
-use osm_walker::style::{self, hex, rgba};
+use osm_walker::style::{self, hex};
 use osm_walker::walker::{Trip, Walker};
 
 use crate::face::{self, Pose};
 use crate::label_draw::{LabelFont, Weight};
+use crate::pixel;
 use crate::ui::{
     self, ButtonKind, CONTROL_H, Column, Control, Icon, Input, Look, Measure, PAD, Tip,
 };
-use crate::{art, pixel};
 
 const SCROLL_STEP: f32 = 32.0;
 const ITEMS: usize = 0;
 const CART: usize = 1;
-const FLIGHT_S: f64 = 0.26;
 const PULSE_S: f64 = 0.22;
 const UNKNOWN: &str = "Unknown item";
 const AN_ORDER: &str = "an order";
@@ -29,24 +28,10 @@ pub struct Layout {
     tabs: Rect,
     /// What is under the tabs, down to the divider.
     content: Rect,
-    /// The showcase's height on the Items tab; None where there is no room for it.
-    showcase: Option<f32>,
     divider: f32,
     /// The top of the line that says what an order pays.
     pay: f32,
     footer: Rect,
-}
-
-impl Layout {
-    /// The Items tab's list: under the showcase, if there is one.
-    fn goods(&self) -> Rect {
-        let above = self.showcase.map_or(0.0, |h| h + 8.0);
-        Rect {
-            y: self.content.y + above,
-            h: self.content.h - above,
-            ..self.content
-        }
-    }
 }
 
 /// The page on the side panel as drawn, `wide` or not.
@@ -67,13 +52,10 @@ pub fn layout(panel: Rect, wide: bool) -> Layout {
         (pay - 4.0, pay - 4.0)
     };
     let content = Rect::new(x, top, w, bottom - top);
-    // It leaves room for six rows.
-    let showcase = (content.h - 284.0).min(132.0);
     Layout {
         panel,
         tabs,
         content,
-        showcase: Some(showcase).filter(|&h| wide && h >= 100.0),
         divider,
         pay,
         footer,
@@ -125,10 +107,10 @@ impl<'a> Shop<'a> {
         }
     }
 
-    /// What an order of 1 km will pay with the cart and `extra`.
-    fn will_earn(&self, extra: Option<ItemId>) -> u64 {
+    /// What an order of 1 km will pay with the cart.
+    fn will_earn(&self) -> u64 {
         let cart = self.save.cart.iter().map(|entry| entry.item);
-        self.save.earnings_with(self.items, cart.chain(extra))
+        self.save.earnings_with(self.items, cart)
     }
 
     /// How much he lacks for `item`.
@@ -153,21 +135,10 @@ pub enum Action {
 #[derive(Default)]
 struct Shown {
     action: Option<Action>,
-    /// Where the picture of the item that `action` adds is.
-    picked: Vec2,
     tip: Option<Tip>,
     /// Every control's rect, the rows' as scrolled; for the layout tests.
     #[cfg_attr(not(test), allow(dead_code))]
     controls: Vec<(Rect, Control)>,
-}
-
-/// The picture of a bought item on its way from its row into the cart. Only motion: the purchase
-/// is done before it starts.
-#[derive(Debug, PartialEq)]
-struct Flight {
-    name: String,
-    from: Vec2,
-    since: f64,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -175,51 +146,22 @@ pub struct ShopCard {
     /// `ITEMS` or `CART`.
     tab: usize,
     scroll: f32,
-    /// The item he last pointed at, for the showcase.
-    pointed: Option<ItemId>,
-    flights: Vec<Flight>,
+    /// When he last bought an item.
+    bought: Option<f64>,
 }
 
-/// The shape of a tab's rows.
-struct Rows {
-    /// Without its lower edge.
-    h: f32,
-    tile: f32,
-    picture: f32,
-    text_x: f32,
-    baselines: [f32; 2],
-}
-
+/// A row's height without its lower edge.
+const ROW_H: f32 = 40.0;
 const ROW_EDGE_H: f32 = 2.0;
 const ROW_GAP: f32 = 4.0;
-const ITEM_ROWS: Rows = Rows {
-    h: 40.0,
-    tile: 34.0,
-    picture: 28.0,
-    text_x: 48.0,
-    baselines: [16.5, 34.0],
-};
-const CART_ROWS: Rows = Rows {
-    h: 48.0,
-    tile: 42.0,
-    picture: 36.0,
-    text_x: 56.0,
-    baselines: [20.5, 38.0],
-};
+const ROW_PITCH: f32 = ROW_H + ROW_EDGE_H + ROW_GAP;
+const ROW_TEXT_X: f32 = 12.0;
+const ROW_BASELINES: [f32; 2] = [16.5, 34.0];
+const BADGE_GAP: f32 = 6.0;
 
-impl Rows {
-    fn pitch(&self) -> f32 {
-        self.h + ROW_EDGE_H + ROW_GAP
-    }
-
-    /// The height of `n` of them, the first 1 under the list's top.
-    fn full(&self, n: usize) -> f32 {
-        1.0 + n as f32 * self.pitch() - ROW_GAP
-    }
-
-    fn picture_in(&self, row: Rect) -> Rect {
-        Rect::new(row.x + 6.0, row.y + 5.0, self.picture, self.picture)
-    }
+/// The height of `n` rows, the first 1 under the list's top.
+fn rows_h(n: usize) -> f32 {
+    1.0 + n as f32 * ROW_PITCH - ROW_GAP
 }
 
 impl ShopCard {
@@ -250,11 +192,7 @@ impl ShopCard {
                 if !save.add_to_cart(items, id) {
                     return None;
                 }
-                self.flights.push(Flight {
-                    name: items[&id].name.clone(),
-                    from: shown.picked,
-                    since: now,
-                });
+                self.bought = Some(now);
             }
             Action::TooDear => {}
             Action::Remove(index) => save.remove_from_cart(index, walker),
@@ -266,10 +204,7 @@ impl ShopCard {
 
     /// How large his money and what an order pays are drawn: they grow and shrink on a purchase.
     pub fn pulse(&self, now: f64) -> f32 {
-        pulse(
-            self.flights.last().map_or(f64::NEG_INFINITY, |f| f.since),
-            now,
-        )
+        pulse(self.bought.unwrap_or(f64::NEG_INFINITY), now)
     }
 
     /// Draws the page; returns the tooltip under the mouse.
@@ -287,16 +222,6 @@ impl ShopCard {
         };
         let tip = self.show(l, shop, input, Some(font), &font.measurer()).tip;
         draw_pay(font, l, shop, self.pulse(now));
-        let cart = ui::segment_rects(l.tabs, 2)[CART].center();
-        self.flights.retain(|flight| now - flight.since < FLIGHT_S);
-        for Flight { name, from, since } in &self.flights {
-            let t = ((now - since) / FLIGHT_S) as f32;
-            let t = t * t;
-            let c = from.lerp(cart, t) - vec2(0.0, 26.0 * 4.0 * t * (1.0 - t));
-            let size = 40.0 * (1.0 - 0.65 * t);
-            let r = Rect::new(c.x - size / 2.0, c.y - size / 2.0, size, size);
-            art::draw_item(name, r, 1.0 - 0.6 * t);
-        }
         tip
     }
 
@@ -309,7 +234,7 @@ impl ShopCard {
         font: Option<&LabelFont>,
         measure: Measure,
     ) -> Shown {
-        let (mut action, mut picked) = (None, Vec2::ZERO);
+        let mut action = None;
         let mut column = Column::new(l.tabs, l.panel, input, font, measure);
         let cart = match shop.save.cart.len() {
             0 => "Cart".to_string(),
@@ -320,18 +245,17 @@ impl ShopCard {
         }
 
         let sold = shop.items.iter().filter(|(_, item)| item.sold);
-        let (shape, rows) = if self.tab == ITEMS {
-            (ITEM_ROWS, sold.clone().count())
+        let rows = if self.tab == ITEMS {
+            sold.clone().count()
         } else {
-            (CART_ROWS, shop.save.cart.len())
+            shop.save.cart.len()
         };
-        let showcase = l.showcase.filter(|_| self.tab == ITEMS && rows > 0);
-        let list = showcase.map_or(l.content, |_| l.goods());
-        let full = shape.full(rows);
+        let list = l.content;
+        let full = rows_h(rows);
         self.scroll = self.scroll.clamp(0.0, (full - list.h).max(0.0));
         let row = |i: usize| {
-            let y = list.y + 1.0 - self.scroll + i as f32 * shape.pitch();
-            Rect::new(list.x, y, list.w, shape.h)
+            let y = list.y + 1.0 - self.scroll + i as f32 * ROW_PITCH;
+            Rect::new(list.x, y, list.w, ROW_H)
         };
         column.clip = list;
         if font.is_some() {
@@ -354,24 +278,12 @@ impl ShopCard {
             let price_w = (price_w + 16.0).max(58.0);
             for (i, (&id, item)) in sold.enumerate() {
                 let r = row(i);
-                if column.hovered(r) {
-                    self.pointed = Some(id);
-                }
-                let lacks = shop.lacks(item);
-                draw_row(&column, r, &shape, Some(item), lacks > 0);
+                draw_row(&column, r);
                 let owned = shop.save.owned.get(&id).copied().unwrap_or(0);
-                if let Some(font) = font.filter(|_| owned > 0) {
-                    let label = format!("×{owned}");
-                    let w = measure(&label, ui::CAPTION, Weight::SemiBold) + 10.0;
-                    let w = w.ceil().max(ui::BADGE_H);
-                    let badge = Rect::new(r.x + 14.0, r.y - 1.0, w, ui::BADGE_H);
-                    ui::draw_badge(font, badge, &label, style::TEXT);
-                }
                 let button = Rect::new(r.right() - 6.0 - price_w, r.y + 5.0, price_w, CONTROL_H);
-                row_text(&mut column, r, &shape, button.x - 8.0, Some(item));
+                row_text(&mut column, r, button.x - 8.0, Some(item), owned);
                 if price_button(&mut column, button, item.price, shop.save.money) {
-                    picked = shape.picture_in(r).center();
-                    action = Some(if lacks == 0 {
+                    action = Some(if shop.lacks(item) == 0 {
                         Action::Add(id)
                     } else {
                         Action::TooDear
@@ -382,22 +294,22 @@ impl ShopCard {
             for (i, entry) in shop.save.cart.iter().enumerate() {
                 let r = row(i);
                 let item = shop.items.get(&entry.item);
-                draw_row(&column, r, &shape, item, false);
+                draw_row(&column, r);
                 let paid = price(entry.paid);
                 let x = l.panel.right() - 48.0 - strong_width(measure, &paid);
                 if let Some(font) = font {
-                    ui::text_on(font, &paid, x, r.y + 28.5, ui::strong(style::TEXT_MUTED));
+                    ui::text_on(font, &paid, x, r.y + 24.5, ui::strong(style::TEXT_MUTED));
                 }
-                row_text(&mut column, r, &shape, x - 8.0, item);
+                row_text(&mut column, r, x - 8.0, item, 0);
                 let x = l.panel.right() - 44.0;
-                let r = Rect::new(x, r.y + 10.0, CONTROL_H, CONTROL_H);
+                let r = Rect::new(x, r.y + 6.0, CONTROL_H, CONTROL_H);
                 if column.icon_button(r, Icon::Close, &format!("Remove, get {paid} back")) {
                     action = Some(Action::Remove(i));
                 }
             }
         }
         column.clip = l.panel;
-        if let Some(font) = font {
+        if font.is_some() {
             ui::scissor(None);
             if full > list.h {
                 let y = list.y + list.h * self.scroll / full;
@@ -405,17 +317,9 @@ impl ShopCard {
                 ui::rounded_rect(thumb, 2.0, hex(style::SWITCH_OFF));
             }
             ui::divider(list.x, l.divider, list.w);
-            let mut sold = shop.items.iter().filter(|(_, item)| item.sold);
-            let first = sold.clone().next();
-            let shown = sold.find(|(id, _)| Some(**id) == self.pointed).or(first);
-            if let (Some(h), Some((&id, item))) = (showcase, shown) {
-                let wall = Rect::new(list.x, l.content.y, list.w, h);
-                draw_showcase(font, wall, shop, (id, item));
-            }
         }
         Shown {
             action: footer(&mut column, l.footer, shop.footer(), shop.has_order).or(action),
-            picked,
             tip: column.tooltip,
             controls: column.controls,
         }
@@ -466,29 +370,18 @@ fn split<'a>(name: &'a str, max: f32, measure: &dyn Fn(&str) -> f32) -> (&'a str
         .unwrap_or((name, ""))
 }
 
-/// A row's box, and its picture on a tile: gray when he can't pay for it.
-fn draw_row(column: &Column, r: Rect, shape: &Rows, item: Option<&Item>, gray: bool) {
-    if column.font.is_none() {
-        return;
-    }
-    ui::rounded_rect(ui::lower(r, ROW_EDGE_H), 9.0, hex(style::ROW_EDGE));
-    ui::rounded_rect(r, 9.0, hex(style::ROW));
-    let tile = Rect::new(r.x + 3.0, r.y + 3.0, shape.tile, shape.tile);
-    let wall = if gray { style::WALL_GRAY } else { style::WALL };
-    ui::rounded_rect(tile, 7.0, hex(wall));
-    let name = item.map_or(UNKNOWN, |item| &item.name);
-    if gray {
-        art::draw_gray_item(name, shape.picture_in(r));
-    } else {
-        art::draw_item(name, shape.picture_in(r), 1.0);
+fn draw_row(column: &Column, r: Rect) {
+    if column.font.is_some() {
+        ui::rounded_rect(ui::lower(r, ROW_EDGE_H), 9.0, hex(style::ROW_EDGE));
+        ui::rounded_rect(r, 9.0, hex(style::ROW));
     }
 }
 
 /// A row's two lines, up to `right`: an item's name and what it does. A long name goes on in the
-/// second line; what is cut then shows whole in a tooltip. The item is `None` when it no longer
-/// exists.
-fn row_text(column: &mut Column, r: Rect, shape: &Rows, right: f32, item: Option<&Item>) {
-    let x = r.x + shape.text_x;
+/// second line; what is cut then shows whole in a tooltip. After the first line a badge says how many
+/// he has, if any. The item is `None` when it no longer exists.
+fn row_text(column: &mut Column, r: Rect, right: f32, item: Option<&Item>, owned: u64) {
+    let x = r.x + ROW_TEXT_X;
     let max = right - x;
     let measure = column.measure;
     let strong_w = |s: &str| strong_width(measure, s);
@@ -504,17 +397,24 @@ fn row_text(column: &mut Column, r: Rect, shape: &Rows, right: f32, item: Option
     };
     let does_w = |s: &str| measure(s, look.0, look.1);
 
+    let badge = (owned > 0).then(|| {
+        let label = format!("×{owned}");
+        let w = measure(&label, ui::CAPTION, Weight::SemiBold) + 10.0;
+        (label, w.ceil().max(ui::BADGE_H))
+    });
+    let first_max = max - badge.as_ref().map_or(0.0, |(_, w)| BADGE_GAP + w);
+
     let does_cut = ui::ellipsize(does, max, &does_w);
     // The rest gives way to the effect, down to its "…".
     let rest_max = (max - 7.0 - does_w(&does_cut)).max(strong_w("…"));
-    let (mut first, mut rest) = split(name, max, &strong_w);
+    let (mut first, mut rest) = split(name, first_max, &strong_w);
     let mut rest_cut = ui::ellipsize(rest, rest_max, &strong_w);
     if rest_cut == "…" {
         // Its first line shows more of the name.
         (first, rest) = (name, "");
         rest_cut.clear();
     }
-    let first_cut = ui::ellipsize(first, max, &strong_w);
+    let first_cut = ui::ellipsize(first, first_max, &strong_w);
     let effect_x = match rest {
         "" => 0.0,
         _ => strong_w(&rest_cut) + 7.0,
@@ -522,9 +422,14 @@ fn row_text(column: &mut Column, r: Rect, shape: &Rows, right: f32, item: Option
     let does_cut = ui::ellipsize(&does_cut, max - effect_x, &does_w);
 
     if let Some(font) = column.font {
-        let [upper, lower] = shape.baselines.map(|baseline| r.y + baseline);
+        let [upper, lower] = ROW_BASELINES.map(|baseline| r.y + baseline);
         let ink = ui::strong(style::TEXT);
         ui::text_on(font, &first_cut, x, upper, ink);
+        if let Some((label, w)) = badge {
+            let badge_x = x + strong_w(&first_cut) + BADGE_GAP;
+            let badge = Rect::new(badge_x, r.y + 3.0, w, ui::BADGE_H);
+            ui::draw_badge(font, badge, &label, style::TEXT);
+        }
         ui::text_on(font, &rest_cut, x, lower, ink);
         ui::text_on(font, &does_cut, x + effect_x, lower, look);
         let goal_x = effect_x + does_w(&does_cut) + 5.0;
@@ -579,79 +484,12 @@ fn price_button(column: &mut Column, r: Rect, euros: u64, money: u64) -> bool {
     column.pressed(r)
 }
 
-/// The larger view of an item on `wall`: its picture on a lit stand, and what buying it would do
-/// for him.
-fn draw_showcase(font: &LabelFont, wall: Rect, shop: &Shop, (id, item): (ItemId, &Item)) {
-    let measure = font.measurer();
-    ui::rounded_rect(wall, 9.0, hex(style::WALL));
-    let (x, y, s) = (wall.x - PAD, wall.y, wall.h);
-    let light = [
-        (48.0, 0.0),
-        (86.0, 0.0),
-        (115.0, s - 14.0),
-        (19.0, s - 14.0),
-    ];
-    let [a, b, c, d] = light.map(|(dx, dy)| vec2(x + dx, y + dy));
-    let white = rgba(style::SURFACE, 0.75);
-    draw_triangle(a, b, c, white);
-    draw_triangle(a, c, d, white);
-    for (dy, rgb) in [(12.0, style::WALL_SHADE), (15.0, style::SURFACE)] {
-        draw_ellipse(x + 67.0, y + s - dy, 48.0, 8.0, 0.0, hex(rgb));
-    }
-    let size = (s - 26.0).min(104.0);
-    let picture = Rect::new(x + 67.0 - size / 2.0, y + s - 14.0 - size, size, size);
-    art::draw_item(&item.name, picture, 1.0);
-
-    let (x, m) = (x + 126.0, y + s / 2.0);
-    let max = wall.right() - 8.0 - x;
-    let text = |s: &str, dx: f32, line: f32, look: Look| {
-        ui::text_on(font, s, x + dx, m + line, look);
-    };
-    let lead = Look(ui::LEAD, Weight::Bold, hex(style::TEXT));
-    if measure(&item.name, lead.0, lead.1) <= max {
-        text(&item.name, 0.0, -22.0, lead);
-    } else {
-        let strong_w = |s: &str| strong_width(&measure, s);
-        let (first, rest) = split(&item.name, max, &strong_w);
-        for (line, baseline) in [(first, -32.0), (rest, -16.0)] {
-            let line = ui::ellipsize(line, max, &strong_w);
-            text(&line, 0.0, baseline, ui::strong(style::TEXT));
-        }
-    }
-
-    let muted = ui::caption(style::TEXT_MUTED);
-    if let Some(effect) = effect(item) {
-        let wide = measure(&effect, ui::FIGURE, Weight::Bold) > 80.0;
-        let size = if wide { ui::LEAD } else { ui::FIGURE };
-        let w = |s: &str| measure(s, size, Weight::Bold);
-        let effect = ui::ellipsize(&effect, max, &w);
-        let look = Look(size, Weight::Bold, hex(style::ACCENT_STRONG));
-        text(&effect, 0.0, 5.0, look);
-        let after = w(&effect) + 5.0;
-        if after + measure(AN_ORDER, muted.0, muted.1) <= max {
-            text(AN_ORDER, after, 5.0, muted);
-        }
-    } else {
-        text("No effect", 0.0, 5.0, muted);
-    }
-
-    let (label, amount) = match shop.lacks(item) {
-        0 => ("1 km would pay", shop.will_earn(Some(id))),
-        lacks => ("Still to save", lacks),
-    };
-    text(label, 0.0, 25.0, ui::body(style::TEXT_MUTED));
-    text(&price(amount), 0.0, 45.0, lead);
-}
-
 /// What an order of 1 km pays him, and with what is in the cart will pay, the amount drawn `pulse` times
 /// as large.
 fn draw_pay(font: &LabelFont, l: &Layout, shop: &Shop, pulse: f32) {
     let (x, right) = (l.panel.x, l.footer.right());
     face::draw(shop.pose, vec2(x + 25.0, l.pay + 13.0), 26.0, 1.0);
-    let (pays, will_pay) = (
-        shop.save.earnings_with(shop.items, []),
-        shop.will_earn(None),
-    );
+    let (pays, will_pay) = (shop.save.earnings_with(shop.items, []), shop.will_earn());
     let label = "1 km order pays";
     let (baseline, look) = if pays == will_pay {
         let look = Look(ui::TITLE, Weight::Bold, hex(style::TEXT));
@@ -838,19 +676,14 @@ mod tests {
             panel,
             tabs: Rect::new(536.0, 68.0, 252.0, 32.0),
             content: Rect::new(536.0, 108.0, 252.0, 404.0),
-            showcase: Some(120.0),
             divider: 515.0,
             pay: 520.0,
             footer: Rect::new(536.0, 556.0, 252.0, 32.0),
         };
         assert_eq!(l, want);
-        // Six rows fit under the showcase.
-        assert_eq!(l.goods(), Rect::new(536.0, 236.0, 252.0, 276.0));
-        assert!(ITEM_ROWS.full(6) <= l.goods().h);
-        assert_eq!(at(vec2(1280.0, 800.0)).1.showcase, Some(132.0));
         let (_, l) = at(SCREENS[1]);
         assert_eq!(l.tabs, Rect::new(244.0, 102.0, 188.0, 30.0));
-        assert_eq!(l.goods(), Rect::new(244.0, 140.0, 224.0, 115.0));
+        assert_eq!(l.content, Rect::new(244.0, 140.0, 224.0, 115.0));
         assert_eq!((l.divider, l.pay, l.footer.y), (255.0, 259.0, 292.0));
     }
 
@@ -884,12 +717,11 @@ mod tests {
                     assert_eq!(shop.footer(), state);
                     let shown = card.show(&l, &shop, ui::NO_INPUT, None, &noto_measure);
                     let case = format!("{screen}, {state:?}, tab {}", card.tab);
-                    let list = if tab == ITEMS { l.goods() } else { l.content };
                     let mut seen: Vec<Rect> = Vec::new();
                     for (i, (r, _)) in shown.controls.into_iter().enumerate() {
                         // After the tabs, all but the footer is cut to the list.
                         let row = i >= 1 && r.y != l.footer.y;
-                        let r = if row { r.intersect(list) } else { Some(r) };
+                        let r = if row { r.intersect(l.content) } else { Some(r) };
                         let Some(r) = r else { continue };
                         assert!(r.x >= panel.x && r.right() <= panel.right(), "{case}");
                         for other in &seen {
@@ -953,7 +785,7 @@ mod tests {
     fn it_starts_on_items_and_each_tab_at_the_top() {
         let mut game = Game::new(0, 1, 20);
         assert_eq!((game.card.tab, game.card.scroll), (ITEMS, 0.0));
-        game.input(game.l.goods().center(), false, -1.0);
+        game.input(game.l.content.center(), false, -1.0);
         assert!(game.card.scroll > 0.0);
         game.tab(CART);
         assert_eq!((game.card.tab, game.card.scroll), (CART, 0.0));
@@ -1025,7 +857,7 @@ mod tests {
     #[test]
     fn the_wheel_scrolls_the_rows_that_do_not_fit() {
         let mut game = Game::new(0, 12, 15);
-        let (over, list) = (game.l.goods().center(), game.l.goods().h);
+        let (over, list) = (game.l.content.center(), game.l.content.h);
         game.input(over, false, -1.0);
         assert_eq!(game.card.scroll, 32.0);
         game.input(vec2(100.0, 300.0), false, -1.0);
@@ -1037,7 +869,7 @@ mod tests {
         // A row scrolled under the tabs takes no press.
         game.save.money = 999;
         let hidden = game.row_button(0);
-        assert!(hidden.bottom() < game.l.goods().y);
+        assert!(hidden.bottom() < game.l.content.y);
         assert!(!game.press(hidden));
 
         game.tab(CART);
@@ -1046,23 +878,31 @@ mod tests {
             game.input(over, false, -1.0);
         }
         let end = game.card.scroll;
-        assert_eq!(end, 12.0 * 54.0 - 3.0 - game.l.content.h);
+        assert_eq!(end, 12.0 * 46.0 - 3.0 - game.l.content.h);
         let last = game.row_button(11);
         assert!(game.press(last));
         game.input(ui::NO_INPUT.mouse, false, 0.0);
-        assert_eq!(game.card.scroll, end - 54.0, "a removal clamps it");
+        assert_eq!(game.card.scroll, end - 46.0, "a removal clamps it");
     }
 
     #[test]
     fn a_cut_line_shows_whole_in_a_tooltip() {
         let mut game = Game::new(0, 0, 1);
-        let text = game.l.goods().point() + vec2(ITEM_ROWS.text_x + 5.0, 11.0);
+        let text = game.l.content.point() + vec2(ROW_TEXT_X + 5.0, 11.0);
         let name = "Waterproof hiking boots with laces and a spare pair";
         let item = game.items.get_mut(&ItemId(0)).unwrap();
         item.name = name.to_string();
         item.modifiers = vec![Modifier::EarnMore(5), Modifier::EarnTimes(2.5)];
         let whole = format!("{name} · +5 € · ×2.5");
         assert_eq!(game.tip(text), Some(whole));
+        let item = game.items.get_mut(&ItemId(0)).unwrap();
+        (item.name, item.modifiers) = ("Waterproofhikingboots".to_string(), Vec::new());
+        assert_eq!(game.tip(text), None);
+        game.save.owned.insert(ItemId(0), 1000);
+        assert!(
+            game.tip(text).is_some(),
+            "the badge takes room from the name"
+        );
         let item = game.items.get_mut(&ItemId(0)).unwrap();
         (item.name, item.modifiers) = ("Cap".to_string(), Vec::new());
         assert_eq!(super::effect(item), None);
@@ -1080,26 +920,23 @@ mod tests {
     }
 
     #[test]
-    fn an_order_pays_more_with_the_cart_and_the_item_in_the_showcase() {
+    fn an_order_pays_more_with_the_cart() {
         let game = Game::new(50, 2, 3);
         let shop = Shop::new(&game.save, &game.items, &game.walker, Pose::CALM);
         let now = shop.save.earnings_with(shop.items, []);
-        assert_eq!(shop.will_earn(None), now + 10);
-        assert_eq!(shop.will_earn(Some(ItemId(2))), now + 15);
+        assert_eq!(shop.will_earn(), now + 10);
         let lacks = [0, 2].map(|i| shop.lacks(&game.items[&ItemId(i)]));
         assert_eq!(lacks, [0, 100]);
     }
 
     #[test]
-    fn each_purchase_flies_and_grows_the_money_once() {
+    fn a_purchase_grows_the_money_once() {
         let mut game = Game::new(100, 0, 1);
         assert_eq!(game.card.pulse(0.0), 1.0);
         let button = game.row_button(0);
         assert!(game.press(button) && game.press(button));
-        assert_eq!(game.card.flights.len(), 2);
         assert!((game.card.pulse(PULSE_S / 2.0) - 1.25).abs() < 0.001);
         assert!((game.card.pulse(PULSE_S) - 1.0).abs() < 0.001);
         assert!(!game.press(button), "he can't pay for a third");
-        assert_eq!(game.card.flights.len(), 2);
     }
 }

@@ -1764,9 +1764,9 @@ fn he_buys_an_item_and_fetches_it_at_the_shop() {
     let mut app = App::start(&dir, &[]);
     app.wait_opened();
     let pid = app.child.id();
-    // The shop's tab, then the first price, under the showcase.
+    // The shop's tab, then the first price.
     click_window(pid, (778, 126));
-    click_window(pid, (750, 257));
+    click_window(pid, (750, 128));
     let bought = save();
     assert_eq!(bought["cart"][0]["item"], 0, "{bought}");
     assert_eq!(bought["money"], 70, "{bought}");

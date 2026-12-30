@@ -23,9 +23,6 @@ All values are in logical pixels at the 800x600 window; Windows' display scale m
 | `DISABLED` | `#e6ebf0` | Disabled buttons |
 | `BAR_TRACK` | `#dde3ea` | The way left in the bar, the time to pick an order and what is left of a sign's condition |
 | `BAR_TRACK_TINT` | `#c4d8f7` | The same on arrival; the ring around the player while an order is made |
-| `WALL` | `#dfeafb` | Behind item pictures and in the showcase |
-| `WALL_GRAY` | `#e1e6ec` | Behind the picture of an item he can't pay for |
-| `WALL_SHADE` | `#a8bfdf` | Shadow of the showcase's stand |
 | `ROW` | `#f3f6fa` | Shop and cart rows, the cards of orders |
 | `ROW_EDGE` | `#d5dde6` | Their lower edge |
 | `SAVINGS_TRACK` | `#cdd5de` | The part of a price he still lacks, the board of a far area's mark and of its sign |
@@ -49,8 +46,8 @@ Noto Sans, bundled in `assets/fonts/` in three weights: Regular, SemiBold and Bo
 
 | Style | Size | Weight | Use |
 |---|---|---|---|
-| Figure | 20 | Bold | The showcase's effect, what an order will pay, an order's pay and the seconds left |
-| Lead | 15 | Bold | The showcase's item name and what an order would pay with it, the seconds left in a small window, the area name on a sign |
+| Figure | 20 | Bold | What an order will pay, an order's pay and the seconds left |
+| Lead | 15 | Bold | The seconds left in a small window, the area name on a sign |
 | Title | 17 | SemiBold (goal name), Bold (money, what an order earned or pays, area names, the side panel's title, "Paused") | Goal name, money, reward, area names, panel title |
 | Body | 13 | Regular; Bold for what an order pays now and an item's effect; SemiBold for button labels, item names and prices, the window title, the selected tab, the route distance, an order's time, "Delivered!" and "2 items received", area names and what orders pay there on a sign, "×1.5" on arrival, and in the Esc menu the title of its settings, the reset question and "Could not reset" | Controls, "near" and "in", route distance and time, debug values, menu rows, the loading screen's error |
 | Caption | 11 | Regular; SemiBold, uppercase with 0.06 em tracking for section headings, plain for small area names and their numbers, an area name too long for its sign, tab badges, "Best", the tags of orders, and shop and restaurant numbers | Section headings, "an order" after an item's effect, FPS and zoom, attribution, the Esc menu's save line (SemiBold when the last save failed), the loading screen's tile count |
@@ -89,7 +86,7 @@ Keyboard actions and values that change all the time (distance, FPS) never anima
 - State changes on the press itself; motion only follows it. A new press continues from the current position.
 - Ease-out (0.23, 1, 0.32, 1), in code `1 - (1 - t)^5`, for things that appear or slide; ease-in-out (0.77, 0, 0.175, 1), in code `8t^4` mirrored, for the camera.
 - Knobs and tabs 150 ms, tooltips fade in over 125 to 200 (150 in code) and go at once, camera 300, the side panel 200 out and 150 back (a press on the way turns it from where it is), arrival up to 1.5 s. Icon toggles change at once. Exits are faster than entries.
-- A purchase is done on the press. Then its picture flies to the Cart tab in 260, and the money and an order's pay grow to 125% and back in 220. Buying an area opens it on the release and the money grows the same way.
+- A purchase is done on the press. Then the money and an order's pay grow to 125% and back in 220. Buying an area opens it on the release and the money grows the same way.
 - The player's face pops when it changes: 200, from 0.75 over 1.12 to 1. "+18 €" rises 8 over his head in 300 and fades in its last 200.
 - Smoke shots show the end of all of it.
 - Loading screen, no fixed delays: its marks show from the first frame and it opens as soon as everything has loaded. The player slides to each new place in 150 and never goes back, and the screen fades out in 200. Its tile count changes at once.
@@ -159,10 +156,9 @@ When he delivers an order or reaches a shop it opens to 72 high in 0.2 s, tinted
 
 **Side panel** (docked right, 276 wide, full height): slides out from the right edge under its tabs, with an awning of white and coloured scallops (`ACCENT` for the shop, `FOOD` for the orders) along its top, a title with its picture, and a close icon button. The map's centre moves to the middle of what it leaves free. In a window under 768 wide it is a Card 248 wide from y 92 to 24 above the bottom, without awning and title. The tab of the page it shows, the close button and Esc close it, the other tab changes the page; the game goes on beside it. While it is out it may cover the Debug button.
 
-**Shop** (a page of the side panel): the tabs Items and Cart ("Cart · 2"), a showcase, a scrolling list, a divider, what an order pays and a footer, the last two the same on both tabs.
-- **Showcase**, on Items in a high enough window: `WALL`, radius 9, up to 132 high, with a larger picture on a lit stand of the item he last pointed at, its name, its effect, and what 1 km would pay with it, or what he still has to save.
-- **Item row**, 40 high and 46 apart, `ROW` with a lower edge of 2: the picture (28 on a `WALL` tile of 34) with a badge "×2" for how many he owns, the name, under it the effect ("+5 € an order"), and a price button. The picture of one he can't pay for is gray. A long name goes on beside the effect.
-- **Cart row**, 48 high and 54 apart: one unit with a picture of 36, the price paid and a close icon button that refunds it.
+**Shop** (a page of the side panel): the tabs Items and Cart ("Cart · 2"), a scrolling list, a divider, what an order pays and a footer, the last two the same on both tabs.
+- **Item row**, 40 high and 46 apart, `ROW` with a lower edge of 2, no picture: the name 12 in with a badge "×2" 6 after it for how many he owns, under it the effect ("+5 € an order"), and a price button. A long name goes on beside the effect.
+- **Cart row**, as high and as far apart: one unit with its name and effect, the price paid and a close icon button that refunds it.
 - **What an order pays**: the player's face (26), "1 km order pays" and the amount. When the cart changes it: today's amount, an arrow and the new one.
 - The footer is "Go to shop after this order", or "Go to shop now" when he has none (Primary, disabled with an empty cart); "Shop is next" and Cancel once the trip is queued; "On the way to the shop"; or "No shop in the open areas yet".
 
@@ -175,7 +171,7 @@ When he delivers an order or reaches a shop it opens to 72 high in 0.2 s, tinted
 
 ## Pictures and the player's face
 
-Item pictures, the coins, the padlocks, the shops, restaurants, clients and the faces are colour PNGs in `assets/items`, `assets/ui` and `assets/faces`, with their SVGs. `src/art.rs` picks an item's picture by a word in its name; anything else gets the parcel.
+The coins, the padlocks, the shops, restaurants, clients and the faces are colour PNGs in `assets/ui` and `assets/faces`, with their SVGs.
 
 The player's face shows what happens to him, on the map and beside what an order pays. The highest rank wins; one of the same rank replaces the one shown, a lower one is dropped.
 

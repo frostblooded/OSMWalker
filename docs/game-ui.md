@@ -14,7 +14,7 @@ Why the first look reads as a web app: white cards with hairline edges and soft 
 - **One signature colour.** Persona 3 was teal, 4 yellow, 5 crimson; the interface was then chosen against that colour, with text in black and white and flat fills [1]. Pick the colour against the map it lies on.
 - **A clear button language.** Everything that can be pressed looks alike, and like a button [4]. Depth, a rim, or a thick edge that sinks on the press gives it weight. About eight colours in all, each with one meaning [4].
 - **Big where it matters.** If a value matters, blow it up instead of putting it in a corner [4]. Money, the reward and the distance left deserve display type; a caption size for them says "settings page".
-- **Pictures before words.** Symbols and item pictures instead of labels, where they are clear [4]. A shop item needs a picture of the thing.
+- **Pictures before words.** Symbols instead of labels, where they are clear [4]. Shop items are the exception: a plain list without pictures, as the user asked.
 - **Everything answers.** Each press is seen at once, and motion shows cause: coins fly to the wallet, a stamp lands on the ticket. The menu opens without lag [1]. See "Motion and effects" in `docs/game-visuals.md` for how much and how long.
 - **A display typeface** for names and numbers, with a readable one for running text. Both need Cyrillic with the Bulgarian street names, a licence that allows bundling (OFL), and digits that don't jump.
 - **A voice.** Short words in the game's own tone ("Delivered!", "Next stop") instead of system messages.

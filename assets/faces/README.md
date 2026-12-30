@@ -7,7 +7,7 @@ the sleeping one.
 - Drawn in full colour with mipmaps. The canvas sizes halve down to the sizes the game draws, which
   keeps small ones sharp: keep the size when you add one.
 
-The same holds for `assets/items` and `assets/ui`.
+The same holds for `assets/ui`.
 
 ## Regenerating
 

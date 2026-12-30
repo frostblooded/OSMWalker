@@ -291,7 +291,7 @@ impl Review {
                 "orders_hover" => vec2(600.0, 320.0),
                 "orders_tab_tip" => vec2(778.0, 182.0),
                 // On the first price he can't afford, at 800x600.
-                "shop_tip" => vec2(750.0, 348.0),
+                "shop_tip" => vec2(750.0, 220.0),
                 // On the bar's menu button, at 800x600.
                 "shop_bar_tip" => vec2(488.0, 36.0),
                 "shop_tab_tip" | "shop_tab_down" => vec2(778.0, 126.0),
