@@ -1310,7 +1310,7 @@ fn finds_a_route(walker: &mut Walker, graph: &mut StreetGraph, world: &World) ->
     for _ in 0..20 {
         match walker.state {
             State::Walking { .. } => return true,
-            State::Idle => return false,
+            State::Idle | State::Wandering { .. } => return false,
             State::Searching { .. } => frame(walker, graph, world, 0.0, None),
         }
     }

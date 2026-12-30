@@ -1743,6 +1743,7 @@ pub mod tests {
             "No restaurants here yet",
             "Pick an order",
             "Auto-pick in",
+            "Take your time",
             "Making the order",
             "Ready in",
             "Picking up",

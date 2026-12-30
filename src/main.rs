@@ -347,7 +347,7 @@ async fn play() {
         side_panel.show_orders(true, OFF_WINDOW, f64::NEG_INFINITY);
     }
     // Where a saved player stood, was going, and how far he had got. A goal that is neither a shop
-    // nor from his order is from before there were orders.
+    // nor from his order is where he wandered to, or from before there were orders.
     let resume = save.as_ref().and_then(|file| {
         let save = &file.save;
         let known = save.trip == Trip::Going || save.goal == orders.target();
@@ -679,6 +679,7 @@ async fn play() {
             _ => None,
         };
         let order_layout = order_card::layout(side.panel, side.wide);
+        let mut untimed = false;
         if let (Some(file), Some(walker)) = (&save, &walker)
             && page == Some(Page::Orders)
             && !masked
@@ -690,7 +691,10 @@ async fn play() {
                 pressed,
             };
             if let Some(offer) = order_card.input(&order_layout, &view, input, &measure) {
-                orders.take(offer);
+                untimed = orders.untime();
+                if pressed {
+                    orders.take(offer);
+                }
             }
         }
         match done {
@@ -796,7 +800,7 @@ async fn play() {
             graph.add_cell(cell);
         });
 
-        let mut save_now = action == Some(menu::Action::Save) || changed;
+        let mut save_now = action == Some(menu::Action::Save) || changed || untimed;
         let failed = |tile: &TileId| matches!(tiles.get(tile), Some(TileState::Failed));
         // Once: after a failed try only Retry gives another.
         if walker.is_none()
@@ -813,6 +817,12 @@ async fn play() {
                         .as_ref()
                         .map_or_else(Default::default, |file| file.save.trip);
                     found.set_shops(shops, trip);
+                    if let Some(to) = save.as_ref().and_then(|file| file.save.goal)
+                        && found.goal().is_none()
+                        && orders.wanders().is_some()
+                    {
+                        found.wander_on(&graph, to);
+                    }
                     view.center = found.position();
                     save_now = true;
                     walker = Some(*found);
@@ -867,6 +877,10 @@ async fn play() {
                     job.pose(&mut orders, walker, (&graph, shops));
                 }
                 walker.has_order = orders.taken().is_some();
+                // In a shot of a review page he stays where it needs him.
+                walker.wanders = orders
+                    .wanders()
+                    .filter(|_| save.is_some() && review.is_none());
                 let goal = walker.goal();
                 let mut delivered = None;
                 let fetch = walker.update(
@@ -922,6 +936,7 @@ async fn play() {
                     #[cfg(not(debug_assertions))]
                     let may_open = true;
                     side_panel.show_orders(may_open, mouse.into(), now);
+                    order_card = OrderCard::default();
                 } else if was_choosing && !choosing {
                     side_panel.orders_over(mouse.into(), now);
                 }

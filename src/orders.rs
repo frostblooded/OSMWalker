@@ -1,8 +1,10 @@
 //! The orders he delivers. When he is free, `OFFERS` of them come at once after a random wait; he
-//! picks one within `CHOOSE_S`, or the best one is taken for him. Then he walks to its restaurant,
+//! picks one within `CHOOSE_S`, or the best one is taken for him; once he points at one he has all
+//! the time he wants. Then he walks to its restaurant,
 //! waits there for it, and carries it to the client. `Scout` makes the next offers up during the
 //! wait: a random restaurant and client each, and the real route between them, which is what he is
-//! paid for. `walker` does the walking.
+//! paid for. He wanders during the wait and stops when it is over, so that the ways to the
+//! restaurants are measured from where he stands. `walker` does the walking.
 
 use std::collections::{HashMap, HashSet};
 
@@ -29,7 +31,7 @@ const WAIT_S: (f64, f64) = (10.0, 60.0);
 /// Seconds an order takes at the restaurant.
 const COOK_S: (f64, f64) = (0.0, 30.0);
 /// How far from its restaurant a client may be, in a straight line.
-const CLIENT_RADIUS_M: f64 = 2000.0;
+const CLIENT_M: std::ops::RangeInclusive<f64> = 200.0..=3000.0;
 /// Orders come from this many of the restaurants nearest to him.
 const NEAREST: usize = 5;
 /// How many nodes the search for a client follows in a frame, about 5 ms in debug builds.
@@ -65,7 +67,8 @@ pub enum Stage {
     },
     Choosing {
         offers: Vec<Order>,
-        left: f64,
+        /// None once he has pointed at one: then none is taken for him.
+        left: Option<f64>,
     },
     /// On the way to the restaurant, or first to a shop when he was going there.
     Fetching(Order),
@@ -142,12 +145,30 @@ impl Orders {
             .fold(0, |best, i| if rates[i] >= rates[best] { i } else { best })
     }
 
+    /// He points at an offer, so he is there to pick one himself. True when that ends the countdown.
+    pub fn untime(&mut self) -> bool {
+        match &mut self.stage {
+            Stage::Choosing { left, .. } => left.take().is_some(),
+            _ => false,
+        }
+    }
+
     /// He takes offer `index`; the others are gone.
     pub fn take(&mut self, index: usize) {
         if let Stage::Choosing { offers, .. } = &mut self.stage {
             self.stage = Stage::Fetching(offers.swap_remove(index));
             self.routes.clear();
         }
+    }
+
+    /// The random numbers he wanders by, while there is nothing else to do: None once orders are
+    /// about to come.
+    pub fn wanders(&self) -> Option<fn() -> u32> {
+        let waits = match self.stage {
+            Stage::Waiting { left } => left > 0.0 || self.scout.found.len() < OFFERS,
+            _ => false,
+        };
+        waits.then_some(self.random)
     }
 
     /// How `walker` calls a node of the orders in `stage`.
@@ -178,15 +199,20 @@ impl Orders {
                     // Tiles that failed may load now.
                     self.scout = Scout::default();
                     *left = between(self.random, WAIT_S);
-                } else if *left == 0.0 && ready {
-                    let (offers, routes) =
-                        std::mem::take(&mut self.scout).found.into_iter().unzip();
+                } else if *left == 0.0
+                    && ready
+                    && self.scout.measure((graph, walker), &state, &mut fetch)
+                {
+                    let found = std::mem::take(&mut self.scout).found.into_iter();
+                    let (offers, routes) = found.map(|found| (found.order, found.routes)).unzip();
                     self.routes = routes;
-                    let left = CHOOSE_S;
+                    let left = Some(CHOOSE_S);
                     self.stage = Stage::Choosing { offers, left };
                 }
             }
-            Stage::Choosing { left, .. } => {
+            Stage::Choosing {
+                left: Some(left), ..
+            } => {
                 *left -= dt;
                 if *left <= 0.0 {
                     self.take(self.best(pay));
@@ -198,7 +224,7 @@ impl Orders {
                     self.stage = Stage::Delivering(order.clone());
                 }
             }
-            Stage::Fetching(_) | Stage::Delivering(_) => {}
+            Stage::Choosing { left: None, .. } | Stage::Fetching(_) | Stage::Delivering(_) => {}
         }
         self.name_nodes(graph, &walker.locks);
         fetch
@@ -292,9 +318,11 @@ pub fn open_restaurants<'a>(
 /// Makes up the next offers over many frames, as it may have to load tiles.
 #[derive(Default)]
 struct Scout {
-    /// Where he will be when he takes one. A change starts it over.
+    /// Where he was when it started, or the shop he is going to. Another shop starts it over.
     from: Option<(f64, f64)>,
-    found: Vec<(Order, Routes)>,
+    found: Vec<Found>,
+    /// The search of `measure`, and where it starts.
+    way: Option<((f64, f64), Loader, Run)>,
     task: Option<Task>,
     /// The tiles requested to find the streets near a restaurant.
     asked: HashSet<TileId>,
@@ -302,6 +330,13 @@ struct Scout {
     useless: HashSet<PlaceId>,
     /// No open restaurant is left to try.
     stuck: bool,
+}
+
+struct Found {
+    order: Order,
+    routes: Routes,
+    /// Where the first of `routes` starts.
+    from: (f64, f64),
 }
 
 /// One offer in the making.
@@ -326,16 +361,16 @@ enum Tried {
 }
 
 /// The search for the way from `from` to `to`, exactly as the walker does it.
-fn leg(from: (f64, f64), to: NodeId) -> Option<(Loader, Run)> {
+fn leg(from: (f64, f64), to: NodeId) -> (Loader, Run) {
     let settings = PathSettings {
         snap_m: SNAP_M,
         filter: filter(),
         tile_limit: TILE_LIMIT,
     };
-    Some((
+    (
         Loader::new(settings, [from, node_world(to)]),
         Run::default(),
-    ))
+    )
 }
 
 impl Scout {
@@ -347,14 +382,18 @@ impl Scout {
         random: fn() -> u32,
         fetch: &mut Vec<TileId>,
     ) -> bool {
-        // On a trip to a shop he starts from there.
-        let from = walker.goal().map_or_else(|| walker.position(), node_world);
-        if self.from != Some(from) {
-            *self = Scout {
-                from: Some(from),
-                ..Scout::default()
-            };
-        }
+        let shop = walker.goal().map(node_world);
+        let from = match self.from {
+            Some(from) if shop.is_none_or(|shop| shop == from) => from,
+            _ => {
+                let from = starts_from(walker);
+                *self = Scout {
+                    from: Some(from),
+                    ..Scout::default()
+                };
+                from
+            }
+        };
         if self.found.len() == OFFERS {
             return true;
         }
@@ -383,12 +422,58 @@ impl Scout {
         let place = (graph, &*walker.locks, from);
         match task.step(place, state, random, (&mut self.asked, fetch)) {
             Tried::Busy => return false,
-            Tried::Found(order, routes) => self.found.push((order, routes)),
+            Tried::Found(order, routes) => self.found.push(Found {
+                order,
+                routes,
+                from,
+            }),
             Tried::Useless => drop(self.useless.insert(task.restaurant.0)),
         }
         self.task = None;
         self.found.len() == OFFERS
     }
+
+    /// Searches the ways to the restaurants again from where he stands now that he has stopped
+    /// wandering. True once they all start there; with no way it is stuck.
+    fn measure(
+        &mut self,
+        (graph, walker): (&StreetGraph, &Walker),
+        state: &impl Fn(TileId) -> CellState,
+        fetch: &mut Vec<TileId>,
+    ) -> bool {
+        let here = starts_from(walker);
+        let Some(found) = self.found.iter_mut().find(|found| found.from != here) else {
+            return true;
+        };
+        let way = self.way.take().filter(|(from, ..)| *from == here);
+        let (_, mut loader, mut run) = way.unwrap_or_else(|| {
+            let (loader, run) = leg(here, found.order.pickup);
+            (here, loader, run)
+        });
+        let closed = |n| walker.locks.is_closed(n);
+        let step = loader.step_avoiding(graph, state, &mut run, &closed);
+        if step != Step::Done {
+            if let Step::Fetch(tiles) = step {
+                fetch.extend(tiles);
+            }
+            self.way = Some((here, loader, run));
+            return false;
+        }
+        match run.path.take().filter(|path| path.stop == Stop::Arrived) {
+            Some(path) => {
+                found.order.to_pickup_m = path.length_m;
+                found.routes[0] = path.points;
+                found.from = here;
+            }
+            None => self.stuck = true,
+        }
+        false
+    }
+}
+
+/// Where he will set off to a restaurant from: on a trip to a shop he starts from there.
+fn starts_from(walker: &Walker) -> (f64, f64) {
+    walker.goal().map_or_else(|| walker.position(), node_world)
 }
 
 impl Task {
@@ -435,14 +520,14 @@ impl Task {
         }
         let world = self.restaurant.1;
         let Some((pickup, _)) = self.pickup else {
-            if cells_load(world, CLIENT_RADIUS_M, state, asked, fetch) {
+            if cells_load(world, *CLIENT_M.end(), state, asked, fetch) {
                 return Tried::Busy;
             }
             let Some(node) = node_at(graph, world, locks) else {
                 return Tried::Useless;
             };
             self.client = node;
-            self.leg = leg(from, node);
+            self.leg = Some(leg(from, node));
             return Tried::Busy;
         };
         if self.clients.is_empty() {
@@ -450,15 +535,15 @@ impl Task {
             else {
                 return Tried::Busy;
             };
-            let near = |n| distance_m(node_world(n), world) <= CLIENT_RADIUS_M;
-            nodes.retain(|&n| n != pickup && near(n));
+            let away = |n| distance_m(node_world(n), world);
+            nodes.retain(|&n| n != pickup && CLIENT_M.contains(&away(n)));
             if nodes.is_empty() {
                 return Tried::Useless;
             }
             self.clients = nodes;
         }
         self.client = self.clients[random() as usize % self.clients.len()];
-        self.leg = leg(node_world(pickup), self.client);
+        self.leg = Some(leg(node_world(pickup), self.client));
         Tried::Busy
     }
 }
@@ -518,7 +603,10 @@ pub fn parse_stage(json: &Value) -> Option<Stage> {
             let offers: Vec<Order> = offers.collect::<Option<_>>()?;
             Stage::Choosing {
                 offers: Some(offers).filter(|offers| offers.len() == OFFERS)?,
-                left: seconds("left", CHOOSE_S)?,
+                left: match json.get("left")? {
+                    Value::Null => None,
+                    _ => Some(seconds("left", CHOOSE_S)?),
+                },
             }
         }
         "fetching" => Stage::Fetching(order(&json["order"])?),
@@ -635,6 +723,7 @@ mod tests {
             let world = (&self.graph, &self.walker, &self.restaurants);
             self.orders.step(world, loaded, dt, pay);
             self.walker.has_order = self.orders.taken().is_some();
+            self.walker.wanders = self.orders.wanders();
             let goal = self.walker.goal();
             self.walker.update(&self.graph, loaded, dt, |_, at| {
                 let (next, delivered) = self.orders.next_goal(at, goal);
@@ -659,7 +748,10 @@ mod tests {
     fn three_orders_come_at_once_and_the_best_is_taken_after_ten_seconds() {
         let mut game = Game::new(restaurants(&[at(10), at(30)]));
         for _ in 0..10 {
+            let from = game.walker.position();
             let waited = game.until(0.1, |game| !game.orders.offers().is_empty());
+            assert_ne!(game.walker.position(), from, "he wandered");
+            let stands = game.walker.position();
             assert!((9.9..61.0).contains(&waited), "{waited} s");
             let offers = game.orders.offers().to_vec();
             assert_eq!((offers.len(), game.orders.routes.len()), (OFFERS, OFFERS));
@@ -667,7 +759,9 @@ mod tests {
                 // Along this street the way is the distance.
                 let far = |a, b| distance_m(node_world(a), node_world(b));
                 assert!((order.paid_m - far(order.pickup, order.client)).abs() < 0.1);
-                assert!((order.to_pickup_m - far(game.walker.at, order.pickup)).abs() < 0.1);
+                let to_pickup = distance_m(game.walker.position(), node_world(order.pickup));
+                assert!((order.to_pickup_m - to_pickup).abs() < 0.1);
+                assert!(CLIENT_M.contains(&far(order.pickup, order.client)));
                 assert_eq!(on.first(), Some(&node_world(order.pickup)));
                 assert_eq!(on.last(), Some(&node_world(order.client)));
                 assert_eq!(to.last(), Some(&node_world(order.pickup)));
@@ -678,6 +772,7 @@ mod tests {
             let chose = game.until(0.1, |game| game.orders.taken().is_some());
             assert!((chose - CHOOSE_S).abs() < 0.2, "{chose} s");
             let taken = game.orders.taken().unwrap().clone();
+            assert_eq!(game.walker.position(), stands, "he waits for the pick");
             assert_eq!(rate(&taken), best);
 
             let is_cooking = |game: &Game| matches!(game.orders.stage, Stage::Cooking { .. });
@@ -697,6 +792,26 @@ mod tests {
             assert_eq!(std::mem::take(&mut game.delivered), [taken]);
             assert!(matches!(game.orders.stage, Stage::Waiting { .. }));
             assert!(matches!(game.walker.state, State::Idle));
+        }
+    }
+
+    #[test]
+    fn once_he_points_at_an_order_none_is_taken_for_him() {
+        let mut game = Game::new(restaurants(&[at(10)]));
+        for _ in 0..2 {
+            // The next orders have their time again.
+            game.until(1.0, |game| !game.orders.offers().is_empty());
+            assert!(matches!(
+                game.orders.stage,
+                Stage::Choosing { left: Some(_), .. }
+            ));
+            assert!(game.orders.untime() && !game.orders.untime());
+            for _ in 0..100 {
+                game.frame(1.0);
+            }
+            assert_eq!(game.orders.offers().len(), OFFERS);
+            game.orders.take(1);
+            game.until(1.0, |game| game.orders.taken().is_none());
         }
     }
 
@@ -788,7 +903,11 @@ mod tests {
             Stage::Waiting { left: 12.5 },
             Stage::Choosing {
                 offers: vec![order(0), order(1), order(2)],
-                left: 0.0,
+                left: Some(0.0),
+            },
+            Stage::Choosing {
+                offers: vec![order(0), order(1), order(2)],
+                left: None,
             },
             Stage::Fetching(order(0)),
             Stage::Cooking {

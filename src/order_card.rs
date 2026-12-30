@@ -1,4 +1,4 @@
-//! The orders page of the side panel: the orders he can pick from and the time he has for it, or the
+//! The orders page of the side panel: the orders he can pick from and the time he has for it, if any, or the
 //! one he has taken. The game goes on beside it.
 
 use macroquad::prelude::*;
@@ -98,7 +98,7 @@ pub enum View {
     Offers {
         offers: Vec<Offer>,
         best: usize,
-        left: f64,
+        left: Option<f64>,
     },
     /// The order he has taken, what he does with it, and the seconds that still takes, if known.
     Taken(Offer, &'static str, Option<f64>),
@@ -183,7 +183,8 @@ pub fn time_bar(r: Rect, left: f64) {
 /// One frame of the page.
 #[derive(Default)]
 struct Shown {
-    taken: Option<usize>,
+    /// The offer under the mouse.
+    pointed: Option<usize>,
     tip: Option<Tip>,
 }
 
@@ -199,7 +200,7 @@ impl OrderCard {
         self.pointed.unwrap_or(best)
     }
 
-    /// Takes this frame's press; returns the offer whose card he pressed.
+    /// Takes this frame's mouse; returns the offer whose card it is on. A press there takes it.
     pub fn input(
         &mut self,
         l: &Layout,
@@ -207,7 +208,7 @@ impl OrderCard {
         input: Input,
         measure: Measure,
     ) -> Option<usize> {
-        self.show(l, view, input, None, measure).taken
+        self.show(l, view, input, None, measure).pointed
     }
 
     /// Draws the page; returns the tooltip under the mouse.
@@ -242,13 +243,15 @@ impl OrderCard {
             View::Offers { offers, best, left } => {
                 if let Some(i) = (0..offers.len()).find(|&i| column.hovered(l.card(i))) {
                     self.pointed = Some(i);
-                    shown.taken = input.pressed.then_some(i);
+                    shown.pointed = Some(i);
                 }
                 if let Some(font) = font {
-                    let label = ("Auto-pick in", ui::body(style::TEXT_MUTED));
-                    draw_status(font, l, label, Some(*left));
-                    let (x, y) = (l.panel.x + PAD, l.panel.y + l.bar);
-                    time_bar(Rect::new(x, y, l.status_w, 6.0), *left);
+                    let label = left.map_or("Take your time", |_| "Auto-pick in");
+                    draw_status(font, l, (label, ui::body(style::TEXT_MUTED)), *left);
+                    if let Some(left) = left {
+                        let (x, y) = (l.panel.x + PAD, l.panel.y + l.bar);
+                        time_bar(Rect::new(x, y, l.status_w, 6.0), *left);
+                    }
                 }
                 for (i, offer) in offers.iter().enumerate() {
                     let ringed = i == self.shown(*best);
@@ -385,7 +388,7 @@ mod tests {
         View::Offers {
             offers: vec![offer; 3],
             best: 1,
-            left: 7.2,
+            left: Some(7.2),
         }
     }
 
@@ -410,25 +413,26 @@ mod tests {
     }
 
     #[test]
-    fn a_press_anywhere_on_a_card_picks_and_pointing_shows_the_way() {
+    fn anywhere_on_a_card_points_at_it_and_shows_the_way() {
         for screen in SCREENS {
             let (l, view) = (at(screen), offers());
             let mut card = OrderCard::default();
-            let mut press = |at: Vec2, pressed| {
-                let input = Input { mouse: at, pressed };
-                let taken = card.input(&l, &view, input, &noto_measure);
-                (taken, card.shown(1))
+            let mut point = |mouse: Vec2| {
+                let input = Input {
+                    mouse,
+                    pressed: false,
+                };
+                let pointed = card.input(&l, &view, input, &noto_measure);
+                (pointed, card.shown(1))
             };
-            assert_eq!(press(vec2(1.0, 1.0), true), (None, 1));
+            assert_eq!(point(vec2(1.0, 1.0)), (None, 1));
             for i in [2, 0] {
                 let r = l.card(i);
-                assert_eq!(press(r.point() + vec2(20.0, 5.0), false), (None, i));
-                assert_eq!(press(r.point() + vec2(20.0, 5.0), true), (Some(i), i));
+                assert_eq!(point(r.point() + vec2(20.0, 5.0)), (Some(i), i));
                 let take = vec2(r.right() - 20.0, r.y + l.take + 14.0);
-                assert_eq!(press(take, false), (None, i));
-                assert_eq!(press(take, true), (Some(i), i));
+                assert_eq!(point(take), (Some(i), i));
                 // It stays when the mouse leaves.
-                assert_eq!(press(vec2(1.0, 1.0), true), (None, i));
+                assert_eq!(point(vec2(1.0, 1.0)), (None, i));
             }
             let none = View::Empty(NONE_YET);
             card.input(&l, &none, ui::NO_INPUT, &noto_measure);

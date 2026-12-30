@@ -1813,6 +1813,15 @@ fn he_takes_an_order_and_fetches_it_at_the_restaurant() {
 
     let mut app = App::start(&dir, &[]);
     app.wait_opened();
+    // Pointing at a card ends the countdown.
+    post_to_window(app.child.id(), &[Input::Move((600, 232))]);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !read_json(&path)["order"]["left"].is_null() {
+        assert!(std::time::Instant::now() < deadline, "still timed");
+        app.assert_running();
+        poll_again();
+    }
+    assert_eq!(read_json(&path)["order"]["stage"], "choosing");
     click_window(app.child.id(), (600, 232));
     let taken = read_json(&path)["order"].clone();
     // The app may already have moved on, as the restaurant is where he stands.
@@ -1828,6 +1837,39 @@ fn he_takes_an_order_and_fetches_it_at_the_restaurant() {
     }
     assert_eq!(now["stage"], "delivering", "{now}");
     assert_eq!(now["order"]["client"], client, "{now}");
+}
+
+/// While he waits for orders he walks about on his own, at half speed.
+#[test]
+fn he_wanders_while_he_waits_for_orders() {
+    if !window_tests_enabled() {
+        return;
+    }
+    use osm_walker::walker::SPEED_MPS;
+
+    let dir = seeded_dir("wander");
+    let (start, _) = seed_order(&dir, 200.0);
+    let path = dir.join("save.json");
+    let mut seed = read_json(&path);
+    seed["goal"] = serde_json::Value::Null;
+    seed["order"] = serde_json::json!({ "stage": "waiting", "left": 60.0 });
+    std::fs::write(&path, seed.to_string()).unwrap();
+
+    let started = std::time::Instant::now();
+    let app = App::start(&dir, &[]);
+    app.wait_opened();
+    let_it_run(2);
+    assert_eq!(app.close().code(), Some(0));
+    let walked_at_most = started.elapsed().as_secs_f64() * SPEED_MPS / 2.0;
+
+    let now = read_json(&path);
+    assert_eq!(now["order"]["stage"], "waiting", "{now}");
+    let at = |i: usize| now["position"][i].as_f64().unwrap();
+    let walked = metres(start, (at(0), at(1)));
+    assert!(
+        (0.1..=walked_at_most).contains(&walked),
+        "{walked} m from where he started, at most {walked_at_most} m to walk"
+    );
 }
 
 /// The middle of the price button of `sale_game`'s sign while the map stands where he starts.

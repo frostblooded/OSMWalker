@@ -38,6 +38,7 @@ const BUTTON: Vec2 = vec2(32.0, 31.0);
 const WAY_MARK: f32 = 10.0;
 /// From the end of the way back to the middle of the client's picture.
 const CLIENT_X: f32 = 9.0;
+const PICK: &str = "Pick an order";
 /// With no orders; the second one where the first doesn't fit.
 const WAITING: [&str; 2] = ["Waiting for orders…", "Waiting…"];
 const NO_RESTAURANTS: [&str; 2] = ["No restaurants here yet", "No restaurants"];
@@ -134,8 +135,8 @@ impl Figures {
 pub enum Way {
     #[default]
     Empty,
-    /// The seconds left to pick an order.
-    Pick(f64),
+    /// The seconds left to pick an order; with None there is no line.
+    Pick(Option<f64>),
     /// The share of the way to a shop behind him, 0 to 1.
     Shop(f64),
     /// The same of the way to the restaurant, which is in the middle, and on to the client.
@@ -176,7 +177,16 @@ pub fn text(walker: &Walker, orders: &Orders, has_restaurant: bool) -> PanelText
     };
     match &orders.stage {
         Stage::Choosing { left, .. } => {
-            doing("Pick an order", "Auto-pick in ", *left, Way::Pick(*left))
+            let way = Way::Pick(*left);
+            match left {
+                Some(left) => doing(PICK, "Auto-pick in ", *left, way),
+                None => PanelText {
+                    word: "",
+                    goal: Ok(PICK.to_string()),
+                    figures: Figures::None,
+                    way,
+                },
+            }
         }
         _ if walker.trip() == Trip::Going => {
             route(walker.goal_name(), Way::Shop(walker.progress()))
@@ -646,7 +656,8 @@ fn draw_way(l: &BarLayout, g: GoalColumn, way: Way, held: bool, (open, pose): (f
     // Where the line is filled to, and where his face is.
     let (filled, at) = match way {
         Way::Empty => (r.w * done, None),
-        Way::Pick(left) if !held => return time_bar(r, left),
+        Way::Pick(Some(left)) if !held => return time_bar(r, left),
+        Way::Pick(None) if !held => return,
         Way::Pick(_) => (r.w, None),
         Way::Shop(share) => {
             let x = r.w * (share as f32).max(done);
@@ -704,7 +715,13 @@ fn draw_goal(
     (held, arrived): (bool, Option<Arrived>),
     (open, pose): (f32, Pose),
 ) {
-    let first = l.bar.y + if l.two_rows { 22.0 } else { 23.0 };
+    let first = l.bar.y
+        + match t.way {
+            // Alone, on the money's line.
+            Way::Pick(None) if !held => 30.0,
+            _ if l.two_rows => 22.0,
+            _ => 23.0,
+        };
     let (y, second) = (l.bar.y, l.bar.y + 61.0);
     let line = pixel::round_rect(Rect::new(g.left - 13.0, y + 12.0, 1.0, 24.0));
     let hairline = hex(style::HAIRLINE);
@@ -1291,12 +1308,18 @@ mod tests {
 
         let choosing = Stage::Choosing {
             offers: vec![order.clone(); 3],
-            left: 7.4,
+            left: Some(7.4),
         };
         let t = shown(choosing, &walker);
         let left = Figures::Countdown("Auto-pick in ", "8 s".to_string());
         assert_eq!((t.goal, t.figures), (Ok("Pick an order".to_string()), left));
-        assert_eq!(t.way, Way::Pick(7.4));
+        assert_eq!(t.way, Way::Pick(Some(7.4)));
+        let untimed = Stage::Choosing {
+            offers: vec![order.clone(); 3],
+            left: None,
+        };
+        let t = shown(untimed, &walker);
+        assert_eq!((t.figures, t.way), (Figures::None, Way::Pick(None)));
 
         let mut want = PanelText {
             word: "",

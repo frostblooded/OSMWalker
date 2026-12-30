@@ -109,7 +109,9 @@ impl Job {
         let Stage::Choosing { offers, left } = &mut orders.stage else {
             return;
         };
-        *left = 8.0;
+        if let Some(left) = left {
+            *left = 8.0;
+        }
         let order = offers[0].clone();
         let mut at_pickup = |order: &Order| {
             let mut there = Walker::new(order.pickup);

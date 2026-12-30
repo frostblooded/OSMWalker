@@ -1,6 +1,7 @@
 //! The player walking on his own: he gets a goal (from `orders`), finds a route there (loading the
 //! z14 tiles the search stops at, like the debug Pathfind), walks it at `SPEED_MPS`, and on arrival
 //! gets the next goal, or goes to the nearest shop when a trip there is queued and he has no order.
+//! While he waits for orders he wanders: he takes a random street at every crossing, at half speed.
 //! Rail edges are never walked.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -17,6 +18,7 @@ use crate::{TileId, world_lat_lon};
 
 /// Walking pace in real life (1.4 m/s) times 5: the game runs about five times faster.
 pub const SPEED_MPS: f64 = 1.4 * 5.0;
+const WANDER_MPS: f64 = SPEED_MPS / 2.0;
 /// He starts on a node or a saved point of an edge and ends on a node, so the snaps only need to
 /// find the edges right there.
 pub const SNAP_M: f64 = 1.0;
@@ -157,6 +159,8 @@ pub fn node_at(graph: &StreetGraph, world: (f64, f64), locks: &Locks) -> Option<
 pub enum State {
     /// No goal he can reach yet.
     Idle,
+    /// No goal, on the edge from `at` to `to`; `stands` moves along it.
+    Wandering { to: NodeId },
     /// Standing still while the route to the goal is searched and its tiles load.
     Searching {
         goal: Goal,
@@ -234,8 +238,8 @@ pub struct GoalName {
 pub struct Walker {
     /// The node he last stood on; after `resume` the one nearest to him.
     pub at: NodeId,
-    /// Where he stands when not walking, as a world fraction: on `at`, or after `resume` anywhere
-    /// on an edge until his first arrival.
+    /// Where he is when not walking to a goal, as a world fraction: on `at`, or after `resume` or
+    /// wandering anywhere on an edge of it.
     stands: (f64, f64),
     pub state: State,
     /// Most tiles one goal's search may request.
@@ -248,6 +252,8 @@ pub struct Walker {
     tries: Option<Tries>,
     /// He has an order, which comes before a queued trip.
     pub has_order: bool,
+    /// The random numbers he wanders by while he has no goal; None while he stands still then.
+    pub wanders: Option<fn() -> u32>,
     /// The areas still closed to his goals and routes, the goals he has reached and what he bought.
     pub locks: Rc<Locks>,
 }
@@ -255,7 +261,7 @@ pub struct Walker {
 impl State {
     fn goal(&self) -> Option<&Goal> {
         match self {
-            State::Idle => None,
+            State::Idle | State::Wandering { .. } => None,
             State::Searching { goal, .. } | State::Walking { goal, .. } => Some(goal),
         }
     }
@@ -264,6 +270,7 @@ impl State {
 /// What a save keeps of a `Walker`; `resume`, `set_locks` and `set_shops` take it back.
 pub struct Kept {
     pub position: (f64, f64),
+    /// While he wanders the node he is walking to, for `wander_on`.
     pub goal: Option<NodeId>,
     pub progress: f64,
     pub goals: u64,
@@ -291,6 +298,7 @@ impl Walker {
             tries: _,
             // From the saved order.
             has_order: _,
+            wanders: _,
         } = self;
         let node = |goal: &Goal| {
             let Goal {
@@ -307,7 +315,10 @@ impl Walker {
         };
         Kept {
             position: self.position(),
-            goal: self.state.goal().map(node),
+            goal: match self.state {
+                State::Wandering { to } => Some(to),
+                _ => self.state.goal().map(node),
+            },
             progress: self.progress(),
             goals: locks.goals(),
             bought_areas: locks.bought().clone(),
@@ -325,6 +336,7 @@ impl Walker {
             shops: Vec::new(),
             tries: None,
             has_order: false,
+            wanders: None,
             locks: Rc::default(),
         }
     }
@@ -420,6 +432,59 @@ impl Walker {
         Some(walker)
     }
 
+    /// After `resume`, goes on wandering to `to` when that is an end of the edge he stands on.
+    pub fn wander_on(&mut self, graph: &StreetGraph, to: NodeId) {
+        if let Some((a, b)) = snap(graph, self.stands, &filter(), SNAP_M).map(|snap| snap.edge)
+            && (a == to || b == to)
+        {
+            self.at = if a == to { b } else { a };
+            self.state = State::Wandering { to };
+        }
+    }
+
+    /// Wanders `m` metres on, first to `to` when he was on the way there.
+    fn wander(&mut self, graph: &StreetGraph, random: fn() -> u32, mut m: f64, to: Option<NodeId>) {
+        let mut next = to.or_else(|| {
+            if self.stands == node_world(self.at) {
+                self.turn(graph, random, None)
+            } else {
+                Some(self.at)
+            }
+        });
+        while let Some(to) = next {
+            let (from, end) = (self.stands, node_world(to));
+            let left = distance_m(from, end);
+            if m < left {
+                self.stands = point_along(&[from, end], m).0;
+                self.state = State::Wandering { to };
+                return;
+            }
+            m -= left;
+            self.stands = end;
+            let came_from = std::mem::replace(&mut self.at, to);
+            next = self.turn(graph, random, Some(came_from));
+        }
+    }
+
+    /// A random neighbour of `at` he may walk to; he turns back only at a dead end.
+    fn turn(
+        &self,
+        graph: &StreetGraph,
+        random: fn() -> u32,
+        came_from: Option<NodeId>,
+    ) -> Option<NodeId> {
+        let closed = |n| self.locks.is_closed(n) && !self.locks.is_closed(self.at);
+        let mut ways: Vec<NodeId> = walkable_links(graph, self.at)
+            .map(|(n, _)| n)
+            .filter(|&n| !closed(n))
+            .collect();
+        if ways.len() > 1 {
+            ways.retain(|&n| Some(n) != came_from);
+        }
+        let i = (random() as usize).checked_rem(ways.len())?;
+        Some(ways[i])
+    }
+
     /// Takes `node` as his goal, names it and starts the search for a route there from where he
     /// stands, which may request `tile_limit` tiles.
     fn set_goal(
@@ -492,8 +557,8 @@ impl Walker {
 
     /// One frame `dt` seconds long: steps the search or walks on. Once idle (at the start, on
     /// arrival, or when a goal could not be reached) it takes a shop if a trip is queued and he has no order, else asks
-    /// `pick` for the next goal. `state` gives any z14 tile's state; returns the tiles to request
-    /// now.
+    /// `pick` for the next goal, and with none he may wander. `state` gives any z14 tile's state;
+    /// returns the tiles to request now.
     pub fn update(
         &mut self,
         graph: &StreetGraph,
@@ -503,9 +568,11 @@ impl Walker {
     ) -> Vec<TileId> {
         let mut fetch = Vec::new();
         self.arrived = None;
+        let mut wandered_to = None;
         // Idle, unless an arm puts a state back.
         match std::mem::replace(&mut self.state, State::Idle) {
             State::Idle => {}
+            State::Wandering { to } => wandered_to = Some(to),
             State::Searching {
                 goal,
                 mut loader,
@@ -562,6 +629,11 @@ impl Walker {
             && let Some(goal) = pick(graph, self.at)
         {
             self.set_goal(graph, goal, 0.0, self.tile_limit);
+        }
+        if matches!(self.state, State::Idle)
+            && let Some(random) = self.wanders
+        {
+            self.wander(graph, random, WANDER_MPS * dt, wandered_to);
         }
         // Once the route search is over, the name cells load and the goal is named again.
         if let State::Walking { goal, .. } = &mut self.state
@@ -1144,6 +1216,105 @@ mod tests {
             assert!((walker.remaining_m().unwrap() - want).abs() < 1e-6);
             assert!(distance_m(walker.position(), here) < 1e-6);
         }
+    }
+
+    fn random() -> u32 {
+        use std::cell::Cell;
+        thread_local!(static SEED: Cell<u32> = const { Cell::new(1) });
+        SEED.with(|seed| {
+            seed.set(
+                seed.get()
+                    .wrapping_mul(1_664_525)
+                    .wrapping_add(1_013_904_223),
+            );
+            seed.get() >> 16
+        })
+    }
+
+    /// A crossing `b` with a street to each of `a`, `c` and `d`, and rails to `e`.
+    fn crossing() -> ([NodeId; 5], StreetGraph) {
+        let nodes = [(500, 100), (500, 500), (900, 500), (500, 900), (100, 500)];
+        let nodes = nodes.map(|(x, y)| at(x, y));
+        let [a, b, c, d, e] = nodes;
+        let graph = graph_of(vec![(
+            CELL,
+            vec![
+                way(RoadClass::Minor, "", vec![a, b, d]),
+                way(RoadClass::Minor, "", vec![b, c]),
+                way(RoadClass::Rail, "", vec![b, e]),
+            ],
+        )]);
+        (nodes, graph)
+    }
+
+    #[test]
+    fn he_wanders_all_streets_but_rail_at_half_speed_until_he_gets_a_goal() {
+        let ([a, b, c, d, e], graph) = crossing();
+        let mut walker = Walker::new(a);
+        walker.update(&graph, only_cell, 1.0, |_, _| None);
+        assert_eq!(walker.position(), node_world(a), "not until he is told to");
+
+        walker.wanders = Some(random);
+        let mut ends = HashSet::new();
+        for _ in 0..4000 {
+            let (before, was_at) = (walker.position(), walker.at);
+            walker.update(&graph, only_cell, 1.0, |_, _| None);
+            let moved = distance_m(before, walker.position());
+            assert!(moved <= SPEED_MPS / 2.0 + 0.001, "{moved} m");
+            if walker.at == was_at {
+                assert!(moved > SPEED_MPS / 2.0 - 0.001, "{moved} m");
+            }
+            assert!(snap(&graph, walker.position(), &filter(), 0.01).is_some());
+            assert_eq!((walker.goal(), walker.arrived), (None, None));
+            ends.insert(walker.at);
+        }
+        assert_eq!(ends, HashSet::from([a, b, c, d]));
+
+        // He stops where he is, and sets off from there.
+        walker.wanders = None;
+        let here = walker.position();
+        walker.update(&graph, only_cell, 1.0, |_, _| None);
+        assert_eq!(walker.position(), here);
+        walker.update(&graph, only_cell, 0.0, |_, _| Some(e));
+        assert_eq!((walker.goal(), walker.position()), (Some(e), here));
+    }
+
+    #[test]
+    fn he_never_wanders_into_a_closed_area() {
+        let (nodes, graph) = crossing();
+        let mut properties = AreaProperties::default();
+        let area = properties.area_at(node_world(nodes[0])).unwrap();
+        properties.set_conditions(area, vec![Condition::GoalsCompleted(1)]);
+        let locks = Rc::new(Locks::new(&properties, 0, BTreeSet::new()));
+        // Whichever of them it closes, an open one never leads to it.
+        for start in nodes.into_iter().filter(|&n| !locks.is_closed(n)) {
+            let mut walker = Walker::new(start);
+            walker.set_locks(&graph, locks.clone());
+            walker.wanders = Some(random);
+            for _ in 0..1000 {
+                walker.update(&graph, only_cell, 1.0, |_, _| None);
+                assert!(!locks.is_closed(walker.at));
+            }
+        }
+    }
+
+    #[test]
+    fn he_wanders_on_after_a_reload() {
+        let ([a, b, ..], graph) = crossing();
+        let mut walker = Walker::new(a);
+        walker.wanders = Some(random);
+        walker.update(&graph, only_cell, 1.0, |_, _| None);
+        let Kept { position, goal, .. } = walker.kept();
+        assert_eq!(goal, Some(b));
+
+        let mut resumed = Walker::resume(&graph, position, None, 0.0).expect("on a street");
+        resumed.wander_on(&graph, b);
+        resumed.wanders = Some(random);
+        for walker in [&mut walker, &mut resumed] {
+            walker.update(&graph, only_cell, 1.0, |_, _| None);
+            assert_eq!(walker.kept().goal, Some(b));
+        }
+        assert!(distance_m(walker.position(), resumed.position()) < 1e-6);
     }
 
     #[test]
