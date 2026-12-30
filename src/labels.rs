@@ -258,16 +258,16 @@ impl Placement {
 
     /// Labels with any box on `screen` when the reference tile's corner is at `offset` on it.
     /// Their positions stay in pixels from that corner. Chrome never hides one: that would make
-    /// it flicker while panning. The rects of `signs` on it do: signs move with the map.
+    /// it flicker while panning. The rects of `marks` on it do: marks move with the map.
     // shortcut: linear in the labels placed at this zoom; bucket them by tile if long sessions make it slow.
-    pub fn visible(&self, offset: Vec2, screen: Rect, signs: &[Rect]) -> Vec<Placed> {
+    pub fn visible(&self, offset: Vec2, screen: Rect, marks: &[Rect]) -> Vec<Placed> {
         self.placed
             .iter()
             .filter(|(_, range)| {
                 let boxes = self.boxes[range.clone()].iter();
                 let mut boxes = boxes.map(|rect| rect.offset(offset));
                 boxes.clone().any(|rect| rect.overlaps(&screen))
-                    && !boxes.any(|rect| signs.iter().any(|sign| sign.overlaps(&rect)))
+                    && !boxes.any(|rect| marks.iter().any(|mark| mark.overlaps(&rect)))
             })
             .map(|&(placed, _)| placed)
             .collect()

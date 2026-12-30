@@ -1,6 +1,5 @@
-//! The marks of the closed areas that show no sign: a small board on one post, its colours and
-//! symbol telling what he can do about the area, and the area's name under it. The nearer to
-//! buying, the larger.
+//! The marks of the closed areas: a small board on one post, its colours and symbol telling what he
+//! can do about the area, and the area's name under it. The nearer to buying, the larger.
 
 use macroquad::prelude::*;
 use osm_walker::View;
@@ -79,9 +78,6 @@ struct Placed {
 
 #[derive(Default)]
 pub(super) struct Marks {
-    /// Where a mark stands in each of `Signs::areas`: at the foot of its first sign, so the sign
-    /// takes its place when he zooms in.
-    feet: Vec<(f64, f64)>,
     /// The marks, and the zoom, goals and number of areas bought they were placed for.
     placed: Option<((f64, u64, usize), Vec<Placed>)>,
 }
@@ -102,8 +98,8 @@ pub struct Mark {
 }
 
 impl Signs {
-    /// The marks of the closed areas without a sign, at most `TILE_MARGIN` outside the window. Call
-    /// it after `lay_out`, with the same arguments.
+    /// The marks of the closed areas, at most `TILE_MARGIN` outside the window, the one whose sign is
+    /// open included. Panning never moves one against another. `round` is `pixel::round_on_map`.
     pub fn marks(
         &mut self,
         locks: &Locks,
@@ -115,9 +111,6 @@ impl Signs {
     ) -> Vec<Mark> {
         if view.zoom < MIN_ZOOM {
             return Vec::new();
-        }
-        if self.marks.feet.is_empty() {
-            self.marks.feet = self.areas.iter().map(|a| foot(a, measure)).collect();
         }
         let key = (view.zoom, locks.goals(), locks.bought().len());
         if self.marks.placed.as_ref().is_none_or(|(at, _)| *at != key) {
@@ -147,27 +140,15 @@ impl Signs {
     }
 
     /// Those next to an open area first, then the largest areas: a later one gets smaller while it
-    /// touches an earlier one or a sign. Two dots may touch: every area keeps its mark.
+    /// touches an earlier one. Two dots may touch: every area keeps its mark.
     fn place_marks(&self, locks: &Locks, view: &View, measure: Measure) -> Vec<Placed> {
         let scale = view.world_pixels();
-        let (_, signs) = self.placed.as_ref().expect("laid out before");
-        let signs = signs.iter().filter(|sign| {
-            let area = &self.areas[sign.area];
-            area.has_sign(locks, view.zoom)
-        });
-        let (signed, boards): (Vec<usize>, Vec<Rect>) = signs
-            .map(|sign| {
-                let (foot, w) = (on_map(sign.foot, scale), sign.form.w);
-                let room = Rect::new(foot.x - w / 2.0, foot.y - sign.room, w, sign.room);
-                (sign.area, room)
-            })
-            .unzip();
         let size = |area: &Closed| {
             let outline = &area.geometry.outline;
             (outline.max.0 - outline.min.0) * (outline.max.1 - outline.min.1)
         };
         let mut left: Vec<usize> = (0..self.areas.len())
-            .filter(|i| locks.is_top_closed(self.areas[*i].top) && !signed.contains(i))
+            .filter(|i| locks.is_top_closed(self.areas[*i].top))
             .collect();
         left.sort_by(|&a, &b| {
             let [a, b] = [a, b].map(|i| &self.areas[i]);
@@ -177,7 +158,7 @@ impl Signs {
 
         let mut marks: Vec<Placed> = Vec::new();
         for area in left {
-            let foot = on_map(self.marks.feet[area], scale);
+            let foot = on_map(self.areas[area].foot, scale);
             let mut size = match self.areas[area].is_far(locks) {
                 false => Size::Large,
                 true if view.zoom >= NAMES_ZOOM => Size::Small,
@@ -186,7 +167,7 @@ impl Signs {
             let taken = |size: Size| {
                 let r = size.over(foot);
                 let mut others = marks.iter().map(|mark| mark.size.over(mark.foot));
-                others.any(|other| other.overlaps(&r)) || boards.iter().any(|b| b.overlaps(&r))
+                others.any(|other| other.overlaps(&r))
             };
             while size > Size::Dot && taken(size) {
                 size = size.smaller();
@@ -217,23 +198,26 @@ impl Signs {
                 on_mark || mark.name.is_some_and(|name| name.overlaps(&halo))
             };
             let mut others = marks.iter().enumerate();
-            if !others.any(|(j, mark)| hits(j, mark)) && !boards.iter().any(|b| b.overlaps(&halo)) {
+            if !others.any(|(j, mark)| hits(j, mark)) {
                 marks[i].name = Some(r);
             }
         }
         marks
     }
 
-    /// The short names that the marks last laid out show.
-    pub(super) fn mark_names(&self) -> impl Iterator<Item = &str> {
+    /// The short names that the marks last laid out show, on screen or not.
+    pub fn mark_names(&self) -> impl Iterator<Item = &str> {
         let placed = self.marks.placed.iter().flat_map(|(_, marks)| marks);
         let named = placed.filter(|mark| mark.name.is_some());
         named.map(|mark| area_map::bare(&self.areas[mark.area].name))
     }
 
-    /// Draws `marks`, and the one of top area `hovered` large and over the others.
+    /// Draws `marks` but the one whose sign is open, and the one of top area `hovered` large and over
+    /// the others.
     pub fn draw_marks(&self, marks: &[Mark], hovered: Option<usize>, font: &LabelFont) {
-        for mark in marks {
+        let open = self.open_area();
+        let shown = || marks.iter().filter(|mark| Some(mark.top) != open);
+        for mark in shown() {
             if let Some(r) = mark.name {
                 let name = area_map::bare(&self.areas[mark.area].name);
                 let draw = |by: Vec2, color: u32| {
@@ -247,17 +231,17 @@ impl Signs {
             }
         }
         let is_hovered = |mark: &&Mark| Some(mark.top) == hovered;
-        for mark in marks.iter().filter(|mark| !is_hovered(mark)).rev() {
+        for mark in shown().filter(|mark| !is_hovered(mark)).rev() {
             draw_mark(mark, mark.size);
         }
-        if let Some(mark) = marks.iter().find(is_hovered) {
+        if let Some(mark) = shown().find(is_hovered) {
             draw_mark(mark, Size::Large);
         }
     }
 
     /// What the mark of top area `top` says while the mouse is on that area: under the mark, or at
     /// `mouse` when that is off the window or under one of `blocked`, which it never covers. None when
-    /// it shows a sign.
+    /// its sign is open.
     pub fn mark_tip(
         &self,
         marks: &[Mark],
@@ -266,7 +250,8 @@ impl Signs {
         blocked: &[Rect],
         measure: Measure,
     ) -> Option<Tip> {
-        let mark = marks.iter().find(|mark| mark.top == top)?;
+        let closed = self.open_area() != Some(top);
+        let mark = marks.iter().find(|mark| closed && mark.top == top)?;
         let area = &self.areas[mark.area];
         let r = Size::Large.over(mark.foot);
         let window = Rect::new(0.0, 0.0, screen_width(), screen_height());
@@ -292,21 +277,6 @@ fn beside(mouse: Vec2, w: f32, blocked: &[Rect], window: Rect) -> Rect {
     let y = covered.map(|b| b.bottom()).fold(mouse.y, f32::max);
     let y = if y + 28.0 <= window.h { y } else { mouse.y };
     Rect::new(mouse.x, y, 0.0, 0.0)
-}
-
-/// The foot of the first sign that fits in `area` when he zooms in.
-fn foot(area: &Closed, measure: Measure) -> (f64, f64) {
-    let steps = ((crate::MAX_ZOOM - MIN_ZOOM) / crate::ZOOM_STEP) as u32;
-    let zooms = (0..=steps).map(|i| MIN_ZOOM + f64::from(i) * crate::ZOOM_STEP);
-    let mut signs = zooms.filter_map(|zoom| {
-        let view = View {
-            center: (0.0, 0.0),
-            zoom,
-        };
-        super::place_one(0, area, view.world_pixels(), measure)
-    });
-    // A test proves that every area has room for one.
-    signs.next().map_or(area.geometry.outline.min, |s| s.foot)
 }
 
 fn state(area: &Closed, locks: &Locks, money: u64) -> State {
@@ -399,35 +369,34 @@ mod tests {
     use super::*;
     use crate::ui::tests::noto_measure;
     use osm_walker::{areas, conditions};
-    use std::collections::{BTreeSet, HashSet};
+    use std::collections::BTreeSet;
 
     const EVERYWHERE: (f64, f64) = (1e6, 1e6);
 
-    fn lay_out(
-        signs: &mut Signs,
-        locks: &Locks,
-        view: &View,
-    ) -> (Vec<super::super::Board>, Vec<Mark>) {
-        let round = std::ops::Add::add;
-        let boards = signs.lay_out(locks, view, EVERYWHERE, &noto_measure, round);
-        let marks = signs.marks(locks, 0, view, EVERYWHERE, &noto_measure, round);
-        (boards, marks)
+    fn lay_out(signs: &mut Signs, locks: &Locks, view: &View) -> Vec<Mark> {
+        signs.marks(
+            locks,
+            0,
+            view,
+            EVERYWHERE,
+            &noto_measure,
+            std::ops::Add::add,
+        )
     }
 
     #[test]
-    fn every_closed_area_has_a_sign_or_a_mark_at_every_zoom() {
+    fn every_closed_area_has_a_mark_at_every_zoom() {
         let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("assets/data/areas/properties.json");
         let properties = conditions::load(&file).unwrap();
         let locks = Locks::new(&properties, 0, BTreeSet::new());
-        let mut signs = Signs::new(&properties, &locks);
+        let mut signs = Signs::new(&properties, &locks, &noto_measure);
         let closed: BTreeSet<usize> = locks.closed_areas().into_iter().collect();
         assert_eq!(closed.len(), 311);
         let centre = osm_walker::world_fraction(42.7, 23.32);
         for zoom in [12.0, 12.5, 13.0, 14.0, 14.25, 16.0, 19.0] {
-            let (boards, marks) = lay_out(&mut signs, &locks, &view(centre, zoom));
-            let signed = boards.iter().map(|b| b.top);
-            let mut shown: Vec<usize> = signed.chain(marks.iter().map(|m| m.top)).collect();
+            let marks = lay_out(&mut signs, &locks, &view(centre, zoom));
+            let mut shown: Vec<usize> = marks.iter().map(|m| m.top).collect();
             shown.sort_unstable();
             assert!(shown.iter().eq(&closed), "z{zoom}: {}", shown.len());
             // Only dots may touch.
@@ -436,14 +405,8 @@ mod tests {
                 let hits = |b: &Mark| b.size.over(b.foot).overlaps(&rect);
                 assert!(!marks[..i].iter().any(hits), "z{zoom}: {}", a.top);
             }
-            let far = |top: usize| !locks.borders_open(top);
-            assert!(
-                boards.iter().all(|b| zoom <= 14.0 || !far(b.top)),
-                "z{zoom}"
-            );
             // The map's own name goes only where another stands.
-            let names: HashSet<&str> = signs.names(&locks, zoom);
-            assert_eq!(names.is_empty(), boards.is_empty() && zoom < NAMES_ZOOM);
+            assert_eq!(signs.mark_names().next().is_none(), zoom < NAMES_ZOOM);
         }
     }
 
@@ -456,6 +419,8 @@ mod tests {
             price,
             multiplier: 1.0,
             geometry: area_map::geometry(&[0]),
+            foot: (0.0, 0.0),
+            on_sign: super::super::Name::new("Изток", &noto_measure),
         };
         let cases = [
             (State::Far, 100, "Изток · no open neighbour · 100 €"),
@@ -506,7 +471,7 @@ mod tests {
         let (mut signs, locks) = all_closed(12, 180);
         let centre = osm_walker::world_fraction(42.7, 23.32);
         let mut feet = |center| {
-            let marks = lay_out(&mut signs, &locks, &view(center, 13.0)).1;
+            let marks = lay_out(&mut signs, &locks, &view(center, 13.0));
             marks
                 .iter()
                 .map(|m| (m.top, m.size, m.foot))

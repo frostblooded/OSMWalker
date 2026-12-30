@@ -407,8 +407,8 @@ async fn play() {
         his_areas.set_price(area, 0);
     }
     // Not in a plain smoke shot, which is only the map.
-    let mut signs =
-        (save.is_some() || bench_out.is_some()).then(|| Signs::new(&properties, &locks));
+    let mut signs = (save.is_some() || bench_out.is_some())
+        .then(|| Signs::new(&properties, &locks, &font.measurer()));
     // When he last bought an area (`get_time`).
     let mut area_bought = f64::NEG_INFINITY;
     // Where the left button went down on the map, while it is held: it may pan, and a release close
@@ -457,6 +457,7 @@ async fn play() {
             at => at,
         };
         let mouse_pixel = (mouse.0 as f64, mouse.1 as f64);
+        let mouse_moved = mouse != last_mouse;
         let centre = (screen.0 / 2.0, screen.1 / 2.0);
         let measure = font.measurer();
         if loading.as_mut().is_some_and(|l| l.frame_started(now)) {
@@ -655,19 +656,11 @@ async fn play() {
         let click = press
             .filter(|_| is_mouse_button_released(MouseButton::Left))
             .filter(|&press| is_click(press, mouse.into()));
-        let on_sign =
-            click
-                .zip(signs.as_mut().filter(|_| !show_areas))
-                .and_then(|(click, signs)| {
-                    let boards = signs.lay_out(
-                        &locks,
-                        &as_drawn(&view),
-                        screen,
-                        &measure,
-                        pixel::round_on_map,
-                    );
-                    signs.button_at(&boards, click)
-                });
+        let on_sign = click.zip(signs.as_ref()).and_then(|(click, signs)| {
+            let view = as_drawn(&view);
+            let board = signs.board(&locks, &view, screen, pixel::round_on_map)?;
+            board.button_at(click)
+        });
         let mut bought = false;
         if let (Some(area), Some(file)) = (on_sign, &mut save) {
             bought = file.save.buy_area(&locks, area);
@@ -984,12 +977,42 @@ async fn play() {
         let mut blocked = chrome.clone();
         // Open, so an arrival never moves the goal's marker.
         blocked.extend(player.as_ref().map(|_| bar));
-        let boards = match &mut signs {
-            Some(signs) if !show_areas => {
-                signs.lay_out(&locks, &draw_view, screen, &measure, pixel::round_on_map)
-            }
-            _ => Vec::new(),
+        // The closed area at the mouse, whose sign it opens; a review shot has it on its own area.
+        let window = Rect::new(0.0, 0.0, screen_width(), screen_height());
+        let on_map = window.contains(mouse.into()) && !over_ui && !masked;
+        let held = is_mouse_button_down(MouseButton::Left);
+        let player_at = walker.as_ref();
+        let player_at = player_at.map(|walker| draw_view.pixel(walker.position(), screen));
+        let pointing = match review {
+            Some((_, _, area, (mouse, _))) => sign::Pointer {
+                at: area.map(|_| mouse),
+                area,
+                held: false,
+                moved: true,
+                blocked: &blocked,
+                player: player_at,
+            },
+            None => sign::Pointer {
+                at: on_map.then(|| mouse.into()),
+                area: on_map
+                    .then(|| draw_view.screen_to_world(mouse_pixel, screen))
+                    .and_then(|at| properties.area_at(at)),
+                held,
+                moved: mouse_moved,
+                blocked: &blocked,
+                player: player_at,
+            },
         };
+        let lit = pointing.area.filter(|_| !pointing.held);
+        if let Some(signs) = &mut signs {
+            if show_areas || masked {
+                signs.close();
+            } else {
+                signs.point(&locks, &draw_view, screen, pointing);
+            }
+        }
+        let lit = signs.as_ref().and_then(Signs::open_area).or(lit);
+        let lit = lit.filter(|&top| !show_areas && locks.is_top_closed(top));
         let money = save.as_ref().map_or(0, |file| file.save.money);
         let marks = match &mut signs {
             Some(signs) if !show_areas => {
@@ -998,31 +1021,17 @@ async fn play() {
             }
             _ => Vec::new(),
         };
-        let covered = boards.iter().map(|board| board.covers);
-        let marked = marks.iter().flat_map(|mark| mark.covers).flatten();
-        let covered: Vec<Rect> = covered.chain(marked).collect();
-        // The closed area at the mouse; a review shot has it on the area whose sign it shows.
-        let window = Rect::new(0.0, 0.0, screen_width(), screen_height());
-        let on_map = window.contains(mouse.into())
-            && !over_ui
-            && !masked
-            && !is_mouse_button_down(MouseButton::Left);
-        let lit = match review {
-            Some((_, _, area, _)) => area,
-            None => on_map
-                .then(|| draw_view.screen_to_world(mouse_pixel, screen))
-                .and_then(|at| properties.area_at(at)),
-        };
-        let lit = lit.filter(|&top| !show_areas && locks.is_top_closed(top));
-        // The map leaves out its own name of an area with a sign or a named mark.
-        let signed = signs
+        let covered = marks.iter().flat_map(|mark| mark.covers).flatten();
+        let covered: Vec<Rect> = covered.collect();
+        // The map leaves out its own name of an area with a named mark.
+        let named = signs
             .as_ref()
-            .map_or_else(HashSet::new, |signs| signs.names(&locks, draw_view.zoom));
+            .map_or_else(HashSet::new, |signs| signs.mark_names().collect());
         let (line_labels, mut point_labels): (Vec<_>, Vec<_>) =
             render::shown_labels(placement, &tiles, offset, screen_size, &covered)
                 .into_iter()
                 .partition(|(_, placed)| matches!(placed, Placed::Line { .. }));
-        point_labels.retain(|(label, _)| !signed.contains(area_map::bare(&label.text)));
+        point_labels.retain(|(label, _)| !named.contains(area_map::bare(&label.text)));
         // The walker whose route and goal show: always in smoke and bench mode.
         let guide = walker
             .as_ref()
@@ -1109,25 +1118,6 @@ async fn play() {
             signs.draw_marks(&marks, lit, font);
             signs.mark_tip(&marks, lit?, mouse.into(), &blocked, &measure)
         });
-        let sign_tip = signs.as_ref().and_then(|signs| {
-            let at: Vec2 = mouse.into();
-            let held = is_mouse_button_down(MouseButton::Left);
-            // A drag of the map across a button never lights it.
-            let on_same = |press: Vec2| {
-                let on = |at| signs.button_at(&boards, at);
-                is_click(press, at) && on(press) == on(at)
-            };
-            let free = !over_ui && !masked && (!held || press.is_some_and(on_same));
-            let (at, held) = match review {
-                Some((_, _, area, (_, held))) => {
-                    let button = area.and_then(|area| signs.button_of(&boards, area));
-                    (button.map_or(OFF_WINDOW, |r| r.center()), held)
-                }
-                None => (if free { at } else { OFF_WINDOW }, held),
-            };
-            signs.draw(&boards, (locks.goals(), money), (at, held), font)
-        });
-
         #[cfg(debug_assertions)]
         let show_shops = debug_ui.as_ref().is_some_and(|ui| ui.settings.show_shops);
         #[cfg(not(debug_assertions))]
@@ -1182,6 +1172,21 @@ async fn play() {
         } else if let Some((area, ui)) = hovered_area.zip(debug_ui.as_ref()) {
             area_map::draw_card(area, &his_areas, mouse.into(), screen_size, ui.rect, font);
         }
+
+        // Over the shops and the goal, which would cut into its text.
+        let sign_tip = signs.as_ref().and_then(|signs| {
+            let board = signs.board(&locks, &draw_view, screen, pixel::round_on_map)?;
+            let at: Vec2 = mouse.into();
+            // A drag of the map across a button never lights it.
+            let on_same =
+                |press: Vec2| is_click(press, at) && board.button_at(press) == board.button_at(at);
+            let free = !over_ui && !masked && (!held || press.is_some_and(on_same));
+            let (at, held) = match review {
+                Some((.., (_, held))) => (board.button().map_or(OFF_WINDOW, |r| r.center()), held),
+                None => (if free { at } else { OFF_WINDOW }, held),
+            };
+            signs.draw(&board, (locks.goals(), money), (at, held), font)
+        });
 
         let mut pose = mood.pose(menu.is_open(), now);
         // A smoke shot must not catch it half way.

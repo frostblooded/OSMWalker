@@ -1,9 +1,7 @@
-//! The signs in closed areas: a board on two legs with the area's name, what its goals pay, what is
-//! left to open it, and its price, which is the button that buys it. Where none shows, a mark stands
-//! for it (`mark`). They are part of the map: each
-//! stands still in its area until the zoom changes.
-
-use std::collections::HashSet;
+//! The marks and the sign of closed areas. Every closed area has a mark (`mark`); pointing at one he
+//! can work towards opens its sign: a board on two legs with the area's name, what its goals pay,
+//! what is left to open it, and its price, which is the button that buys it. A mark is part of the
+//! map: it stands still in its area.
 
 use macroquad::prelude::*;
 use osm_walker::View;
@@ -24,8 +22,10 @@ use mark::Marks;
 
 /// The furthest out he can zoom.
 const MIN_ZOOM: f64 = crate::MIN_ZOOM;
-/// Closer than this a far area has no sign, only its mark.
-const FAR_ZOOM: f64 = 14.0;
+/// Signs open from this zoom on: the one he starts at.
+const SIGN_ZOOM: f64 = crate::START_ZOOM;
+/// The radius of the player's halo.
+const PLAYER_R: f32 = 21.0;
 /// How far the legs go below the board.
 const LEGS: f32 = 15.0;
 const LEG_W: f32 = 5.0;
@@ -42,89 +42,69 @@ const NAME_PAD: f32 = 8.0;
 /// The type of a name and the height of its line.
 type NameLook = (u16, Weight, f32);
 
-const SMALL_NAME: NameLook = (ui::BODY, Weight::SemiBold, 18.0);
 const SMALLEST_NAME: NameLook = (ui::CAPTION, Weight::SemiBold, 14.0);
 
-/// The sizes of a kind of board.
-struct Form {
-    /// The one with whole texts, a progress bar and a name that may be cut.
-    full: bool,
-    w: f32,
-    /// Beside the bar and the button.
-    pad: f32,
-    top: f32,
-    bottom: f32,
-    /// Over the button.
-    gap: f32,
-    /// From the board's sides to the legs.
-    leg: f32,
+const BOARD_W: f32 = 152.0;
+/// Beside the bar and the button.
+const PAD: f32 = 10.0;
+const TOP: f32 = 9.0;
+const BOTTOM: f32 = 10.0;
+/// Over the button.
+const BUTTON_GAP: f32 = 7.0;
+/// From the board's sides to the legs.
+const LEG_X: f32 = 26.0;
+
+/// The height of a board without its legs.
+fn height(names: f32, multiplier: bool, condition: bool, price: bool) -> f32 {
+    let part = |on: bool, h: f32| if on { h } else { 0.0 };
+    TOP + names
+        + part(multiplier, ROW_H)
+        + part(condition, ROW_H + BAR_GAP + BAR_H)
+        + part(price, BUTTON_GAP + SLOT_H)
+        + BOTTOM
 }
 
-/// The best first.
-const FORMS: [Form; 2] = [
-    Form {
-        full: true,
-        w: 152.0,
-        pad: 10.0,
-        top: 9.0,
-        bottom: 10.0,
-        gap: 7.0,
-        leg: 26.0,
-    },
-    Form {
-        full: false,
-        w: 104.0,
-        pad: 8.0,
-        top: 6.0,
-        bottom: 7.0,
-        gap: 4.0,
-        leg: 14.0,
-    },
-];
+/// An area's name as its sign shows it.
+struct Name {
+    lines: Vec<String>,
+    look: NameLook,
+    cut: bool,
+}
 
-impl Form {
-    /// The height of a board without its legs. A far one has a row without a bar in place of the
-    /// condition.
-    fn height(&self, names: f32, multiplier: bool, condition: bool, price: bool, far: bool) -> f32 {
-        let part = |on: bool, h: f32| if on { h } else { 0.0 };
-        let bar = part(self.full && !far, BAR_GAP + BAR_H);
-        self.top
-            + names
-            + part(multiplier, ROW_H)
-            + part(condition || far, ROW_H + bar)
-            + part(price, self.gap + SLOT_H)
-            + self.bottom
-    }
-
-    /// The lines of `name`, their look and whether they are cut; None when it doesn't fit.
-    fn name(&self, name: &str, measure: Measure) -> Option<(Vec<String>, NameLook, bool)> {
-        let max = self.w - 2.0 * NAME_PAD;
+impl Name {
+    fn new(name: &str, measure: Measure) -> Self {
+        let max = BOARD_W - 2.0 * NAME_PAD;
         let short = area_map::bare(name);
         let large = (ui::LEAD, Weight::Bold, 20.0);
         let tries = [
             (name, large),
             (short, large),
-            (name, SMALL_NAME),
+            (name, (ui::BODY, Weight::SemiBold, 18.0)),
             (short, SMALLEST_NAME),
         ];
-        let small_tries = [(short, SMALL_NAME), (short, SMALLEST_NAME)];
-        let tries: &[_] = if self.full { &tries } else { &small_tries };
         let wrap =
             |name, (size, weight, _): NameLook| area_map::wrap(name, |s| measure(s, size, weight));
-        for &(name, look) in tries {
+        for (name, look) in tries {
             let fits = |lines: &Vec<&str>| lines.iter().all(|s| measure(s, look.0, look.1) <= max);
             let found = [Some(vec![name]), wrap(name, look)];
             if let Some(lines) = found.into_iter().flatten().find(fits) {
-                return Some((lines.into_iter().map(str::to_string).collect(), look, false));
+                let lines = lines.into_iter().map(str::to_string).collect();
+                let cut = false;
+                return Name { lines, look, cut };
             }
-        }
-        if !self.full {
-            return None;
         }
         let (size, weight, _) = SMALLEST_NAME;
         let lines = wrap(short, SMALLEST_NAME).unwrap_or(vec![short]);
         let cut = |s: &&str| ui::ellipsize(s, max, &|s: &str| measure(s, size, weight));
-        Some((lines.iter().map(cut).collect(), SMALLEST_NAME, true))
+        Name {
+            lines: lines.iter().map(cut).collect(),
+            look: SMALLEST_NAME,
+            cut: true,
+        }
+    }
+
+    fn height(&self) -> f32 {
+        self.look.2 * self.lines.len() as f32
     }
 }
 
@@ -137,6 +117,9 @@ struct Closed {
     price: u64,
     multiplier: f64,
     geometry: Geometry,
+    /// The middle under its sign's legs, where its mark stands too.
+    foot: (f64, f64),
+    on_sign: Name,
 }
 
 impl Closed {
@@ -144,57 +127,77 @@ impl Closed {
     fn is_far(&self, locks: &Locks) -> bool {
         locks.price(self.top).is_some() && !locks.borders_open(self.top)
     }
-
-    /// Whether its sign shows at `zoom`, if it has room for one.
-    fn has_sign(&self, locks: &Locks, zoom: f64) -> bool {
-        locks.is_top_closed(self.top) && (zoom <= FAR_ZOOM || !self.is_far(locks))
-    }
 }
 
-/// Where the sign of an area stands at one zoom.
-struct Sign {
+/// The sign that is open.
+struct Open {
     /// Index into `Signs::areas`.
     area: usize,
-    form: &'static Form,
-    name: Vec<String>,
-    look: NameLook,
-    cut: bool,
-    /// The middle under its legs: they stay there when the board gets lower.
+    /// Its area's, or one at the mouse where that has no room.
     foot: (f64, f64),
-    /// How high it can ever be, legs and all.
-    room: f32,
 }
 
 pub struct Signs {
     areas: Vec<Closed>,
-    /// The signs and the zoom they were placed for.
-    placed: Option<(f64, Vec<Sign>)>,
+    open: Option<Open>,
+    /// The zoom when he last pointed.
+    zoom: f64,
     marks: Marks,
 }
 
-/// A sign as it is on screen now.
+/// Where the mouse is and what it does.
+pub struct Pointer<'a> {
+    /// None off the map: over chrome or outside the window.
+    pub at: Option<Vec2>,
+    /// The top area under it.
+    pub area: Option<usize>,
+    /// Its button is down.
+    pub held: bool,
+    /// It has moved since the last frame.
+    pub moved: bool,
+    /// The chrome, which a sign never goes under.
+    pub blocked: &'a [Rect],
+    /// The player's middle; he is drawn over a sign.
+    pub player: Option<Vec2>,
+}
+
+/// The open sign as it is on screen now.
 pub struct Board {
-    /// Index into the placed signs.
-    sign: usize,
+    /// Index into `Signs::areas`.
+    area: usize,
     /// Index into `AREAS`.
     top: usize,
     /// The board without its legs.
     rect: Rect,
-    /// The board and its legs before rounding, so panning never changes what they cover.
-    pub covers: Rect,
     /// The goals he needs, when he has fewer.
     needed: Option<u64>,
     price: Option<u64>,
-    /// He can't buy it yet, because it borders no open area.
-    far: bool,
 }
 
 impl Board {
-    fn button(&self, form: &Form) -> Option<Rect> {
+    /// Where its price is.
+    pub fn button(&self) -> Option<Rect> {
         self.price?;
-        let (r, w) = (self.rect, self.rect.w - 2.0 * form.pad);
-        let y = r.bottom() - form.bottom - SLOT_H;
-        Some(Rect::new(r.x + form.pad, y, w, BUTTON_H))
+        let (r, w) = (self.rect, BOARD_W - 2.0 * PAD);
+        let y = r.bottom() - BOTTOM - SLOT_H;
+        Some(Rect::new(r.x + PAD, y, w, BUTTON_H))
+    }
+
+    /// The top area whose price is at `at`.
+    pub fn button_at(&self, at: Vec2) -> Option<usize> {
+        self.button()?.contains(at).then_some(self.top)
+    }
+
+    fn covers(&self) -> Rect {
+        let h = self.rect.h + LEGS;
+        Rect { h, ..self.rect }
+    }
+
+    /// Whether the board, without its legs, is in the window and off the chrome.
+    fn is_clear(&self, screen: (f64, f64), blocked: &[Rect]) -> bool {
+        let r = self.rect;
+        let inside = r.x >= 0.0 && r.y >= 0.0 && r.right() <= screen.0 as f32;
+        inside && r.bottom() <= screen.1 as f32 && !blocked.iter().any(|b| b.overlaps(&r))
     }
 }
 
@@ -210,218 +213,196 @@ fn needed(conditions: &[Condition], goals: u64) -> Option<u64> {
 
 impl Signs {
     /// For the areas that are closed now: none closes later.
-    pub fn new(properties: &AreaProperties, locks: &Locks) -> Self {
+    pub fn new(properties: &AreaProperties, locks: &Locks, measure: Measure) -> Self {
         let mut tops = properties.tops();
         tops.retain(|&top| locks.is_top_closed(top));
         let closed = |top: usize| {
             let own = properties.get(top);
+            let geometry = area_map::geometry(&properties.members(top));
+            let on_sign = Name::new(properties.name(top), measure);
+            let (pays, shut) = (own.multiplier != 1.0, !own.conditions.is_empty());
+            let room = height(on_sign.height(), pays, shut, own.price > 0) + LEGS;
             Closed {
                 top,
                 name: properties.name(top).to_string(),
                 conditions: own.conditions.clone(),
                 price: own.price,
                 multiplier: own.multiplier,
-                geometry: area_map::geometry(&properties.members(top)),
+                foot: foot(&geometry, room),
+                geometry,
+                on_sign,
             }
         };
         Signs {
             areas: tops.into_iter().map(closed).collect(),
-            placed: None,
+            open: None,
+            zoom: 0.0,
             marks: Marks::default(),
         }
     }
 
-    /// The signs of the areas still closed, far ones only up to `FAR_ZOOM`, that stand at most `TILE_MARGIN` outside the window.
-    /// Panning, goals and money never move one. `round` is `pixel::round_on_map`.
-    pub fn lay_out(
-        &mut self,
+    /// Opens and closes signs as he points; call it once a frame. Only a move of the mouse or a zoom
+    /// opens one: a map that glides under it, or a purchase, never puts a price where he is about to
+    /// click. The open sign wins over the areas it covers, so he can always reach its price.
+    pub fn point(&mut self, locks: &Locks, view: &View, screen: (f64, f64), pointer: Pointer) {
+        let zoomed = std::mem::replace(&mut self.zoom, view.zoom) != view.zoom;
+        let can_open = |area: &Closed| locks.is_top_closed(area.top) && !area.is_far(locks);
+        let closed = |open: &Open| !can_open(&self.areas[open.area]);
+        if view.zoom < SIGN_ZOOM || self.open.as_ref().is_some_and(closed) {
+            self.open = None;
+        }
+        if pointer.held {
+            return;
+        }
+        let board = |open: &Open| self.board_of(open, locks, view, screen, std::ops::Add::add);
+        let is_clear = |open: &Open| board(open).is_clear(screen, pointer.blocked);
+        let stays = |open: &Open| {
+            let on_area = pointer.area == Some(self.areas[open.area].top);
+            let on = |at| on_area || board(open).covers().contains(at);
+            pointer.at.is_some_and(on) && is_clear(open)
+        };
+        if self.open.as_ref().is_some_and(stays) {
+            return;
+        }
+        let may_open = view.zoom >= SIGN_ZOOM && (pointer.moved || zoomed);
+        let area = pointer.area.filter(|_| may_open).and_then(|top| {
+            let mut areas = self.areas.iter();
+            areas.position(|area| area.top == top && can_open(area))
+        });
+        let open = pointer.at.zip(area).and_then(|(at, area)| {
+            let foot = self.areas[area].foot;
+            let home = Open { area, foot };
+            let (w, h) = (BOARD_W, board(&home).covers().h);
+            let ys = [0.0, h, h / 2.0];
+            let by = ys
+                .into_iter()
+                .flat_map(|y| [0.0, -w / 2.0, w / 2.0].map(|x| vec2(x, y)));
+            let at_mouse = by.map(|by| {
+                let foot = (at + by).as_dvec2();
+                let foot = view.screen_to_world((foot.x, foot.y), screen);
+                Open { area, foot }
+            });
+            let mut clear: Vec<Open> = std::iter::once(home)
+                .chain(at_mouse)
+                .filter(is_clear)
+                .collect();
+            let misses_him = |open: &Open| {
+                let on_him = |at| ui::inset(board(open).rect, -PLAYER_R).contains(at);
+                !pointer.player.is_some_and(on_him)
+            };
+            let best = clear.iter().position(misses_him).unwrap_or(0);
+            (!clear.is_empty()).then(|| clear.swap_remove(best))
+        });
+        self.open = open;
+    }
+
+    pub fn close(&mut self) {
+        self.open = None;
+    }
+
+    /// The open sign. Panning, goals and money never move it. `round` is `pixel::round_on_map`.
+    pub fn board(
+        &self,
         locks: &Locks,
         view: &View,
         screen: (f64, f64),
-        measure: Measure,
         round: fn(Vec2, Vec2) -> Vec2,
-    ) -> Vec<Board> {
-        if view.zoom < MIN_ZOOM {
-            return Vec::new();
+    ) -> Option<Board> {
+        let open = self.open.as_ref()?;
+        Some(self.board_of(open, locks, view, screen, round))
+    }
+
+    fn board_of(
+        &self,
+        open: &Open,
+        locks: &Locks,
+        view: &View,
+        screen: (f64, f64),
+        round: fn(Vec2, Vec2) -> Vec2,
+    ) -> Board {
+        let area = &self.areas[open.area];
+        let needed = needed(&area.conditions, locks.goals());
+        let price = locks.price(area.top);
+        let pays = area.multiplier != 1.0;
+        let h = height(
+            area.on_sign.height(),
+            pays,
+            needed.is_some(),
+            price.is_some(),
+        );
+        let foot = on_map(open.foot, view.world_pixels());
+        let foot = round(foot, view.pixel(AREAS[0].min, screen));
+        Board {
+            area: open.area,
+            top: area.top,
+            rect: Rect::new(foot.x - BOARD_W / 2.0, foot.y - LEGS - h, BOARD_W, h),
+            needed,
+            price,
         }
-        let scale = view.world_pixels();
-        if self.placed.as_ref().is_none_or(|(at, _)| *at != view.zoom) {
-            self.placed = Some((view.zoom, place(&self.areas, scale, measure)));
-        }
-        let (_, signs) = self.placed.as_ref().expect("set above");
-        let offset = view.pixel(AREAS[0].min, screen);
-        let near = near(screen);
-        let board = |(i, sign): (usize, &Sign)| {
-            let area = &self.areas[sign.area];
-            let foot = on_map(sign.foot, scale);
-            let at = foot + offset;
-            if !near.contains(at) || !area.has_sign(locks, view.zoom) {
-                return None;
-            }
-            let needed = needed(&area.conditions, locks.goals());
-            let price = locks.price(area.top);
-            let (w, names) = (sign.form.w, sign.look.2 * sign.name.len() as f32);
-            let (pays, shut) = (area.multiplier != 1.0, needed.is_some());
-            let far = area.is_far(locks);
-            let h = sign.form.height(names, pays, shut, price.is_some(), far);
-            let above = |foot: Vec2, h: f32| Rect::new(foot.x - w / 2.0, foot.y - h, w, h);
-            let rounded = round(foot, offset) - vec2(0.0, LEGS);
-            Some(Board {
-                sign: i,
-                top: area.top,
-                rect: above(rounded, h),
-                covers: above(at, h + LEGS),
-                needed,
-                price,
-                far,
-            })
-        };
-        signs.iter().enumerate().filter_map(board).collect()
     }
 
-    fn sign(&self, board: &Board) -> (&Sign, &Closed) {
-        let (_, signs) = self.placed.as_ref().expect("a board is of a placed sign");
-        let sign = &signs[board.sign];
-        (sign, &self.areas[sign.area])
+    /// The top area whose sign is open.
+    pub fn open_area(&self) -> Option<usize> {
+        self.open.as_ref().map(|open| self.areas[open.area].top)
     }
 
-    /// The short names that the signs and marks last laid out show, on screen or not.
-    pub fn names(&self, locks: &Locks, zoom: f64) -> HashSet<&str> {
-        let placed = self.placed.as_ref().filter(|(at, _)| *at == zoom);
-        let signs = placed.into_iter().flat_map(|(_, signs)| signs);
-        let areas = signs.map(|sign| &self.areas[sign.area]);
-        let signed = areas.filter(|area| area.has_sign(locks, zoom));
-        let signed = signed.map(|area| area_map::bare(&area.name));
-        signed.chain(self.mark_names()).collect()
-    }
-
-    /// The top area whose price is at `at`.
-    pub fn button_at(&self, boards: &[Board], at: Vec2) -> Option<usize> {
-        let button = |board: &Board| board.button(self.sign(board).0.form);
-        let mut boards = boards.iter();
-        let board = boards.find(|&board| button(board).is_some_and(|r| r.contains(at)))?;
-        Some(board.top)
-    }
-
-    /// Where the price of top area `top` is, for a review shot.
-    pub fn button_of(&self, boards: &[Board], top: usize) -> Option<Rect> {
-        let board = boards.iter().find(|board| board.top == top)?;
-        board.button(self.sign(board).0.form)
-    }
-
-    /// Draws `boards` with what he can do about them now. `mouse` is where it points at them, `held`
+    /// Draws `board` with what he can do about it now. `mouse` is where it points at it, `held`
     /// whether its button is down. Returns the tooltip.
     pub fn draw(
-        &self,
-        boards: &[Board],
-        (goals, money): (u64, u64),
-        (mouse, held): (Vec2, bool),
-        font: &LabelFont,
-    ) -> Option<Tip> {
-        let window = Rect::new(0.0, 0.0, screen_width(), screen_height());
-        let window = ui::inset(window, -8.0);
-        let mut tip = None;
-        for board in boards.iter().filter(|b| b.covers.overlaps(&window)) {
-            let shown = self.draw_board(board, (goals, money), (mouse, held), font);
-            tip = tip.or(shown);
-        }
-        tip
-    }
-
-    fn draw_board(
         &self,
         board: &Board,
         (goals, money): (u64, u64),
         (mouse, held): (Vec2, bool),
         font: &LabelFont,
     ) -> Option<Tip> {
-        let (sign, area) = self.sign(board);
-        let (form, r) = (sign.form, board.rect);
-        for x in [r.x + form.leg, r.right() - form.leg - LEG_W] {
+        let (area, r) = (&self.areas[board.area], board.rect);
+        for x in [r.x + LEG_X, r.right() - LEG_X - LEG_W] {
             let leg = Rect::new(x, r.bottom() - 4.0, LEG_W, LEGS + 4.0);
             ui::rounded_rect(leg, 0.0, hex(style::TEXT));
         }
-        if board.far {
-            ui::filled_card(r, hex(style::SAVINGS_TRACK), hex(style::SWITCH_OFF));
-        } else {
-            ui::card(r);
-        }
+        ui::card(r);
 
-        let mut y = r.y + form.top;
+        let mut y = r.y + TOP;
         let mut row = |h: f32| {
             y += h;
             Rect::new(r.x, y - h, r.w, h)
         };
-        let (size, weight, line_h) = sign.look;
+        let (size, weight, line_h) = area.on_sign.look;
         let mut tip = None;
-        for line in &sign.name {
+        for line in &area.on_sign.lines {
             let at = row(line_h);
             ui::text_centred(font, line, at, Look(size, weight, hex(style::TEXT)));
-            if sign.cut && at.contains(mouse) {
+            if area.on_sign.cut && at.contains(mouse) {
                 tip = Some(Tip::under(at, &area.name));
             }
         }
         if area.multiplier != 1.0 {
-            let goals = if form.full { "Goals pay" } else { "Goals" };
-            let label = format!("{goals} ×{}", area.multiplier);
-            let look = ui::strong(if board.far {
-                style::TEXT_MUTED
-            } else {
-                style::ACCENT_STRONG
-            });
-            ui::text_centred(font, &label, row(ROW_H), look);
+            let label = format!("Goals pay ×{}", area.multiplier);
+            ui::text_centred(font, &label, row(ROW_H), ui::strong(style::ACCENT_STRONG));
         }
-        let padlock = if board.far {
-            Picture::LockFarSmall
-        } else {
-            Picture::LockSmall
-        };
-        let mut locked = |label: &str, color: u32| {
+        if let Some(needed) = board.needed {
+            let unit = if needed == 1 { "goal" } else { "goals" };
+            let label = format!("{goals} / {needed} {unit}");
             let at = row(ROW_H);
-            let w = 15.0 + font.measure(label, ui::BODY, Weight::Regular);
+            let w = 15.0 + font.measure(&label, ui::BODY, Weight::Regular);
             let (x, cy) = (pixel::round(at.center().x - w / 2.0), at.center().y);
-            art::draw_picture(padlock, Rect::new(x, cy - 6.0, 10.0, 12.0));
-            ui::text(font, label, x + 15.0, cy, ui::body(color));
-            at
-        };
-        if board.far {
-            let label = if form.full {
-                "No open neighbour"
-            } else {
-                "Too far"
-            };
-            locked(label, style::TEXT);
-        } else if let Some(needed) = board.needed {
-            let unit = match (form.full, needed) {
-                (false, _) => "",
-                (true, 1) => " goal",
-                (true, _) => " goals",
-            };
-            let label = format!("{goals} / {needed}{unit}");
-            let at = locked(&label, style::TEXT_MUTED);
-            if form.full {
-                let y = at.bottom() + BAR_GAP;
-                let bar = Rect::new(r.x + form.pad, y, r.w - 2.0 * form.pad, BAR_H);
-                ui::rounded_rect(bar, 3.0, hex(style::BAR_TRACK));
-                if goals > 0 {
-                    let share = (goals as f64 / needed as f64) as f32;
-                    let w = (bar.w * share).max(BAR_H);
-                    ui::rounded_rect(Rect { w, ..bar }, 3.0, hex(style::TEXT_SUBTLE));
-                }
+            art::draw_picture(Picture::LockSmall, Rect::new(x, cy - 6.0, 10.0, 12.0));
+            ui::text(font, &label, x + 15.0, cy, ui::body(style::TEXT_MUTED));
+            let bar = Rect::new(r.x + PAD, at.bottom() + BAR_GAP, r.w - 2.0 * PAD, BAR_H);
+            ui::rounded_rect(bar, 3.0, hex(style::BAR_TRACK));
+            if goals > 0 {
+                let share = (goals as f64 / needed as f64) as f32;
+                let w = (bar.w * share).max(BAR_H);
+                ui::rounded_rect(Rect { w, ..bar }, 3.0, hex(style::TEXT_SUBTLE));
             }
         }
 
-        let (Some(at), Some(price)) = (board.button(form), board.price) else {
+        let (Some(at), Some(price)) = (board.button(), board.price) else {
             return tip;
         };
         let hovered = at.contains(mouse);
         let label = shop_card::price(price);
         let says = match board.needed.map(|needed| needed - goals) {
-            None if board.far => "Open an area next to it first".to_string(),
-            Some(1) if board.far => "Needs an open area next to it and 1 more goal".to_string(),
-            Some(more) if board.far => {
-                format!("Needs an open area next to it and {more} more goals")
-            }
             Some(1) => "1 more goal needed".to_string(),
             Some(more) => format!("{more} more goals needed"),
             None if money < price => {
@@ -429,9 +410,7 @@ impl Signs {
             }
             None => "Buy this area".to_string(),
         };
-        if board.far {
-            ui::text_centred(font, &label, at, ui::strong(style::TEXT_MUTED));
-        } else if board.needed.is_none() && money < price {
+        if board.needed.is_none() && money < price {
             let top = Rect { h: 17.0, ..at };
             ui::text_centred(font, &label, top, ui::strong(style::TEXT_SUBTLE));
             shop_card::savings_bar(at, money, price);
@@ -450,6 +429,21 @@ impl Signs {
     }
 }
 
+/// Where the middle under the legs of a sign `room` high stands in an area, wholly inside it at the
+/// first zoom where that fits.
+fn foot(geometry: &Geometry, room: f32) -> (f64, f64) {
+    let steps = ((crate::MAX_ZOOM - MIN_ZOOM) / crate::ZOOM_STEP) as u32;
+    let mut zooms = (0..=steps).map(|i| MIN_ZOOM + f64::from(i) * crate::ZOOM_STEP);
+    let fitted = zooms.find_map(|zoom| {
+        let center = (0.0, 0.0);
+        let scale = View { center, zoom }.world_pixels();
+        let (x, y) = area_map::fit(geometry, vec2(BOARD_W, room) + 6.0, scale)?;
+        Some((x, y + room as f64 / 2.0 / scale))
+    });
+    // A test proves that every area has room for one.
+    fitted.unwrap_or(geometry.outline.min)
+}
+
 /// A place in the world in pixels from `AREAS[0].min`, at `scale` pixels per world.
 fn on_map(at: (f64, f64), scale: f64) -> Vec2 {
     let origin = AREAS[0].min;
@@ -463,37 +457,6 @@ fn on_map(at: (f64, f64), scale: f64) -> Vec2 {
 fn near(screen: (f64, f64)) -> Rect {
     let window = Rect::new(0.0, 0.0, screen.0 as f32, screen.1 as f32);
     ui::inset(window, -osm_walker::labels::TILE_MARGIN as f32)
-}
-
-/// The signs of all `areas` that have room for one at `scale` pixels per world.
-fn place(areas: &[Closed], scale: f64, measure: Measure) -> Vec<Sign> {
-    let areas = areas.iter().enumerate();
-    areas
-        .filter_map(|(i, area)| place_one(i, area, scale, measure))
-        .collect()
-}
-
-/// The sign of `area`, the `i`th, wholly inside it with every row it can ever have.
-fn place_one(i: usize, area: &Closed, scale: f64, measure: Measure) -> Option<Sign> {
-    FORMS.iter().find_map(|form| {
-        let (name, look, cut) = form.name(&area.name, measure)?;
-        let names = look.2 * name.len() as f32;
-        let (pays, shut) = (area.multiplier != 1.0, !area.conditions.is_empty());
-        let priced = area.price > 0;
-        // Room for both, so its feet stay when an area next to it opens.
-        let near = form.height(names, pays, shut, priced, false);
-        let room = near.max(form.height(names, pays, shut, priced, priced)) + LEGS;
-        let (x, y) = area_map::fit(&area.geometry, vec2(form.w, room) + 6.0, scale)?;
-        Some(Sign {
-            area: i,
-            form,
-            name,
-            look,
-            cut,
-            foot: (x, y + room as f64 / 2.0 / scale),
-            room,
-        })
-    })
 }
 
 #[cfg(test)]
@@ -524,7 +487,7 @@ mod tests {
         properties.set_conditions(*near, Vec::new());
         properties.set_price(*near, 0);
         let locks = Locks::new(&properties, 12, BTreeSet::new());
-        (Signs::new(&properties, &locks), locks)
+        (Signs::new(&properties, &locks, &noto_measure), locks)
     }
 
     pub fn view(center: (f64, f64), zoom: f64) -> View {
@@ -534,56 +497,41 @@ mod tests {
     #[test]
     fn every_area_has_room_for_a_whole_sign_when_zoomed_in() {
         let properties = closed(25, 99999);
-        let signs = Signs::new(&properties, &Locks::new(&properties, 0, BTreeSet::new()));
-        let scale = view((0.0, 0.0), crate::MAX_ZOOM).world_pixels();
-        let placed = place(&signs.areas, scale, &noto_measure);
-        // An area without one could never be bought.
-        assert_eq!(placed.len(), AREAS.len());
-        assert!(placed.iter().all(|sign| !sign.cut));
+        let locks = Locks::new(&properties, 0, BTreeSet::new());
+        let signs = Signs::new(&properties, &locks, &noto_measure);
+        assert_eq!(signs.areas.len(), AREAS.len());
+        let outside = |a: &&Closed| a.foot == a.geometry.outline.min;
+        assert_eq!(signs.areas.iter().filter(outside).count(), 0);
+        assert!(signs.areas.iter().all(|area| !area.on_sign.cut));
     }
 
     #[test]
     fn board_heights_are_pinned() {
-        let [full, small] = &FORMS;
         let heights = [
-            full.height(20.0, false, true, false, false),
-            full.height(20.0, false, false, true, false),
-            full.height(20.0, true, false, true, false),
-            full.height(20.0, false, true, true, false),
-            full.height(40.0, true, true, true, false),
-            small.height(18.0, false, true, true, false),
-            full.height(20.0, false, false, true, true),
-            full.height(20.0, false, true, true, true),
-            small.height(18.0, false, false, true, true),
+            height(20.0, false, true, false),
+            height(20.0, false, false, true),
+            height(20.0, true, false, true),
+            height(20.0, false, true, true),
+            height(40.0, true, true, true),
         ];
-        assert_eq!(
-            heights,
-            [66.0, 77.0, 95.0, 104.0, 142.0, 84.0, 95.0, 95.0, 84.0]
-        );
+        assert_eq!(heights, [66.0, 77.0, 95.0, 104.0, 142.0]);
     }
 
     #[test]
-    fn a_name_gets_shorter_then_smaller_and_only_the_full_board_cuts_it() {
-        let [full, small] = &FORMS;
-        let of = |form: &Form, name: &str| {
-            let (lines, look, cut) = form.name(name, &noto_measure)?;
-            Some((lines.join("|"), look.0, cut))
-        };
-        let some = |s: &str, size, cut| Some((s.to_string(), size, cut));
+    fn a_name_gets_shorter_then_smaller_and_is_cut_last() {
         let cases = [
-            ("Център", "Център", ui::LEAD),
-            ("ж.к. Иван Вазов", "ж.к. Иван Вазов", ui::LEAD),
-            ("ж.к. Света Троица Нова", "ж.к. Света|Троица Нова", ui::LEAD),
-            ("ж.к. Противотуберкул", "Противотуберкул", ui::LEAD),
+            ("Център", "Център"),
+            ("ж.к. Иван Вазов", "ж.к. Иван Вазов"),
+            ("ж.к. Света Троица Нова", "ж.к. Света|Троица Нова"),
+            ("ж.к. Противотуберкул", "Противотуберкул"),
         ];
-        for (name, lines, size) in cases {
-            assert_eq!(of(full, name), some(lines, size, false), "{name}");
+        for (name, lines) in cases {
+            let shown = Name::new(name, &noto_measure);
+            assert_eq!((&*shown.lines.join("|"), shown.look.0), (lines, ui::LEAD));
+            assert!(!shown.cut, "{name}");
         }
-        assert_eq!(of(small, "ж.к. Иван"), some("Иван", ui::BODY, false));
-        let long = "ж.к. Непоносимодългоиметонаквартала";
-        assert_eq!(of(small, long), None);
-        let (cut, size, was_cut) = of(full, long).unwrap();
-        assert!(cut.ends_with('…') && size == ui::CAPTION && was_cut);
+        let long = Name::new("ж.к. Непоносимодългоиметонаквартала", &noto_measure);
+        assert!(long.lines[0].ends_with('…') && long.look.0 == ui::CAPTION && long.cut);
     }
 
     #[test]
@@ -595,86 +543,161 @@ mod tests {
         assert_eq!(needed(&[], 0), None);
     }
 
+    const BAR: Rect = Rect {
+        x: 12.0,
+        y: 12.0,
+        w: 500.0,
+        h: 48.0,
+    };
+
+    fn next_door() -> usize {
+        areas::index_of("ж.к. Гоце Делчев").unwrap()
+    }
+
+    /// The mouse moved to `at`, which is over `area`.
+    fn moved(at: Vec2, area: usize) -> Pointer<'static> {
+        Pointer {
+            at: Some(at),
+            area: Some(area),
+            held: false,
+            moved: true,
+            blocked: &[BAR],
+            player: None,
+        }
+    }
+
+    /// The view with the foot of `top`'s sign at `at`.
+    fn foot_at(signs: &Signs, top: usize, at: (f64, f64), zoom: f64) -> View {
+        let foot = signs.areas.iter().find(|a| a.top == top).unwrap().foot;
+        let from = (SCREEN.0 - at.0, SCREEN.1 - at.1);
+        view(view(foot, zoom).screen_to_world(from, SCREEN), zoom)
+    }
+
+    fn board(signs: &Signs, locks: &Locks, view: &View) -> Option<Board> {
+        signs.board(locks, view, SCREEN, std::ops::Add::add)
+    }
+
     #[test]
-    fn a_sign_keeps_its_feet_until_its_area_opens() {
+    fn only_pointing_at_a_near_area_close_up_opens_its_sign() {
         let (mut signs, locks) = all_closed(13, 180);
-        let top = areas::index_of("ж.к. Гоце Делчев").unwrap();
-        let of = |boards: Vec<Board>| boards.into_iter().find(|b| b.top == top);
-        let (min, max) = (AREAS[top].min, AREAS[top].max);
-        let here = view(((min.0 + max.0) / 2.0, (min.1 + max.1) / 2.0), 16.0);
-        let mut lay_out = |zoom| {
-            let view = View { zoom, ..here };
-            signs.lay_out(&locks, &view, SCREEN, &noto_measure, std::ops::Add::add)
+        let (near, mouse) = (next_door(), vec2(400.0, 420.0));
+        let far = areas::index_of("гр. Банкя").unwrap();
+        let mut opens = |zoom, pointer| {
+            signs.close();
+            let view = foot_at(&signs, near, (400.0, 400.0), zoom);
+            signs.zoom = zoom;
+            signs.point(&locks, &view, SCREEN, pointer);
+            signs.open_area()
         };
-        assert!(of(lay_out(12.0)).is_none());
-        let shut = of(lay_out(16.0)).unwrap();
+        assert_eq!(opens(15.0, moved(mouse, near)), Some(near));
+        assert_eq!(opens(14.75, moved(mouse, near)), None);
+        assert_eq!(opens(15.0, moved(mouse, far)), None);
+        let still = |held, moved_now| Pointer {
+            held,
+            moved: moved_now,
+            ..moved(mouse, near)
+        };
+        assert_eq!(opens(15.0, still(false, false)), None, "the map glided");
+        assert_eq!(opens(15.0, still(true, true)), None, "a drag");
+        let chrome = Pointer {
+            at: None,
+            area: None,
+            ..moved(mouse, near)
+        };
+        assert_eq!(opens(15.0, chrome), None);
+    }
+
+    #[test]
+    fn an_open_sign_stays_while_he_is_on_it_or_its_area_or_drags() {
+        let (mut signs, locks) = all_closed(13, 180);
+        let near = next_door();
+        let other = *areas::NEIGHBOURS[near].iter().max().unwrap();
+        let view = foot_at(&signs, near, (400.0, 400.0), 15.0);
+        signs.point(&locks, &view, SCREEN, moved(vec2(400.0, 420.0), near));
+        let shown = board(&signs, &locks, &view).unwrap();
+        let button = shown.button().unwrap().center();
+        assert_eq!(shown.button_at(button), Some(near));
+        assert_eq!(shown.button_at(shown.rect.point()), None);
+
+        // Over the board, though that covers another area there.
+        signs.point(&locks, &view, SCREEN, moved(button, other));
+        assert_eq!(signs.open_area(), Some(near));
+        let away = vec2(100.0, 500.0);
+        let drag = Pointer {
+            held: true,
+            ..moved(away, other)
+        };
+        signs.point(&locks, &view, SCREEN, drag);
+        assert_eq!(signs.open_area(), Some(near));
+        signs.point(&locks, &view, SCREEN, moved(away, other));
+        assert_ne!(signs.open_area(), Some(near));
+    }
+
+    #[test]
+    fn a_sign_without_room_at_its_foot_stands_at_the_mouse() {
+        let (mut signs, locks) = all_closed(13, 180);
+        let near = next_door();
+        for (foot, mouse) in [
+            // Off the window, at each of its corners.
+            ((-300.0, 300.0), vec2(1.0, 599.0)),
+            ((-300.0, 300.0), vec2(799.0, 1.0)),
+            ((400.0, 1200.0), vec2(799.0, 599.0)),
+            // Under the bar.
+            ((250.0, 100.0), vec2(250.0, 62.0)),
+        ] {
+            let view = foot_at(&signs, near, foot, 17.0);
+            signs.close();
+            signs.point(&locks, &view, SCREEN, moved(mouse, near));
+            let shown = board(&signs, &locks, &view).unwrap_or_else(|| panic!("{mouse}"));
+            assert!(shown.is_clear(SCREEN, &[BAR]), "{mouse}");
+            assert!(ui::inset(shown.covers(), -0.1).contains(mouse), "{mouse}");
+        }
+
+        let (mouse, player) = (vec2(400.0, 300.0), vec2(400.0, 250.0));
+        let view = foot_at(&signs, near, (-300.0, 300.0), 17.0);
+        for (player, covers_him) in [(None, true), (Some(player), false)] {
+            signs.close();
+            let pointer = Pointer {
+                player,
+                ..moved(mouse, near)
+            };
+            signs.point(&locks, &view, SCREEN, pointer);
+            let shown = board(&signs, &locks, &view).unwrap();
+            assert_eq!(shown.rect.contains(vec2(400.0, 250.0)), covers_him);
+        }
+    }
+
+    #[test]
+    fn a_sign_keeps_its_foot_until_its_area_opens_and_the_next_waits_for_the_mouse() {
+        let (mut signs, locks) = all_closed(13, 180);
+        let top = next_door();
+        let here = foot_at(&signs, top, (400.0, 400.0), 16.0);
+        let mouse = vec2(400.0, 420.0);
+        signs.point(&locks, &here, SCREEN, moved(mouse, top));
+        let shut = board(&signs, &locks, &here).unwrap();
         assert_eq!((shut.needed, shut.price), (Some(13), Some(180)));
-
         locks.goal_reached();
-        let boards = lay_out(16.0);
-        let open = boards.iter().find(|b| b.top == top).unwrap();
+        let open = board(&signs, &locks, &here).unwrap();
         assert_eq!(open.needed, None);
-        assert_eq!(open.covers.bottom(), shut.covers.bottom());
-        assert!(open.covers.h < shut.covers.h);
-        let button = signs.button_of(&boards, top).unwrap();
-        assert_eq!(signs.button_at(&boards, button.center()), Some(top));
-        let name = open.rect.point() + vec2(open.rect.w / 2.0, 15.0);
-        assert_eq!(signs.button_at(&boards, name), None);
-        assert!(signs.names(&locks, 16.0).contains("Гоце Делчев"));
+        assert_eq!(open.covers().bottom(), shut.covers().bottom());
+        assert!(open.covers().h < shut.covers().h);
 
+        let far = areas::NEIGHBOURS[top].iter().copied();
+        let far = far.filter(|&area| locks.is_top_closed(area) && !locks.borders_open(area));
+        let far = far.min().unwrap();
         let mut save = osm_walker::save::Save {
             money: 200,
             ..Default::default()
         };
         assert!(save.buy_area(&locks, top) && save.money == 20);
-        assert!(
-            of(signs.lay_out(&locks, &here, SCREEN, &noto_measure, std::ops::Add::add)).is_none()
-        );
-        assert!(!signs.names(&locks, 16.0).contains("Гоце Делчев"));
-    }
-
-    #[test]
-    fn a_far_area_has_no_sign_close_up_until_an_area_next_to_it_opens() {
-        let (mut signs, locks) = all_closed(12, 180);
-        let next = areas::index_of("ж.к. Гоце Делчев").unwrap();
-        let far = areas::NEIGHBOURS[next].iter().copied();
-        let far = far.filter(|&area| locks.is_top_closed(area) && !locks.borders_open(area));
-        let far = far.min().unwrap();
-        let mut board = |locks: &Locks, zoom| {
-            let view = view(AREAS[far].min, zoom);
-            let round = std::ops::Add::add;
-            let boards = signs.lay_out(locks, &view, (1e6, 1e6), &noto_measure, round);
-            boards.into_iter().find(|b| b.top == far)
+        let still = Pointer {
+            moved: false,
+            ..moved(mouse, far)
         };
-        assert!(board(&locks, 17.0).is_none());
-        let mut save = osm_walker::save::Save {
-            money: 360,
-            ..Default::default()
-        };
-        assert!(!save.buy_area(&locks, far) && save.buy_area(&locks, next));
-        assert!(!board(&locks, 17.0).unwrap().far);
-        assert!(save.buy_area(&locks, far));
-        assert!(board(&locks, 17.0).is_none());
-    }
-
-    #[test]
-    fn a_far_sign_keeps_its_feet_when_an_area_next_to_it_opens() {
-        // Large enough for a sign at the furthest zoom that shows far ones.
-        let far = areas::index_of("Център").unwrap();
-        let properties = closed(0, 100);
-        let near = *areas::NEIGHBOURS[far].iter().min().unwrap();
-        let board = |bought| {
-            let locks = Locks::new(&properties, 0, bought);
-            let mut signs = Signs::new(&properties, &locks);
-            let view = view(AREAS[far].min, FAR_ZOOM);
-            let round = std::ops::Add::add;
-            let boards = signs.lay_out(&locks, &view, (4000.0, 4000.0), &noto_measure, round);
-            boards.into_iter().find(|b| b.top == far).unwrap()
-        };
-        let before = board(BTreeSet::new());
-        let after = board(BTreeSet::from([near]));
-        assert!(before.far && !after.far);
-        assert!(after.covers.h < before.covers.h);
-        assert_eq!(after.covers.bottom(), before.covers.bottom());
+        signs.point(&locks, &here, SCREEN, still);
+        assert_eq!(signs.open_area(), None);
+        // It was far until he bought the one next to it.
+        signs.point(&locks, &here, SCREEN, moved(mouse, far));
+        assert_eq!(signs.open_area(), Some(far));
     }
 }

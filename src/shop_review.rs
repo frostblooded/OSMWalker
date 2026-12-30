@@ -20,7 +20,7 @@ use crate::side_panel::SidePanel;
 const PLAYER: (f64, f64) = (42.6724338669399, 23.296380043029785);
 const SHOPS: [(f64, f64); 2] = [(42.6694, 23.2923), (42.6700, 23.3034)];
 
-pub const PAGES: [&str; 33] = [
+pub const PAGES: [&str; 34] = [
     "shop",
     "shop_tip",
     "shop_cart",
@@ -54,6 +54,7 @@ pub const PAGES: [&str; 33] = [
     "sign_z13",
     "sign_z14",
     "sign_z16",
+    "sign_z17",
 ];
 
 /// What a page shows.
@@ -70,7 +71,7 @@ pub struct Review {
     /// He has just reached the shop.
     pub received: bool,
     pub mouse: Vec2,
-    /// The area (an `AREAS` index) that the mouse is on instead, on the price if it has a sign.
+    /// The area (an `AREAS` index) that the mouse is on instead, on the price if its sign opens.
     pub sign: Option<usize>,
     /// Its button is held down.
     pub held: bool,
@@ -152,8 +153,9 @@ impl Review {
             zoom: match name {
                 "sign_z12" => 12.0,
                 "sign_z13" => 13.0,
-                "sign_shut" | "sign_z14" => 14.0,
+                "sign_z14" => 14.0,
                 "sign_z16" => 16.0,
+                "sign_z17" => 17.0,
                 _ => crate::START_ZOOM,
             },
             panel: SidePanel::held_at(match name {
@@ -177,13 +179,16 @@ impl Review {
                 // On the bar's menu button, at 800x600.
                 "shop_bar_tip" => vec2(488.0, 36.0),
                 "shop_tab_tip" | "shop_tab_down" => vec2(778.0, 126.0),
+                // On their areas, whose own places for a sign are off the window.
+                "sign_dear" => vec2(650.0, 400.0),
+                "sign_z17" => vec2(240.0, 500.0),
                 _ => crate::OFF_WINDOW,
             },
             sign: match name {
-                "sign_hover" | "sign_down" | "sign_z13" => Some(area(FOR_SALE)),
+                "sign_hover" | "sign_down" | "sign_z13" | "sign_z17" => Some(area(FOR_SALE)),
                 "sign_dear" => Some(area("Южен парк")),
                 "sign_far" => Some(area(FAR)),
-                "sign_shut" => Some(area("ж.к. Лозенец")),
+                "sign_shut" => Some(area("ж.к. Иван Вазов")),
                 _ => None,
             },
             held: matches!(name, "shop_tab_down" | "sign_down"),

@@ -17,19 +17,19 @@ The app is one 800x600 (logical pixels) macroquad window (resizable). Everything
 - **The bar**: top left. The money, the goal with its distance, time and progress, the game's only view controls (Follow and Path), and the button that opens the Esc menu.
 - **Corner chrome**: one line bottom left with the attribution, FPS and zoom. Quiet, never competing with the bar.
 - **Side panel**: docked right, opened by an always-white tab on the right edge. It holds the shop. The map's centre moves into what it leaves free, and the game goes on beside it.
-- **Map marks**: the player marker, the walk route, the goal ring or its edge marker, the shops in open areas, the gray over closed ones with its line, and the signs in them. They sit on the map and must read on every Carto colour (roads, parks, water, buildings) at every zoom.
+- **Map marks**: the player marker, the walk route, the goal ring or its edge marker, the shops in open areas, the gray over closed ones with its line, the marks in them and the open sign. They sit on the map and must read on every Carto colour (roads, parks, water, buildings) at every zoom.
 - **Debug window**: debug builds only, top right, behind the "Debug" button. A tool for the maintainer; dense is fine, but it follows the same system.
 - **Esc menu**: window centre, only while open. The one surface that may dim the map, because the game is paused. Only it, the loading screen and, in a small window, the side panel may cover the player.
 - **Loading screen**: the whole window at startup, until the player has spawned and the map around him is ready. No other chrome shows with it. It is opaque except in its 200 ms fade.
 - **Editor** (`cargo run editor`): the map left, the property panel right. The Debug button sits at the map's right edge, not the window's, and the bottom line at its left. Its parts are in `docs/editor-design-system.md`.
 
-Map labels slide under the chrome, like roads and buildings; never hide a label because chrome covers it, or it flickers while panning. A sign is part of the map and never moves against it, so it may. While areas are shown, the map's own labels are hidden. So every chrome surface is opaque. A new chrome element adds its rect to `blocked` in `src/main.rs`, which keeps the edge goal marker clear of it, except the Esc menu and the loading screen, which lie over everything.
+Map labels slide under the chrome, like roads and buildings; never hide a label because chrome covers it, or it flickers while panning. An area's mark never moves against the map, so it may; a sign comes and goes, so it covers labels and hides none. While areas are shown, the map's own labels are hidden. So every chrome surface is opaque. A new chrome element adds its rect to `blocked` in `src/main.rs`, which keeps the edge goal marker clear of it, except the Esc menu and the loading screen, which lie over everything.
 
 ## Focus
 
 - The map is the main task. Chrome takes the least room that still reads at a glance.
 - Three type sizes across all chrome, plus two larger ones for the shop's figures. Rank with colour and weight, not more sizes.
-- At most one prominent (filled) control in view. Everything else is quiet. In the game it is the shop's "Go to shop after this goal", beside the prices, in the shop and on the signs of areas for sale, which are all filled because buying is what they are for; the tab that opens the shop stays white. The Esc menu dims it.
+- At most one prominent (filled) control in view. Everything else is quiet. In the game it is the shop's "Go to shop after this goal", beside the prices, in the shop and on the open sign of an area for sale, which are all filled because buying is what they are for; the tab that opens the shop stays white. The Esc menu dims it.
 - Status (goal, distance, searching) is a compact line or chip next to what it describes, never a full-width block.
 
 ## Grouping and placement
