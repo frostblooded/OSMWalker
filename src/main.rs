@@ -532,13 +532,20 @@ async fn play() {
         let debug_covers = debug_ui.as_ref().is_some_and(|ui| ui.covers());
         #[cfg(not(debug_assertions))]
         let debug_covers = false;
+        // The open sign may lie over chrome, which then doesn't see the mouse.
+        let on_board = !debug_covers
+            && signs
+                .as_ref()
+                .and_then(|s| s.board(&locks, &as_drawn(&view), screen, pixel::round_on_map))
+                .is_some_and(|board| board.takes(mouse.into()));
+        let chrome_mouse = if on_board { OFF_WINDOW } else { mouse.into() };
         let was_open = menu.is_open();
         let mut action = None;
         if playing && !opaque {
             let esc = is_key_pressed(KeyCode::Escape) && !esc_taken;
             let on_button = panel
                 .as_ref()
-                .is_some_and(|p| p.is_on_menu_button(mouse.into()));
+                .is_some_and(|p| p.is_on_menu_button(chrome_mouse));
             let button = pressed && on_button && !debug_covers;
             let input = menu::Input {
                 esc: esc && (menu.is_open() || !side_panel.take_esc(now)),
@@ -575,7 +582,7 @@ async fn play() {
         let pointer = if masked {
             OFF_WINDOW
         } else {
-            review.map_or(mouse.into(), |(.., (mouse, _))| mouse)
+            review.map_or(chrome_mouse, |(.., (mouse, _))| mouse)
         };
 
         let shop_layout = shop_card::layout(side.panel, side.wide);
@@ -583,7 +590,7 @@ async fn play() {
         let has_tabs = panel.is_some() && walker.is_some();
         let opened = has_tabs && !debug_covers && {
             let input = ui::Input {
-                mouse: mouse.into(),
+                mouse: chrome_mouse,
                 pressed,
             };
             side_panel.input(&side, input, now)
@@ -610,9 +617,9 @@ async fn play() {
         }
         let over_panel = panel
             .as_ref()
-            .is_some_and(|p| p.is_mouse_over(mouse.into()));
+            .is_some_and(|p| p.is_mouse_over(chrome_mouse));
         // So does the open list of debug pages, wherever the mouse is.
-        let over_ui = debug_covers || over_panel || chrome.iter().any(|r| r.contains(mouse.into()));
+        let over_ui = debug_covers || over_panel || chrome.iter().any(|r| r.contains(chrome_mouse));
 
         if masked {
             press = None;
@@ -621,7 +628,7 @@ async fn play() {
             press = (!over_ui).then_some(mouse.into());
             if let Some(panel) = panel.as_mut().filter(|_| !debug_covers) {
                 let camera = panel.settings.camera;
-                panel.input(mouse.into());
+                panel.input(chrome_mouse);
                 if panel.settings.camera != camera && smoke_screenshot.is_none() {
                     glide = walker
                         .as_ref()
@@ -634,7 +641,7 @@ async fn play() {
         let done = match (&mut save, &mut walker) {
             (Some(file), Some(walker)) if side.p > 0.0 && !masked && !debug_covers => {
                 let input = ui::Input {
-                    mouse: mouse.into(),
+                    mouse: chrome_mouse,
                     pressed,
                 };
                 let his = (&mut file.save, &items, walker);
@@ -984,15 +991,21 @@ async fn play() {
         let player_at = walker.as_ref();
         let player_at = player_at.map(|walker| draw_view.pixel(walker.position(), screen));
         let pointing = match review {
-            Some((_, _, area, (mouse, _))) => sign::Pointer {
-                at: area.map(|_| mouse),
+            // Once he has spawned, or the sign couldn't keep clear of him.
+            Some((_, _, area, (mouse, _))) if walker.is_some() => sign::Pointer {
+                // On the area's mark, unless the page says where.
+                at: area.map(|top| {
+                    let foot = signs.as_ref().and_then(|signs| signs.foot_of(top));
+                    let foot = foot.filter(|_| mouse == OFF_WINDOW);
+                    foot.map_or(mouse, |foot| draw_view.pixel(foot, screen))
+                }),
                 area,
                 held: false,
                 moved: true,
                 blocked: &blocked,
                 player: player_at,
             },
-            None => sign::Pointer {
+            _ => sign::Pointer {
                 at: on_map.then(|| mouse.into()),
                 area: on_map
                     .then(|| draw_view.screen_to_world(mouse_pixel, screen))
@@ -1003,7 +1016,6 @@ async fn play() {
                 player: player_at,
             },
         };
-        let lit = pointing.area.filter(|_| !pointing.held);
         if let Some(signs) = &mut signs {
             if show_areas || masked {
                 signs.close();
@@ -1011,8 +1023,7 @@ async fn play() {
                 signs.point(&locks, &draw_view, screen, pointing);
             }
         }
-        let lit = signs.as_ref().and_then(Signs::open_area).or(lit);
-        let lit = lit.filter(|&top| !show_areas && locks.is_top_closed(top));
+        let lit = signs.as_ref().and_then(Signs::open_area);
         let money = save.as_ref().map_or(0, |file| file.save.money);
         let marks = match &mut signs {
             Some(signs) if !show_areas => {
@@ -1114,10 +1125,10 @@ async fn play() {
             areas.draw_labels(locks.goals(), &draw_view, screen, font);
         }
 
-        let mark_tip = signs.as_ref().and_then(|signs| {
-            signs.draw_marks(&marks, lit, font);
-            signs.mark_tip(&marks, lit?, mouse.into(), &blocked, &measure)
-        });
+        if let Some(signs) = &signs {
+            signs.draw_marks(&marks, font);
+        }
+
         #[cfg(debug_assertions)]
         let show_shops = debug_ui.as_ref().is_some_and(|ui| ui.settings.show_shops);
         #[cfg(not(debug_assertions))]
@@ -1172,21 +1183,6 @@ async fn play() {
         } else if let Some((area, ui)) = hovered_area.zip(debug_ui.as_ref()) {
             area_map::draw_card(area, &his_areas, mouse.into(), screen_size, ui.rect, font);
         }
-
-        // Over the shops and the goal, which would cut into its text.
-        let sign_tip = signs.as_ref().and_then(|signs| {
-            let board = signs.board(&locks, &draw_view, screen, pixel::round_on_map)?;
-            let at: Vec2 = mouse.into();
-            // A drag of the map across a button never lights it.
-            let on_same =
-                |press: Vec2| is_click(press, at) && board.button_at(press) == board.button_at(at);
-            let free = !over_ui && !masked && (!held || press.is_some_and(on_same));
-            let (at, held) = match review {
-                Some((.., (_, held))) => (board.button().map_or(OFF_WINDOW, |r| r.center()), held),
-                None => (if free { at } else { OFF_WINDOW }, held),
-            };
-            signs.draw(&board, (locks.goals(), money), (at, held), font)
-        });
 
         let mut pose = mood.pose(menu.is_open(), now);
         // A smoke shot must not catch it half way.
@@ -1265,10 +1261,24 @@ async fn play() {
                 let shop = Shop::new(&file.save, &items, walker, pose.awake());
                 tip.or(shop_card.draw(&shop_layout, &shop, now, font, bar_pointer))
             });
+        // Over everything, so that he can always read and press it.
+        let sign_tip = signs.as_ref().and_then(|signs| {
+            let board = signs.board(&locks, &draw_view, screen, pixel::round_on_map)?;
+            let at: Vec2 = mouse.into();
+            // A drag of the map across a button never lights it.
+            let on_same =
+                |press: Vec2| is_click(press, at) && board.button_at(press) == board.button_at(at);
+            let free = !over_ui && !masked && (!held || press.is_some_and(on_same));
+            let (at, held) = match review {
+                Some((.., (_, held))) => (board.button().map_or(OFF_WINDOW, |r| r.center()), held),
+                None => (if free { at } else { OFF_WINDOW }, held),
+            };
+            signs.draw(&board, (locks.goals(), money), (at, held), font)
+        });
         let tip = bar_tip.or(side_tip);
         #[cfg(debug_assertions)]
         let tip = tip.or_else(|| debug_ui.as_ref()?.tip.clone());
-        let tip = tip.or(sign_tip).or(mark_tip);
+        let tip = tip.or(sign_tip);
         let mut draw_tip = |tip: Option<ui::Tip>| {
             let shown = tip_fade.step(tip.as_ref().map(|tip| tip.label.as_str()), now);
             if let Some(tip) = &tip {

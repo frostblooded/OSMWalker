@@ -38,7 +38,7 @@ A theme is not decoration on the same layout. If the new look is today's white b
 - State never by colour alone.
 - The goal, its distance, the money and the save warning are always reachable; money and distance are never cut. A long street name is cut with "…" and its full form can be seen.
 - Mouse targets at least 24x24, main controls 28 or more; 4 px between any two.
-- Nothing overlaps or leaves the window from 480x360 up.
+- Nothing overlaps or leaves the window from 480x360 up. The one exception, which the maintainer asked for: the sign of the area he points at always shows, over the chrome where no spot is free, so that he can buy the area.
 - The OpenStreetMap, OpenMapTiles and OpenFreeMap credits stay readable.
 - No fixed delays, and no animation the player must wait for.
 - A key never destroys progress, and neither does a double click.

@@ -1,5 +1,5 @@
-//! The marks and the sign of closed areas. Every closed area has a mark (`mark`); pointing at one he
-//! can work towards opens its sign: a board on two legs with the area's name, what its goals pay,
+//! The marks and the sign of closed areas. Every closed area has a mark (`mark`); pointing at one
+//! opens its sign: a board on two legs with the area's name, what its goals pay,
 //! what is left to open it, and its price, which is the button that buys it. A mark is part of the
 //! map: it stands still in its area.
 
@@ -22,8 +22,6 @@ use mark::Marks;
 
 /// The furthest out he can zoom.
 const MIN_ZOOM: f64 = crate::MIN_ZOOM;
-/// Signs open from this zoom on: the one he starts at.
-const SIGN_ZOOM: f64 = crate::START_ZOOM;
 /// The radius of the player's halo.
 const PLAYER_R: f32 = 21.0;
 /// How far the legs go below the board.
@@ -155,9 +153,9 @@ pub struct Pointer<'a> {
     pub held: bool,
     /// It has moved since the last frame.
     pub moved: bool,
-    /// The chrome, which a sign never goes under.
+    /// The chrome, which a sign keeps clear of where it can. It is drawn over it.
     pub blocked: &'a [Rect],
-    /// The player's middle; he is drawn over a sign.
+    /// The player's middle, which a sign keeps clear of too.
     pub player: Option<Vec2>,
 }
 
@@ -172,15 +170,21 @@ pub struct Board {
     /// The goals he needs, when he has fewer.
     needed: Option<u64>,
     price: Option<u64>,
+    /// He can't buy it yet, because it borders no open area.
+    far: bool,
 }
 
 impl Board {
-    /// Where its price is.
+    /// Where its price is, unless it is far and has nothing to press.
     pub fn button(&self) -> Option<Rect> {
-        self.price?;
+        self.price.filter(|_| !self.far)?;
+        Some(self.price_slot())
+    }
+
+    fn price_slot(&self) -> Rect {
         let (r, w) = (self.rect, BOARD_W - 2.0 * PAD);
         let y = r.bottom() - BOTTOM - SLOT_H;
-        Some(Rect::new(r.x + PAD, y, w, BUTTON_H))
+        Rect::new(r.x + PAD, y, w, BUTTON_H)
     }
 
     /// The top area whose price is at `at`.
@@ -193,11 +197,21 @@ impl Board {
         Rect { h, ..self.rect }
     }
 
-    /// Whether the board, without its legs, is in the window and off the chrome.
-    fn is_clear(&self, screen: (f64, f64), blocked: &[Rect]) -> bool {
+    /// Whether it takes the mouse at `at` from what it covers. One with nothing to press never does.
+    pub fn takes(&self, at: Vec2) -> bool {
+        self.button().is_some() && self.covers().contains(at)
+    }
+
+    /// Whether the board, without its legs, is in the window.
+    fn is_in_window(&self, screen: (f64, f64)) -> bool {
         let r = self.rect;
-        let inside = r.x >= 0.0 && r.y >= 0.0 && r.right() <= screen.0 as f32;
-        inside && r.bottom() <= screen.1 as f32 && !blocked.iter().any(|b| b.overlaps(&r))
+        r.x >= 0.0 && r.y >= 0.0 && r.right() <= screen.0 as f32 && r.bottom() <= screen.1 as f32
+    }
+
+    /// How many square pixels of `blocked` the board lies on.
+    fn on_chrome(&self, blocked: &[Rect]) -> f32 {
+        let shared = blocked.iter().filter_map(|&b| self.rect.intersect(b));
+        shared.map(|r| r.w * r.h).sum()
     }
 }
 
@@ -241,59 +255,74 @@ impl Signs {
         }
     }
 
-    /// Opens and closes signs as he points; call it once a frame. Only a move of the mouse or a zoom
-    /// opens one: a map that glides under it, or a purchase, never puts a price where he is about to
-    /// click. The open sign wins over the areas it covers, so he can always reach its price.
+    /// Opens and closes signs as he points; call it once a frame. A sign with a price to press wins
+    /// over the areas it covers, so he can always reach it; a far one never hides its neighbours from
+    /// the mouse. A map that glides under a still mouse, or a purchase, never puts a price under it,
+    /// where he is about to click.
     pub fn point(&mut self, locks: &Locks, view: &View, screen: (f64, f64), pointer: Pointer) {
         let zoomed = std::mem::replace(&mut self.zoom, view.zoom) != view.zoom;
-        let can_open = |area: &Closed| locks.is_top_closed(area.top) && !area.is_far(locks);
-        let closed = |open: &Open| !can_open(&self.areas[open.area]);
-        if view.zoom < SIGN_ZOOM || self.open.as_ref().is_some_and(closed) {
-            self.open = None;
-        }
+        self.open
+            .take_if(|open| !locks.is_top_closed(self.areas[open.area].top));
         if pointer.held {
             return;
         }
         let board = |open: &Open| self.board_of(open, locks, view, screen, std::ops::Add::add);
-        let is_clear = |open: &Open| board(open).is_clear(screen, pointer.blocked);
+        let on_him = |open: &Open| {
+            let on_him = |at| ui::inset(board(open).rect, -PLAYER_R).contains(at);
+            pointer.player.is_some_and(on_him)
+        };
+        // The best first: clear of the chrome, then of the player.
+        let compare = |a: &Open, b: &Open| {
+            let [on_a, on_b] = [a, b].map(|open| board(open).on_chrome(pointer.blocked));
+            on_a.total_cmp(&on_b).then(on_him(a).cmp(&on_him(b)))
+        };
         let stays = |open: &Open| {
             let on_area = pointer.area == Some(self.areas[open.area].top);
-            let on = |at| on_area || board(open).covers().contains(at);
-            pointer.at.is_some_and(on) && is_clear(open)
+            let stays_at = |at| {
+                let board = board(open);
+                let is_clear = board.on_chrome(pointer.blocked) == 0.0 && !on_him(open);
+                // It moves clear of the chrome and the player, but not from under the mouse.
+                (on_area || board.takes(at))
+                    && (is_clear || !zoomed && board.covers().contains(at))
+                    && board.is_in_window(screen)
+            };
+            pointer.at.is_some_and(stays_at)
         };
         if self.open.as_ref().is_some_and(stays) {
             return;
         }
-        let may_open = view.zoom >= SIGN_ZOOM && (pointer.moved || zoomed);
-        let area = pointer.area.filter(|_| may_open).and_then(|top| {
+        let still = !pointer.moved && !zoomed;
+        let area = pointer.area.and_then(|top| {
             let mut areas = self.areas.iter();
-            areas.position(|area| area.top == top && can_open(area))
+            areas.position(|area| area.top == top && locks.is_top_closed(top))
         });
         let open = pointer.at.zip(area).and_then(|(at, area)| {
             let foot = self.areas[area].foot;
             let home = Open { area, foot };
             let (w, h) = (BOARD_W, board(&home).covers().h);
-            let ys = [0.0, h, h / 2.0];
-            let by = ys
-                .into_iter()
-                .flat_map(|y| [0.0, -w / 2.0, w / 2.0].map(|x| vec2(x, y)));
+            let (xs, ys) = ([0.0, -0.5, 0.5, -0.25, 0.25], [0.0, 1.0, 0.5, 0.25, 0.75]);
+            let by = ys.into_iter().flat_map(|y| xs.map(|x| vec2(x * w, y * h)));
             let at_mouse = by.map(|by| {
                 let foot = (at + by).as_dvec2();
                 let foot = view.screen_to_world((foot.x, foot.y), screen);
                 Open { area, foot }
             });
-            let mut clear: Vec<Open> = std::iter::once(home)
-                .chain(at_mouse)
-                .filter(is_clear)
-                .collect();
-            let misses_him = |open: &Open| {
-                let on_him = |at| ui::inset(board(open).rect, -PLAYER_R).contains(at);
-                !pointer.player.is_some_and(on_him)
+            let fits = |open: &Open| {
+                let board = board(open);
+                board.is_in_window(screen) && !(still && board.button_at(at).is_some())
             };
-            let best = clear.iter().position(misses_him).unwrap_or(0);
-            (!clear.is_empty()).then(|| clear.swap_remove(best))
+            std::iter::once(home)
+                .chain(at_mouse)
+                .filter(fits)
+                .min_by(compare)
         });
         self.open = open;
+    }
+
+    /// Where the mark of closed top area `top` stands, for a review shot.
+    pub fn foot_of(&self, top: usize) -> Option<(f64, f64)> {
+        let area = self.areas.iter().find(|area| area.top == top)?;
+        Some(area.foot)
     }
 
     pub fn close(&mut self) {
@@ -324,12 +353,12 @@ impl Signs {
         let needed = needed(&area.conditions, locks.goals());
         let price = locks.price(area.top);
         let pays = area.multiplier != 1.0;
-        let h = height(
-            area.on_sign.height(),
-            pays,
-            needed.is_some(),
-            price.is_some(),
-        );
+        let far = area.is_far(locks);
+        let names = area.on_sign.height();
+        let mut h = height(names, pays, needed.is_some() && !far, price.is_some());
+        if far {
+            h += ROW_H * if needed.is_some() { 2.0 } else { 1.0 };
+        }
         let foot = on_map(open.foot, view.world_pixels());
         let foot = round(foot, view.pixel(AREAS[0].min, screen));
         Board {
@@ -338,6 +367,7 @@ impl Signs {
             rect: Rect::new(foot.x - BOARD_W / 2.0, foot.y - LEGS - h, BOARD_W, h),
             needed,
             price,
+            far,
         }
     }
 
@@ -360,7 +390,11 @@ impl Signs {
             let leg = Rect::new(x, r.bottom() - 4.0, LEG_W, LEGS + 4.0);
             ui::rounded_rect(leg, 0.0, hex(style::TEXT));
         }
-        ui::card(r);
+        if board.far {
+            ui::filled_card(r, hex(style::SAVINGS_TRACK), hex(style::SWITCH_OFF));
+        } else {
+            ui::card(r);
+        }
 
         let mut y = r.y + TOP;
         let mut row = |h: f32| {
@@ -378,16 +412,41 @@ impl Signs {
         }
         if area.multiplier != 1.0 {
             let label = format!("Goals pay ×{}", area.multiplier);
-            ui::text_centred(font, &label, row(ROW_H), ui::strong(style::ACCENT_STRONG));
+            let pays = ui::strong(if board.far {
+                style::TEXT_MUTED
+            } else {
+                style::ACCENT_STRONG
+            });
+            ui::text_centred(font, &label, row(ROW_H), pays);
         }
-        if let Some(needed) = board.needed {
-            let unit = if needed == 1 { "goal" } else { "goals" };
-            let label = format!("{goals} / {needed} {unit}");
+        let mut locked = |label: &str, picture: Picture, color: u32| {
             let at = row(ROW_H);
-            let w = 15.0 + font.measure(&label, ui::BODY, Weight::Regular);
+            let w = 15.0 + font.measure(label, ui::BODY, Weight::Regular);
             let (x, cy) = (pixel::round(at.center().x - w / 2.0), at.center().y);
-            art::draw_picture(Picture::LockSmall, Rect::new(x, cy - 6.0, 10.0, 12.0));
-            ui::text(font, &label, x + 15.0, cy, ui::body(style::TEXT_MUTED));
+            art::draw_picture(picture, Rect::new(x, cy - 6.0, 10.0, 12.0));
+            ui::text(font, label, x + 15.0, cy, ui::body(color));
+            at
+        };
+        let goals_label = board.needed.map(|needed| {
+            let unit = if needed == 1 { "goal" } else { "goals" };
+            format!("{goals} / {needed} {unit}")
+        });
+        if board.far {
+            locked("No open neighbour", Picture::LockFarSmall, style::TEXT);
+            if let Some(label) = goals_label {
+                ui::text_centred(font, &label, row(ROW_H), ui::body(style::TEXT_MUTED));
+            }
+            let label = shop_card::price(area.price);
+            ui::text_centred(
+                font,
+                &label,
+                board.price_slot(),
+                ui::strong(style::TEXT_MUTED),
+            );
+            return tip;
+        }
+        if let Some((needed, label)) = board.needed.zip(goals_label) {
+            let at = locked(&label, Picture::LockSmall, style::TEXT_MUTED);
             let bar = Rect::new(r.x + PAD, at.bottom() + BAR_GAP, r.w - 2.0 * PAD, BAR_H);
             ui::rounded_rect(bar, 3.0, hex(style::BAR_TRACK));
             if goals > 0 {
@@ -578,33 +637,137 @@ mod tests {
     }
 
     #[test]
-    fn only_pointing_at_a_near_area_close_up_opens_its_sign() {
+    fn pointing_at_any_closed_area_opens_its_sign_at_every_zoom() {
         let (mut signs, locks) = all_closed(13, 180);
-        let (near, mouse) = (next_door(), vec2(400.0, 420.0));
-        let far = areas::index_of("гр. Банкя").unwrap();
-        let mut opens = |zoom, pointer| {
-            signs.close();
-            let view = foot_at(&signs, near, (400.0, 400.0), zoom);
-            signs.zoom = zoom;
-            signs.point(&locks, &view, SCREEN, pointer);
-            signs.open_area()
-        };
-        assert_eq!(opens(15.0, moved(mouse, near)), Some(near));
-        assert_eq!(opens(14.75, moved(mouse, near)), None);
-        assert_eq!(opens(15.0, moved(mouse, far)), None);
-        let still = |held, moved_now| Pointer {
-            held,
-            moved: moved_now,
+        let near = next_door();
+        let far = areas::index_of("ж.к. Младост 1").unwrap();
+        let mouse = vec2(400.0, 420.0);
+        for zoom in [12.0, 13.0, 15.0, 19.0] {
+            for (top, is_far) in [(near, false), (far, true)] {
+                let view = foot_at(&signs, top, (400.0, 400.0), zoom);
+                signs.point(&locks, &view, SCREEN, moved(mouse, top));
+                let shown = board(&signs, &locks, &view).unwrap();
+                assert_eq!((shown.top, shown.far), (top, is_far), "z{zoom}");
+                assert_eq!(shown.button().is_none(), is_far, "z{zoom}");
+            }
+        }
+        let view = foot_at(&signs, near, (400.0, 400.0), 15.0);
+        let drag = Pointer {
+            held: true,
             ..moved(mouse, near)
         };
-        assert_eq!(opens(15.0, still(false, false)), None, "the map glided");
-        assert_eq!(opens(15.0, still(true, true)), None, "a drag");
         let chrome = Pointer {
             at: None,
             area: None,
             ..moved(mouse, near)
         };
-        assert_eq!(opens(15.0, chrome), None);
+        for pointer in [drag, chrome] {
+            signs.close();
+            signs.point(&locks, &view, SCREEN, pointer);
+            assert_eq!(signs.open_area(), None);
+        }
+    }
+
+    #[test]
+    fn a_sign_opens_wherever_the_mouse_is_even_in_a_small_window_with_the_shop_open() {
+        const SMALL: (f64, f64) = (480.0, 360.0);
+        let blocked = [
+            Rect::new(12.0, 12.0, 456.0, 72.0),
+            Rect::new(204.0, 0.0, 276.0, 360.0),
+            Rect::new(0.0, 342.0, 200.0, 18.0),
+        ];
+        let (mut signs, locks) = all_closed(13, 180);
+        let near = next_door();
+        let far = areas::index_of("ж.к. Младост 1").unwrap();
+        let view = view(AREAS[near].min, 17.0);
+        for (x, y) in (0..=479)
+            .step_by(9)
+            .flat_map(|x| (0..=359).step_by(9).map(move |y| (x, y)))
+        {
+            let at = vec2(x as f32, y as f32);
+            for (top, moved_now) in [(near, true), (near, false), (far, true)] {
+                signs.close();
+                let pointer = Pointer {
+                    moved: moved_now,
+                    blocked: &blocked,
+                    ..moved(at, top)
+                };
+                signs.point(&locks, &view, SMALL, pointer);
+                let shown = signs.board(&locks, &view, SMALL, std::ops::Add::add);
+                let shown = shown.unwrap_or_else(|| panic!("{at}"));
+                assert!(shown.top == top && shown.is_in_window(SMALL), "{at}");
+                assert!(moved_now || shown.button_at(at).is_none(), "{at}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_sign_over_the_chrome_stays_while_he_goes_to_its_price() {
+        let (mut signs, locks) = all_closed(13, 180);
+        let near = next_door();
+        let view = foot_at(&signs, near, (400.0, 1200.0), 17.0);
+        // Between the window's edge and the bar.
+        signs.point(&locks, &view, SCREEN, moved(vec2(250.0, 5.0), near));
+        let shown = board(&signs, &locks, &view).unwrap();
+        assert!(shown.on_chrome(&[BAR]) > 0.0);
+        let price = shown.button().unwrap().center();
+        let other = *areas::NEIGHBOURS[near].iter().max().unwrap();
+        for at in [vec2(250.0, 30.0), price] {
+            assert!(shown.takes(at));
+            signs.point(&locks, &view, SCREEN, moved(at, other));
+            let now = board(&signs, &locks, &view).unwrap();
+            assert_eq!((now.top, now.rect), (near, shown.rect));
+        }
+    }
+
+    #[test]
+    fn a_far_sign_closes_when_the_mouse_leaves_its_area() {
+        let (mut signs, locks) = all_closed(13, 180);
+        let far = areas::index_of("ж.к. Младост 1").unwrap();
+        let other = *areas::NEIGHBOURS[far].iter().max().unwrap();
+        let view = foot_at(&signs, far, (400.0, 400.0), 13.0);
+        signs.point(&locks, &view, SCREEN, moved(vec2(400.0, 395.0), far));
+        let on_board = board(&signs, &locks, &view).unwrap().rect.center();
+        signs.point(&locks, &view, SCREEN, moved(on_board, other));
+        assert_eq!(signs.open_area(), Some(other));
+    }
+
+    #[test]
+    fn a_still_mouse_never_gets_a_price_under_it() {
+        let (mut signs, locks) = all_closed(13, 180);
+        let near = next_door();
+        let view = foot_at(&signs, near, (400.0, 400.0), 15.0);
+        signs.point(&locks, &view, SCREEN, moved(vec2(400.0, 420.0), near));
+        let price = board(&signs, &locks, &view).unwrap().button().unwrap();
+        signs.close();
+        let still = Pointer {
+            moved: false,
+            ..moved(price.center(), near)
+        };
+        signs.point(&locks, &view, SCREEN, still);
+        let shown = board(&signs, &locks, &view).unwrap();
+        assert_eq!(shown.button_at(price.center()), None);
+    }
+
+    #[test]
+    fn a_sign_moves_off_the_player_but_not_from_under_the_mouse() {
+        let (mut signs, locks) = all_closed(13, 180);
+        let near = next_door();
+        let view = foot_at(&signs, near, (400.0, 400.0), 15.0);
+        let mouse = vec2(400.0, 420.0);
+        signs.point(&locks, &view, SCREEN, moved(mouse, near));
+        let home = board(&signs, &locks, &view).unwrap().rect;
+        let player = Some(home.center());
+        let mut stands = |at| {
+            let pointer = Pointer {
+                player,
+                ..moved(at, near)
+            };
+            signs.point(&locks, &view, SCREEN, pointer);
+            board(&signs, &locks, &view).unwrap().rect
+        };
+        assert_eq!(stands(home.center()), home);
+        assert!(!stands(mouse).contains(home.center()));
     }
 
     #[test]
@@ -649,7 +812,7 @@ mod tests {
             signs.close();
             signs.point(&locks, &view, SCREEN, moved(mouse, near));
             let shown = board(&signs, &locks, &view).unwrap_or_else(|| panic!("{mouse}"));
-            assert!(shown.is_clear(SCREEN, &[BAR]), "{mouse}");
+            assert!(shown.is_in_window(SCREEN) && shown.on_chrome(&[BAR]) == 0.0);
             assert!(ui::inset(shown.covers(), -0.1).contains(mouse), "{mouse}");
         }
 
@@ -668,7 +831,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sign_keeps_its_foot_until_its_area_opens_and_the_next_waits_for_the_mouse() {
+    fn a_sign_keeps_its_foot_until_its_area_opens() {
         let (mut signs, locks) = all_closed(13, 180);
         let top = next_door();
         let here = foot_at(&signs, top, (400.0, 400.0), 16.0);
@@ -690,14 +853,9 @@ mod tests {
             ..Default::default()
         };
         assert!(save.buy_area(&locks, top) && save.money == 20);
-        let still = Pointer {
-            moved: false,
-            ..moved(mouse, far)
-        };
-        signs.point(&locks, &here, SCREEN, still);
-        assert_eq!(signs.open_area(), None);
         // It was far until he bought the one next to it.
         signs.point(&locks, &here, SCREEN, moved(mouse, far));
-        assert_eq!(signs.open_area(), Some(far));
+        let next = board(&signs, &locks, &here).unwrap();
+        assert_eq!((next.top, next.far), (far, false));
     }
 }

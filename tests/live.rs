@@ -1849,6 +1849,23 @@ fn he_buys_an_area_on_its_sign_and_keeps_it() {
     assert!(after.1 >= before.1, "paid twice: {before:?}, {after:?}");
 }
 
+/// Above the bar a sign has room only over it: the bar must not take the mouse on its way to the price.
+#[test]
+fn he_buys_an_area_on_a_sign_over_the_bar() {
+    if !window_tests_enabled() {
+        return;
+    }
+    let dir = sale_game("area_buy_bar");
+    let app = App::start(&dir, &[]);
+    app.wait_opened();
+    let pid = app.child.id();
+    drag_window(pid, (700, 580), (572, 80));
+    // The sign's top edge is at the mouse, which is in its middle.
+    post_to_window(pid, &[Input::Move((250, 5)), Input::Move((250, 30))]);
+    click_window(pid, (250, 73));
+    assert_eq!(bought_and_money(&dir).0, ["ж.к. Гоце Делчев"]);
+}
+
 /// The open side panel takes the clicks on a price it covers.
 #[test]
 fn a_price_under_the_side_panel_cannot_be_pressed() {

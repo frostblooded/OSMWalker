@@ -11,8 +11,7 @@ use super::{Closed, MIN_ZOOM, Signs, needed, on_map};
 use crate::area_map;
 use crate::art::{self, Picture};
 use crate::label_draw::{LabelFont, Weight};
-use crate::shop_card;
-use crate::ui::{self, Look, Measure, Tip};
+use crate::ui::{self, Look, Measure};
 
 /// From this zoom on names stand under the marks, and far ones are `Small`.
 const NAMES_ZOOM: f64 = 12.5;
@@ -60,8 +59,8 @@ impl Size {
 enum State {
     /// It borders no open area.
     Far,
-    /// He needs this many goals more.
-    Shut(u64),
+    /// He needs more goals.
+    Shut,
     /// He can't pay for it.
     Dear,
     Buyable,
@@ -212,9 +211,8 @@ impl Signs {
         named.map(|mark| area_map::bare(&self.areas[mark.area].name))
     }
 
-    /// Draws `marks` but the one whose sign is open, and the one of top area `hovered` large and over
-    /// the others.
-    pub fn draw_marks(&self, marks: &[Mark], hovered: Option<usize>, font: &LabelFont) {
+    /// Draws `marks` but the one whose sign is open.
+    pub fn draw_marks(&self, marks: &[Mark], font: &LabelFont) {
         let open = self.open_area();
         let shown = || marks.iter().filter(|mark| Some(mark.top) != open);
         for mark in shown() {
@@ -230,53 +228,10 @@ impl Signs {
                 draw(Vec2::ZERO, style::TEXT);
             }
         }
-        let is_hovered = |mark: &&Mark| Some(mark.top) == hovered;
-        for mark in shown().filter(|mark| !is_hovered(mark)).rev() {
-            draw_mark(mark, mark.size);
-        }
-        if let Some(mark) = shown().find(is_hovered) {
-            draw_mark(mark, Size::Large);
+        for mark in shown().rev() {
+            draw_mark(mark);
         }
     }
-
-    /// What the mark of top area `top` says while the mouse is on that area: under the mark, or at
-    /// `mouse` when that is off the window or under one of `blocked`, which it never covers. None when
-    /// its sign is open.
-    pub fn mark_tip(
-        &self,
-        marks: &[Mark],
-        top: usize,
-        mouse: Vec2,
-        blocked: &[Rect],
-        measure: Measure,
-    ) -> Option<Tip> {
-        let closed = self.open_area() != Some(top);
-        let mark = marks.iter().find(|mark| closed && mark.top == top)?;
-        let area = &self.areas[mark.area];
-        let r = Size::Large.over(mark.foot);
-        let window = Rect::new(0.0, 0.0, screen_width(), screen_height());
-        let free = window.contains(r.center()) && !blocked.iter().any(|b| b.overlaps(&r));
-        let says = says(area, mark.state);
-        let at = if free {
-            r
-        } else {
-            let w = measure(&says, ui::BODY, Weight::Regular) + 16.0;
-            beside(mouse, w, blocked, window)
-        };
-        Some(Tip::under(at, &says))
-    }
-}
-
-/// What a tooltip `w` wide goes under: `mouse`, or the one of `blocked` that it would cover there,
-/// if there is room under that.
-fn beside(mouse: Vec2, w: f32, blocked: &[Rect], window: Rect) -> Rect {
-    // 4 under the mouse, 24 high, and inside the window, as `ui::tooltip` puts it.
-    let x = (mouse.x - w / 2.0).clamp(4.0, (window.w - w - 4.0).max(4.0));
-    let tip = Rect::new(x, mouse.y + 4.0, w, 24.0);
-    let covered = blocked.iter().filter(|b| b.overlaps(&tip));
-    let y = covered.map(|b| b.bottom()).fold(mouse.y, f32::max);
-    let y = if y + 28.0 <= window.h { y } else { mouse.y };
-    Rect::new(mouse.x, y, 0.0, 0.0)
 }
 
 fn state(area: &Closed, locks: &Locks, money: u64) -> State {
@@ -284,29 +239,17 @@ fn state(area: &Closed, locks: &Locks, money: u64) -> State {
         return State::Far;
     }
     match needed(&area.conditions, locks.goals()) {
-        Some(needed) => State::Shut(needed - locks.goals()),
+        Some(_) => State::Shut,
         None if money < area.price => State::Dear,
         None => State::Buyable,
     }
 }
 
-fn says(area: &Closed, state: State) -> String {
-    let missing = match state {
-        State::Far => Some("no open neighbour".to_string()),
-        State::Shut(1) => Some("1 more goal".to_string()),
-        State::Shut(more) => Some(format!("{more} more goals")),
-        State::Dear | State::Buyable => None,
-    };
-    let price = (area.price > 0).then(|| shop_card::price(area.price));
-    let parts = [Some(area.name.clone()), missing, price];
-    parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
-}
-
-fn draw_mark(mark: &Mark, size: Size) {
-    let foot = mark.foot;
+fn draw_mark(mark: &Mark) {
+    let (foot, size) = (mark.foot, mark.size);
     let (fill, edge) = match mark.state {
         State::Far => (style::SAVINGS_TRACK, style::SWITCH_OFF),
-        State::Shut(_) | State::Dear => (style::SURFACE, style::EDGE),
+        State::Shut | State::Dear => (style::SURFACE, style::EDGE),
         State::Buyable => (style::ACCENT, style::ACCENT_EDGE),
     };
     let rim = hex(style::TEXT);
@@ -411,30 +354,6 @@ mod tests {
     }
 
     #[test]
-    fn a_mark_tells_what_is_missing() {
-        let area = |price| Closed {
-            top: 0,
-            name: "Изток".to_string(),
-            conditions: Vec::new(),
-            price,
-            multiplier: 1.0,
-            geometry: area_map::geometry(&[0]),
-            foot: (0.0, 0.0),
-            on_sign: super::super::Name::new("Изток", &noto_measure),
-        };
-        let cases = [
-            (State::Far, 100, "Изток · no open neighbour · 100 €"),
-            (State::Shut(6), 100, "Изток · 6 more goals · 100 €"),
-            (State::Shut(1), 0, "Изток · 1 more goal"),
-            (State::Dear, 100, "Изток · 100 €"),
-            (State::Buyable, 100, "Изток · 100 €"),
-        ];
-        for (state, price, text) in cases {
-            assert_eq!(says(&area(price), state), text);
-        }
-    }
-
-    #[test]
     fn a_marks_state_follows_the_goals_the_money_and_the_neighbours() {
         let (signs, locks) = all_closed(14, 180);
         let next = areas::index_of("ж.к. Гоце Делчев").unwrap();
@@ -442,28 +361,12 @@ mod tests {
             let area = signs.areas.iter().find(|a| a.top == top).unwrap();
             state(area, &locks, money)
         };
-        assert_eq!(of(next, 180), State::Shut(2));
+        assert_eq!(of(next, 180), State::Shut);
         assert_eq!(of(areas::index_of("гр. Банкя").unwrap(), 180), State::Far);
         locks.goal_reached();
         locks.goal_reached();
         assert_eq!(of(next, 179), State::Dear);
         assert_eq!(of(next, 180), State::Buyable);
-    }
-
-    #[test]
-    fn a_tooltip_at_the_mouse_goes_under_the_bar_and_not_over_it() {
-        let window = Rect::new(0.0, 0.0, 800.0, 600.0);
-        let bar = Rect::new(12.0, 12.0, 500.0, 48.0);
-        let panel = Rect::new(524.0, 0.0, 276.0, 600.0);
-        for (mouse, y) in [
-            (vec2(6.0, 6.0), bar.bottom()),
-            (vec2(300.0, 200.0), 200.0),
-            // No room under it.
-            (vec2(500.0, 300.0), 300.0),
-        ] {
-            let at = beside(mouse, 200.0, &[bar, panel], window);
-            assert_eq!((at.x, at.y), (mouse.x, y));
-        }
     }
 
     #[test]

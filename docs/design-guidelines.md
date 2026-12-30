@@ -19,7 +19,7 @@ The app is one 800x600 (logical pixels) macroquad window (resizable). Everything
 - **Side panel**: docked right, opened by an always-white tab on the right edge. It holds the shop. The map's centre moves into what it leaves free, and the game goes on beside it.
 - **Map marks**: the player marker, the walk route, the goal ring or its edge marker, the shops in open areas, the gray over closed ones with its line, the marks in them and the open sign. They sit on the map and must read on every Carto colour (roads, parks, water, buildings) at every zoom.
 - **Debug window**: debug builds only, top right, behind the "Debug" button. A tool for the maintainer; dense is fine, but it follows the same system.
-- **Esc menu**: window centre, only while open. The one surface that may dim the map, because the game is paused. Only it, the loading screen and, in a small window, the side panel may cover the player.
+- **Esc menu**: window centre, only while open. The one surface that may dim the map, because the game is paused. Only it, the loading screen, the open sign of an area and, in a small window, the side panel may cover the player.
 - **Loading screen**: the whole window at startup, until the player has spawned and the map around him is ready. No other chrome shows with it. It is opaque except in its 200 ms fade.
 - **Editor** (`cargo run editor`): the map left, the property panel right. The Debug button sits at the map's right edge, not the window's, and the bottom line at its left. Its parts are in `docs/editor-design-system.md`.
 

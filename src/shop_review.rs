@@ -20,7 +20,7 @@ use crate::side_panel::SidePanel;
 const PLAYER: (f64, f64) = (42.6724338669399, 23.296380043029785);
 const SHOPS: [(f64, f64); 2] = [(42.6694, 23.2923), (42.6700, 23.3034)];
 
-pub const PAGES: [&str; 34] = [
+pub const PAGES: [&str; 40] = [
     "shop",
     "shop_tip",
     "shop_cart",
@@ -51,10 +51,16 @@ pub const PAGES: [&str; 34] = [
     "sign_far",
     "sign_bought",
     "sign_z12",
+    "sign_far_z12",
+    "sign_far_z13",
+    "sign_z12_buy",
+    "sign_far_goals",
+    "sign_dear_z13",
     "sign_z13",
     "sign_z14",
     "sign_z16",
     "sign_z17",
+    "sign_on_bar",
 ];
 
 /// What a page shows.
@@ -151,11 +157,11 @@ impl Review {
                 closed_areas(1)
             },
             zoom: match name {
-                "sign_z12" => 12.0,
-                "sign_z13" => 13.0,
+                "sign_z12" | "sign_far_z12" | "sign_z12_buy" => 12.0,
+                "sign_z13" | "sign_far_z13" | "sign_far_goals" | "sign_dear_z13" => 13.0,
                 "sign_z14" => 14.0,
                 "sign_z16" => 16.0,
-                "sign_z17" => 17.0,
+                "sign_z17" | "sign_on_bar" => 17.0,
                 _ => crate::START_ZOOM,
             },
             panel: SidePanel::held_at(match name {
@@ -182,12 +188,16 @@ impl Review {
                 // On their areas, whose own places for a sign are off the window.
                 "sign_dear" => vec2(650.0, 400.0),
                 "sign_z17" => vec2(240.0, 500.0),
+                // Between the window's edge and the bar.
+                "sign_on_bar" => vec2(250.0, 5.0),
                 _ => crate::OFF_WINDOW,
             },
             sign: match name {
-                "sign_hover" | "sign_down" | "sign_z13" | "sign_z17" => Some(area(FOR_SALE)),
-                "sign_dear" => Some(area("Южен парк")),
-                "sign_far" => Some(area(FAR)),
+                "sign_hover" | "sign_down" | "sign_z13" | "sign_z12_buy" | "sign_z17"
+                | "sign_on_bar" => Some(area(FOR_SALE)),
+                "sign_dear" | "sign_dear_z13" => Some(area("Южен парк")),
+                "sign_far" | "sign_far_z12" | "sign_far_z13" => Some(area(FAR)),
+                "sign_far_goals" => Some(area("ж.к. Лозенец")),
                 "sign_shut" => Some(area("ж.к. Иван Вазов")),
                 _ => None,
             },
