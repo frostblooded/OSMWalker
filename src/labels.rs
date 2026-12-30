@@ -118,10 +118,6 @@ impl Placement {
         self.reference
     }
 
-    pub fn contains(&self, tile: TileId) -> bool {
-        self.added.contains(&tile)
-    }
-
     /// Places the candidates of tiles not added yet. Candidates go in key then text order and
     /// tiles in (y, x) order, so a batch gives the same result in any order. Never moves or
     /// removes earlier labels.
@@ -746,7 +742,7 @@ mod tests {
                 .map(|&tile| (tile, candidates.as_slice())),
         );
 
-        assert!(tiles.iter().all(|&tile| forward.contains(tile)));
+        assert!(tiles.iter().all(|&tile| forward.added.contains(&tile)));
         assert_eq!(forward.placed, backward.placed);
     }
 

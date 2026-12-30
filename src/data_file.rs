@@ -32,10 +32,12 @@ pub fn load(path: &Path) -> Result<BTreeMap<String, Value>, String> {
     }
 }
 
-/// Replaces the file in one step, so a crash never leaves half of it.
+/// Replaces the file in one step, so a crash never leaves half of it. The first one makes the
+/// folder.
 pub fn save(path: &Path, json: &Value) -> io::Result<()> {
     let text = serde_json::to_string_pretty(json).expect("plain JSON") + "\n";
     let temporary = path.with_extension("json.tmp");
+    std::fs::create_dir_all(path.parent().unwrap_or(Path::new("")))?;
     std::fs::write(&temporary, text)?;
     std::fs::rename(&temporary, path)
 }

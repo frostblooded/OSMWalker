@@ -79,8 +79,7 @@ fn run_worker(
             return;
         };
 
-        let bytes = load_tile(tile, asked, url_template, cache_dir);
-        let decoded = bytes.and_then(decode_tile).map(|data| {
+        let decoded = load_tile(tile, asked, url_template, cache_dir).map(|data| {
             let cell = (tile.z == MAX_TILE_ZOOM).then(|| build_cell(tile, &data));
             (data, cell)
         });
@@ -97,11 +96,15 @@ fn load_tile(
     asked: Instant,
     url_template: &Mutex<Template>,
     cache_dir: &Path,
-) -> Result<Vec<u8>, String> {
+) -> Result<DecodedTile, String> {
     let cache_path = cache_path(cache_dir, tile);
 
-    if let Ok(bytes) = std::fs::read(&cache_path) {
-        return Ok(bytes);
+    // A broken or empty file is downloaded again: he would never spawn on its streets.
+    if let Ok(bytes) = std::fs::read(&cache_path)
+        && !bytes.is_empty()
+        && let Ok(data) = decode_tile(bytes)
+    {
+        return Ok(data);
     }
 
     let template = tile_url_template(url_template, asked, || download(TILEJSON_URL))?;
@@ -112,13 +115,17 @@ fn load_tile(
         .replace("{y}", &tile.y.to_string());
 
     let bytes = download(&url)?;
+    let data = decode_tile(bytes.clone())?;
 
-    // A failed cache write only costs a download next run.
+    // A failed cache write only costs a download next run. The file is replaced in one step, so a
+    // crash never leaves half of it; apps that share the cache each write their own.
     let folder = cache_path.parent().unwrap();
+    let temporary = cache_path.with_extension(format!("{}.tmp", std::process::id()));
     let _ = std::fs::create_dir_all(folder);
-    let _ = std::fs::write(&cache_path, &bytes);
+    let _ =
+        std::fs::write(&temporary, &bytes).and_then(|()| std::fs::rename(&temporary, cache_path));
 
-    Ok(bytes)
+    Ok(data)
 }
 
 fn download(url: &str) -> Result<Vec<u8>, String> {
@@ -184,7 +191,50 @@ fn parse_tilejson(bytes: &[u8]) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read, Write};
+
     use super::*;
+
+    #[test]
+    fn a_broken_cached_tile_is_downloaded_again() {
+        let whole = std::fs::read("tests/fixtures/14_9253_6039.pbf").unwrap();
+        let tile = TileId {
+            z: 14,
+            x: 9253,
+            y: 6039,
+        };
+        let dir = std::env::temp_dir().join(format!("osm_walker_tiles_{}", std::process::id()));
+        let path = cache_path(&dir, tile);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let template = Mutex::new(Template {
+            url: Some(format!("http://{}", server.local_addr().unwrap())),
+            failed: None,
+        });
+        let load = || load_tile(tile, Instant::now(), &template, &dir);
+        for broken in [&whole[..0], &whole[..1000], &whole[..whole.len() - 1]] {
+            std::fs::write(&path, broken).unwrap();
+            let data = thread::scope(|scope| {
+                scope.spawn(|| {
+                    let (mut client, _) = server.accept().unwrap();
+                    let _ = client.read(&mut [0; 4096]);
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        whole.len()
+                    );
+                    client.write_all(head.as_bytes()).unwrap();
+                    client.write_all(&whole).unwrap();
+                });
+                load()
+            });
+            assert!(data.is_ok(), "{} bytes", broken.len());
+            assert_eq!(std::fs::read(&path).unwrap(), whole);
+        }
+        // Whole, it needs no server.
+        drop(server);
+        assert!(load().is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_failed_tilejson_answers_the_tiles_asked_for_before_it() {

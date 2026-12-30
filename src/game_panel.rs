@@ -33,6 +33,9 @@ const BUTTON: Vec2 = vec2(32.0, 31.0);
 /// Where he is on the way to the goal: the radius of the white circle around him.
 const WAY_MARK: f32 = 10.0;
 const NO_GOAL: &str = "No goal";
+const THINKING: &str = "Thinking about next goal…";
+/// Where the longer one doesn't fit.
+const THINKING_SHORT: &str = "Thinking…";
 const FINDING: &str = "Finding route…";
 const ARRIVED: &str = "Arrived";
 /// Where the text after the check mark starts.
@@ -96,19 +99,22 @@ pub fn settings_json(settings: Settings) -> String {
     format!("{json:#}\n")
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct PanelText {
     /// How the goal's name relates to it: "near", "in", or empty when it is the goal's own.
     pub word: &'static str,
     /// The goal's street, place or lat/lon; `None` with no goal.
     pub goal: Option<String>,
+    /// He has no goal yet and is choosing one.
+    pub thinking: bool,
     /// The distance and time left; `None` while searching (or with no goal).
     pub route: Option<(String, String)>,
     /// The share of the way behind him, 0 to 1.
     pub progress: f64,
 }
 
-pub fn text(walker: &Walker) -> PanelText {
+/// `searching`: the search for his next goal is not over.
+pub fn text(walker: &Walker, searching: bool) -> PanelText {
     let goal = walker.goal_name();
     PanelText {
         word: match goal.map(|g| g.kind) {
@@ -117,6 +123,7 @@ pub fn text(walker: &Walker) -> PanelText {
             Some(GoalKind::In) => "in",
         },
         goal: goal.map(|g| g.name.clone()),
+        thinking: searching && goal.is_none(),
         route: walker
             .remaining_m()
             .map(|m| (distance_text(m), format!(" · {}", time_text(m)))),
@@ -536,6 +543,15 @@ fn draw_money(font: &LabelFont, bar: Rect, (money, earned): (u64, u64), rolled: 
     ui::text_on(font, "€", euro_x, line, look(ink(style::TEXT_SUBTLE)));
 }
 
+/// What stands in the place of the goal's name, `w` wide.
+fn no_goal(thinking: bool, w: f32, measure: Measure) -> &'static str {
+    match thinking {
+        false => NO_GOAL,
+        true if measure(THINKING, BODY, Weight::Regular) <= w => THINKING,
+        true => THINKING_SHORT,
+    }
+}
+
 /// The divider, the goal's name, figures and progress, and on an arrival, while `held`, what it
 /// brought him.
 fn draw_goal(
@@ -579,7 +595,8 @@ fn draw_goal(
         x
     };
     let Some(name) = &t.goal else {
-        ui::text_on(font, NO_GOAL, g.left, first, ui::body(style::TEXT_MUTED));
+        let text = no_goal(t.thinking, g.right - g.left, &font.measurer());
+        ui::text_on(font, text, g.left, first, ui::body(style::TEXT_MUTED));
         return;
     };
     let subtle = ui::body(style::TEXT_SUBTLE);
@@ -711,6 +728,7 @@ mod tests {
             goal: Some(name.to_string()),
             route: Some(("1.07 km".to_string(), " · 2 min".to_string())),
             progress: 0.5,
+            thinking: false,
         }
     }
 
@@ -789,12 +807,7 @@ mod tests {
                     assert!(!ui::inset(rect, -7.9).overlaps(&r), "{width}, {p}: {r:?}");
                 }
             }
-            let none = PanelText {
-                word: "",
-                goal: None,
-                route: None,
-                progress: 0.0,
-            };
+            let none = PanelText::default();
             for t in [walking("near", LONG), walking("", "ул. А"), none] {
                 for money in [0, 12345] {
                     for save_failed in [false, true] {
@@ -912,7 +925,7 @@ mod tests {
                     pill: pill(screen),
                     bar,
                     attribution: c.attribution,
-                    right: side_panel::layout(screen, 0.0).tabs[0].x - 8.0,
+                    right: side_panel::layout(screen, 0.0).tab.x - 8.0,
                 },
             );
             for debug in [pill(screen), window] {
@@ -1017,6 +1030,21 @@ mod tests {
     }
 
     #[test]
+    fn thinking_is_short_only_where_the_longer_text_does_not_fit() {
+        let text = |width, money, save_failed| {
+            let (t, rect) = (PanelText::default(), place(vec2(width, 600.0)));
+            let l = layout(rect, money, save_failed, &t, 0.0, &noto_measure);
+            let goal = l.goal.expect("a goal column");
+            no_goal(true, goal.right - goal.left, &noto_measure)
+        };
+        assert_eq!(text(800.0, 12345, true), THINKING);
+        for (money, save_failed) in [(12345, false), (40, true), (12345, true)] {
+            assert_eq!(text(480.0, money, save_failed), THINKING_SHORT);
+        }
+        assert_eq!(no_goal(false, 300.0, &noto_measure), NO_GOAL);
+    }
+
+    #[test]
     fn an_arrival_says_what_it_brought() {
         let row = |arrived, w| {
             let (left, gain, _) = arrival_row(arrived, w, &noto_measure);
@@ -1115,23 +1143,21 @@ mod tests {
         });
         let state = |_| CellState::InGraph;
         let mut walker = Walker::new(a);
-        let mut want = PanelText {
-            word: "",
-            goal: None,
-            route: None,
-            progress: 0.0,
-        };
-        assert_eq!(text(&walker), want);
+        let mut want = PanelText::default();
+        assert_eq!(text(&walker, false), want);
+        want.thinking = true;
+        assert_eq!(text(&walker, true), want);
+        want.thinking = false;
 
         walker.update(&graph, state, 0.0, |_, _| Some(b));
         want.goal = Some("бул. Витоша".to_string());
-        assert_eq!(text(&walker), want);
+        assert_eq!(text(&walker, true), want);
 
         walker.update(&graph, state, 0.0, |_, _| None);
         let m = distance_m(node_world(a), node_world(b));
         assert!((1500.0..2100.0).contains(&m), "{m}");
         want.route = Some((distance_text(m), " · 4 min".to_string()));
-        assert_eq!(text(&walker), want);
+        assert_eq!(text(&walker, true), want);
 
         // The word says how the name relates to the goal; the name stays bare.
         for (kind, word) in [
@@ -1144,13 +1170,13 @@ mod tests {
             };
             goal.name.kind = kind;
             want.word = word;
-            assert_eq!(text(&walker), want);
+            assert_eq!(text(&walker, true), want);
         }
 
         // A goal with no street, area or place name shows its coordinates.
         let mut walker = Walker::new(b);
         walker.update(&graph, state, 0.0, |_, _| Some(c));
-        let PanelText { word, goal, .. } = text(&walker);
+        let PanelText { word, goal, .. } = text(&walker, true);
         let goal = goal.unwrap();
         assert_eq!(word, "");
         assert!(

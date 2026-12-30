@@ -40,14 +40,15 @@ pub struct PathSettings {
     pub tile_limit: usize,
 }
 
-pub const DEFAULT_TILE_LIMIT: usize = 200;
+/// Most z14 tiles one search may request before it gives up.
+pub const TILE_LIMIT: usize = 200;
 
 impl Default for PathSettings {
     fn default() -> Self {
         PathSettings {
             snap_m: 25.0,
             filter: GraphFilter::default(),
-            tile_limit: DEFAULT_TILE_LIMIT,
+            tile_limit: TILE_LIMIT,
         }
     }
 }

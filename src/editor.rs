@@ -17,11 +17,11 @@ use osm_walker::graph::StreetGraph;
 #[cfg(debug_assertions)]
 use osm_walker::hover::hit_test;
 use osm_walker::items::{self, Item, Items, Modifier};
-use osm_walker::labels::{self, Placement};
-use osm_walker::pois::{self, Pois};
+use osm_walker::labels;
+use osm_walker::pois;
 use osm_walker::shops::{self, Shop, Shops};
 use osm_walker::style::{self, hex};
-use osm_walker::{TILE_SIZE, TileId, View, world_fraction};
+use osm_walker::{TileId, View, world_fraction};
 
 use crate::area_edits::AreaEdits;
 use crate::area_map::{self, AreaMap};
@@ -289,8 +289,7 @@ pub async fn run() {
     };
     #[cfg(debug_assertions)]
     let mut pending_cells = VecDeque::new();
-    // With the zoom and the parts of POIs it is for.
-    let mut placement: Option<((f64, Pois), Placement)> = None;
+    let mut placement = None;
     let mut tip_fade = ui::TipFade::default();
     let mut view = View {
         center: world_fraction(start.0, start.1),
@@ -475,46 +474,18 @@ pub async fn run() {
             loaded &= !matches!(state, TileState::Loading);
         }
         let pois = panel.edits.pois();
-        let unprepared = tiles.iter_mut().filter_map(|(tile, state)| match state {
-            TileState::Ready(ready)
-                if nearby.contains(tile) && !ready.is_prepared(drawn.zoom, pois) =>
-            {
-                Some((tile.z, ready.as_mut()))
-            }
-            _ => None,
-        });
-        render::prepare(unprepared, drawn.zoom, pois, &font);
-
-        if !matches!(&placement, Some((of, _)) if *of == (drawn.zoom, pois)) {
-            let reference = visible[0];
-            let scale = TILE_SIZE * 2f64.powf(drawn.zoom - reference.z as f64);
-            placement = Some(((drawn.zoom, pois), Placement::new(reference, scale as f32)));
-        }
-        let (_, placement) = placement.as_mut().expect("set above");
-        let ready_tile = |tile: &TileId| match tiles.get(tile) {
-            Some(TileState::Ready(ready)) => Some(ready.as_ref()),
-            _ => None,
-        };
-        placement.add(
-            nearby
-                .iter()
-                .filter_map(|&tile| Some((tile, ready_tile(&tile)?.labels.as_slice()))),
+        render::prepare(&mut tiles, &nearby, drawn.zoom, pois, &font);
+        let placement = render::place_labels(
+            &mut placement,
+            &tiles,
+            (visible[0], &nearby),
+            drawn.zoom,
+            pois,
         );
         let transform = |tile: TileId| TileTransform::new(tile, &drawn, screen);
-        let ready: Vec<(&ReadyTile, TileTransform)> = visible
-            .iter()
-            .filter_map(|&tile| Some((ready_tile(&tile)?, transform(tile))))
-            .collect();
+        let ready = render::ready_tiles(&tiles, &visible, &drawn, screen);
         let offset = transform(placement.reference()).origin;
-        let label_area = Rect::new(-4.0, -4.0, map.x + 8.0, map.y + 8.0);
-        let placed: Vec<_> = placement
-            .visible(offset, label_area, &[])
-            .into_iter()
-            .filter_map(|placed| {
-                let (tile, index) = placed.source();
-                Some((ready_tile(&tile)?.labels.get(index)?, placed))
-            })
-            .collect();
+        let placed = render::shown_labels(placement, &tiles, offset, map, &[]);
 
         clear_background(hex(style::BACKGROUND));
         render::draw_tiles(&map_pipeline, &ready, drawn.zoom);
@@ -556,7 +527,7 @@ pub async fn run() {
             if debug_ui.settings.show_graph && drawn.zoom >= 14.0 {
                 let cells: Vec<(TileId, TileTransform)> = visible
                     .iter()
-                    .filter(|tile| ready_tile(tile).is_some())
+                    .filter(|tile| render::ready_tile(&tiles, **tile).is_some())
                     .map(|&tile| (tile, transform(tile)))
                     .collect();
                 loaded &= overlay.draw(&graph, &cells, &mut budget);

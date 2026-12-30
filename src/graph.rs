@@ -392,7 +392,7 @@ mod tests {
         let y0 = 6039 * 4096;
         let from = node_id(9253 * 4096 + 3000, y0 + 2000);
         let goal = node_id(9254 * 4096 + 1000, y0 + 2000);
-        crate::route::plan_route(graph, from, goal, 100).arrives
+        crate::route::walk(graph, from, goal, 100).1 == crate::route::Stop::Arrived
     }
 
     #[test]

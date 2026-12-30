@@ -57,8 +57,6 @@ pub fn save(path: &Path, pois: &Pois) -> io::Result<()> {
     let Pois { icons, names, dots } = *pois;
     let parts = [("dots", dots), ("icons", icons), ("names", names)];
     let shown = parts.into_iter().filter(|(_, shown)| *shown);
-    // The first one makes the folder.
-    std::fs::create_dir_all(path.parent().unwrap_or(Path::new("")))?;
     let json = shown.map(|(part, _)| (part, json!({ "shown": true })));
     data_file::save(path, &json.collect())
 }

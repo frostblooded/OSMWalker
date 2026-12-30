@@ -15,7 +15,7 @@ use osm_walker::style::{self, hex};
 
 use crate::area_edits::{AreaEdits, Kind, Line, Number, objects};
 use crate::label_draw::{self, LabelFont, Weight};
-use crate::text_field::{TextField, caret_at};
+use crate::text_field::{TextField, caret_at, is_decimal};
 use crate::ui::{
     self, ButtonKind, Caret, Column, Control, Icon, Input, List as OpenList, Look, Measure,
     NO_INPUT, Tip,
@@ -414,7 +414,7 @@ impl Panel {
                 let value = self.edits.number(number).unwrap_or_default();
                 let (limit, accepts): (_, fn(&[char], char) -> bool) = match number {
                     Number::Price => (MAX_PRICE_DIGITS, |_, c| c.is_ascii_digit()),
-                    Number::Multiplier => (MAX_TIMES, times_accepts),
+                    Number::Multiplier => (MAX_TIMES, is_decimal),
                 };
                 TextField::new(value, limit, accepts, now)
             }
@@ -435,7 +435,7 @@ impl Panel {
                 let modifier = self.edits.items()[&id].modifiers[row];
                 let (limit, accepts): (_, fn(&[char], char) -> bool) = match modifier {
                     Modifier::EarnMore(_) => (MAX_DIGITS, |_, c| c.is_ascii_digit()),
-                    Modifier::EarnTimes(_) => (MAX_TIMES, times_accepts),
+                    Modifier::EarnTimes(_) => (MAX_TIMES, is_decimal),
                 };
                 TextField::new(&modifier.value(), limit, accepts, now)
             }
@@ -1456,11 +1456,6 @@ impl Panel {
     }
 }
 
-/// The characters of a multiplier.
-fn times_accepts(text: &[char], c: char) -> bool {
-    c.is_ascii_digit() || c == '.' && !text.contains(&'.')
-}
-
 /// A line under the property that `values` names.
 fn value_line(column: &mut Column, shown: &mut Shown, line: Rect, text: &Line, values: Values) {
     if !sees(column, line) {
@@ -1934,11 +1929,13 @@ mod tests {
     fn a_failed_save_keeps_the_edit_and_offers_retry() {
         let mut test = Test::new("retry", &[&[10]]);
         let dir = test.panel.paths.areas.parent().unwrap().to_path_buf();
+        // A file is in the way of the folder.
         std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::write(&dir, "").unwrap();
         test.press(266.0, 226.0);
         assert!(test.goals(0).is_empty());
         assert_eq!(test.panel.saved, Some(false));
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::remove_file(&dir).unwrap();
         test.press(270.0, 694.0);
         assert_eq!(test.panel.saved, Some(true));
         assert!(test.saved().get(0).conditions.is_empty());

@@ -1,4 +1,4 @@
-//! The text being typed in a field of the editor's panel, tested without a window. `ui.rs` draws it.
+//! The text being typed in a field of the editor's panel or the debug window, tested without a window. `ui.rs` draws it.
 
 use macroquad::prelude::KeyCode;
 
@@ -117,6 +117,11 @@ impl TextField {
         }
         self.all = false;
     }
+}
+
+/// Whether `c` can be typed into a decimal number.
+pub fn is_decimal(text: &[char], c: char) -> bool {
+    c.is_ascii_digit() || c == '.' && !text.contains(&'.')
 }
 
 /// The number of characters left of the place nearest to `x`; `place` tells where the place after

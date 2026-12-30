@@ -418,7 +418,8 @@ fn no_street_node_near_the_start_fails_smoke_and_bench() {
             let tile = TileId { z: 14, x, y };
             let path = cache_path(&dir.join("cache/tiles"), tile);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, []).unwrap();
+            // One layer "x" with nothing in it: an empty file would be downloaded again.
+            std::fs::write(path, [0x1a, 5, 0x0a, 1, b'x', 0x78, 2]).unwrap();
         }
     }
 
@@ -2327,7 +2328,7 @@ fn bench_overlay_draws_the_graph() {
 #[test]
 fn a_downloaded_tile_builds_a_routable_cell() {
     use osm_walker::graph::StreetGraph;
-    use osm_walker::route::{MAX_SEARCH_NODES, plan_route};
+    use osm_walker::route::MAX_SEARCH_NODES;
     use osm_walker::tile_point_to_world;
 
     let fetcher = TileFetcher::start(fresh_dir("cell"));
@@ -2347,10 +2348,6 @@ fn a_downloaded_tile_builds_a_routable_cell() {
             .nearest_node(tile_point_to_world(SOFIA_TILE, at))
             .unwrap()
     };
-    let route = plan_route(&graph, node((0.4, 0.4)), node((0.6, 0.6)), MAX_SEARCH_NODES);
-
-    assert!(route.arrives, "stopped after {} nodes", route.nodes.len());
-
     // The debug pathfind between the same spots, snapped from clicks off the nodes.
     use osm_walker::mesh::GraphFilter;
     use osm_walker::route::{Stop, find_path, snap};

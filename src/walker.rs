@@ -10,15 +10,13 @@ use crate::cell::{NodeId, RoadClass};
 use crate::conditions::Locks;
 use crate::graph::{StreetGraph, closest_point, distance_m, node_world};
 use crate::mesh::GraphFilter;
-use crate::pathfind::{CellState, Loader, PathSettings, Run, Step};
+use crate::pathfind::{CellState, Loader, PathSettings, Run, Step, TILE_LIMIT};
 use crate::route::{Path, Stop, snap, snap_cells};
 use crate::shops::{ShopId, Shops};
 use crate::{TileId, world_lat_lon};
 
 /// Walking pace in real life (1.4 m/s) times 5: the game runs about five times faster.
 pub const SPEED_MPS: f64 = 1.4 * 5.0;
-/// Most z14 tiles one goal's search may request before he gives up on it.
-pub const TILE_LIMIT: usize = 200;
 /// He starts on a node or a saved point of an edge and ends on a node, so the snaps only need to
 /// find the edges right there.
 pub const SNAP_M: f64 = 1.0;
@@ -60,24 +58,52 @@ pub fn pick_goal_in(
     (!nodes.is_empty()).then(|| nodes[r % nodes.len()])
 }
 
+/// An unfinished `open_nodes`.
+pub struct Search {
+    seen: HashSet<NodeId>,
+    /// Those seen, `from` first; the ones before `next` have had their links followed.
+    nodes: Vec<NodeId>,
+    next: usize,
+    open: Vec<NodeId>,
+}
+
 /// The nodes he can walk to from `from` over loaded streets without entering a closed area, those
-/// inside one left out: picking among them never gives a goal behind a closed area.
-pub fn open_nodes(graph: &StreetGraph, from: NodeId, locks: &Locks) -> Vec<NodeId> {
-    let mut seen = HashSet::from([from]);
-    let mut nodes = vec![from];
-    let mut next = 0;
-    while next < nodes.len() {
-        let id = nodes[next];
+/// inside one left out: picking among them never gives a goal behind a closed area. Follows the
+/// links of at most `max` nodes; None when there are more, and then the next call goes on from
+/// `search`.
+pub fn open_nodes(
+    graph: &StreetGraph,
+    from: NodeId,
+    locks: &Locks,
+    search: &mut Option<Search>,
+    max: usize,
+) -> Option<Vec<NodeId>> {
+    let mut at = search
+        .take()
+        .filter(|search| search.nodes[0] == from)
+        .unwrap_or_else(|| Search {
+            seen: HashSet::from([from]),
+            nodes: vec![from],
+            next: 0,
+            open: Vec::new(),
+        });
+    for _ in 0..max {
+        let Some(&id) = at.nodes.get(at.next) else {
+            return Some(at.open);
+        };
+        at.next += 1;
+        if !locks.is_closed(id) {
+            at.open.push(id);
+        }
         for (n, _, class) in graph.links(id) {
             let enters = locks.is_closed(n) && !locks.is_closed(id);
-            if class != RoadClass::Rail && !enters && seen.insert(n) {
-                nodes.push(n);
+            if class != RoadClass::Rail && !enters && at.seen.insert(n) {
+                at.nodes.push(n);
             }
         }
-        next += 1;
     }
-    nodes.retain(|&n| !locks.is_closed(n));
-    nodes
+    *search = Some(at);
+    None
 }
 
 /// The largest set of nodes outside closed areas, joined by walkable links, that has one of `near`
@@ -814,6 +840,27 @@ mod tests {
         assert_eq!(pick_goal(&lone, a, 0), None);
     }
 
+    fn all_open(graph: &StreetGraph, from: NodeId, locks: &Locks) -> Vec<NodeId> {
+        open_nodes(graph, from, locks, &mut None, usize::MAX).unwrap()
+    }
+
+    #[test]
+    fn a_search_over_several_frames_finds_the_same_and_starts_again_elsewhere() {
+        let street: Vec<NodeId> = (1..40).map(|i| at(100 * i, 3000)).collect();
+        let graph = graph_of(vec![(
+            CELL,
+            vec![way(RoadClass::Minor, "", street.clone())],
+        )]);
+        let (locks, mut search) = (Locks::default(), None);
+        let mut step = |from| open_nodes(&graph, from, &locks, &mut search, 10);
+        assert_eq!(step(street[20]), None);
+        for _ in 0..3 {
+            assert_eq!(step(street[0]), None);
+        }
+        assert_eq!(step(street[0]), Some(street.clone()));
+        assert!(search.is_none());
+    }
+
     #[test]
     fn a_closed_area_is_no_goal_until_enough_goals_open_it() {
         // One street through several of Sofia's areas; the one at its end is closed at first.
@@ -830,13 +877,13 @@ mod tests {
         let locks = Rc::new(Locks::new(&properties, 0, BTreeSet::new()));
         let closed = street.iter().position(|&n| locks.is_closed(n)).unwrap();
         assert!(closed > 1 && locks.is_closed(last) && locks.any_closed());
-        assert_eq!(open_nodes(&graph, first, &locks), street[..closed]);
+        assert_eq!(all_open(&graph, first, &locks), street[..closed]);
         // He spawns on the open part, and nowhere when only closed streets are near.
         let open_part = street[..closed].iter().copied().collect();
         assert_eq!(largest_part(&graph, &street, &locks), open_part);
         assert!(largest_part(&graph, &[last], &locks).is_empty());
         // From inside he may walk out.
-        assert!(open_nodes(&graph, last, &locks).contains(&first));
+        assert!(all_open(&graph, last, &locks).contains(&first));
 
         // A saved goal in a closed area is dropped, an open one kept.
         let resumed = |goal| {
@@ -862,7 +909,7 @@ mod tests {
         let mut picks = Vec::new();
         for _ in 0..3 {
             walker.update(&graph, only_cell, 1000.0, |graph, from| {
-                picks = open_nodes(graph, from, &locks);
+                picks = all_open(graph, from, &locks);
                 Some(last)
             });
         }
@@ -886,13 +933,13 @@ mod tests {
         let locks = Rc::new(Locks::new(&properties, 0, BTreeSet::new()));
         let mut walker = Walker::new(first);
         walker.set_locks(&graph, locks.clone());
-        assert!(!open_nodes(&graph, first, &locks).contains(&last));
+        assert!(!all_open(&graph, first, &locks).contains(&last));
         let mut save = crate::save::Save {
             money: 30,
             ..Default::default()
         };
         assert!(save.buy_area(&locks, end));
-        assert_eq!(open_nodes(&graph, first, &locks), street);
+        assert_eq!(all_open(&graph, first, &locks), street);
         walker.update(&graph, all_loaded, 0.0, |_, _| Some(last));
         // With the next goal picked already, `at` is still in the area that pays for this one.
         assert_eq!(arrive(&mut walker, &graph, first), (Arrival::Goal, last));

@@ -51,14 +51,6 @@ impl Modifier {
     /// One of each type, as a new one starts: without any effect.
     pub const TYPES: [Modifier; 2] = [Modifier::EarnMore(0), Modifier::EarnTimes(1.0)];
 
-    /// A new modifier of the same type.
-    pub fn initial(self) -> Self {
-        match self {
-            Modifier::EarnMore(_) => Modifier::EarnMore(0),
-            Modifier::EarnTimes(_) => Modifier::EarnTimes(1.0),
-        }
-    }
-
     /// The same type of modifier with a typed value; None when it can't have it.
     pub fn with_value(self, text: &str) -> Option<Self> {
         match self {
@@ -170,8 +162,6 @@ pub fn save(path: &Path, items: &Items) -> io::Result<()> {
         let json = json!({ "name": name, "price": price, "sold": sold, "modifiers": modifiers });
         (id.0.to_string(), json)
     });
-    // The first one makes the folder.
-    std::fs::create_dir_all(path.parent().unwrap_or(Path::new("")))?;
     data_file::save(path, &json.collect())
 }
 
@@ -253,7 +243,6 @@ mod tests {
             assert_eq!(kind.with_value(bad), None, "{bad}");
         }
         for kind in Modifier::TYPES {
-            assert_eq!(kind.initial(), kind);
             assert_eq!(kind.with_value(&kind.value()), Some(kind));
             assert_eq!(earnings(10, [(kind, 3)]), 10, "a new one has an effect");
         }

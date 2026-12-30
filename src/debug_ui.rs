@@ -27,6 +27,7 @@ use std::collections::HashSet;
 
 use crate::label_draw::LabelFont;
 use crate::pixel;
+use crate::text_field::{self, TextField};
 use crate::tile_overlay::{MAX_ON_SCREEN, TileCounts};
 use crate::ui::{
     self, ButtonKind, CONTROL_H, Column, Icon, Input, List, MARGIN, Measure, NO_INPUT, PAD, Tip,
@@ -310,15 +311,6 @@ pub enum Field {
     Limit,
 }
 
-/// Takes a typed character into a number field's text: digits, one '.' when `decimal`, at most
-/// `FIELD_MAX` characters; anything else is ignored.
-pub fn edit(text: &mut String, ch: char, decimal: bool) {
-    let ok = ch.is_ascii_digit() || (decimal && ch == '.' && !text.contains('.'));
-    if ok && text.chars().count() < FIELD_MAX {
-        text.push(ch);
-    }
-}
-
 /// Saves a field's text into `settings`; text that does not parse keeps the old value.
 fn commit(field: Field, text: &str, settings: &mut PathSettings) {
     match field {
@@ -335,12 +327,13 @@ fn commit(field: Field, text: &str, settings: &mut PathSettings) {
     }
 }
 
-/// A field's saved value as text.
-fn field_text(field: Field, settings: &PathSettings) -> String {
-    match field {
-        Field::Snap => settings.snap_m.to_string(),
-        Field::Limit => settings.tile_limit.to_string(),
-    }
+/// Starts typing over a field's saved value.
+fn field_text(field: Field, settings: &PathSettings) -> TextField {
+    let (text, accepts): (_, fn(&[char], char) -> bool) = match field {
+        Field::Snap => (settings.snap_m.to_string(), text_field::is_decimal),
+        Field::Limit => (settings.tile_limit.to_string(), |_, c| c.is_ascii_digit()),
+    };
+    TextField::new(&text, FIELD_MAX, accepts, 0.0)
 }
 
 /// What the window keeps clear of: the Debug pill's place, the bar when open and the attribution.
@@ -394,7 +387,7 @@ pub struct DebugUi {
     /// Last frame's content height (header, body and padding), which sizes the card.
     content_h: f32,
     /// The number field being typed in, and its text.
-    focus: Option<(Field, String)>,
+    focus: Option<(Field, TextField)>,
     /// The Debug pill or, when open, the window, as last drawn: the map ignores the mouse over it
     /// and the hover card keeps clear of it.
     pub rect: Rect,
@@ -515,7 +508,7 @@ impl DebugUi {
 
     fn commit_field(&mut self) {
         if let Some((field, text)) = self.focus.take() {
-            commit(field, &text, &mut self.settings.pathfind);
+            commit(field, &text.text(), &mut self.settings.pathfind);
         }
     }
 
@@ -543,14 +536,16 @@ impl DebugUi {
         let Some((field, text)) = &mut self.focus else {
             return;
         };
-        for ch in typed {
-            edit(text, ch, *field == Field::Snap);
-        }
-        if is_key_pressed(KeyCode::Backspace) {
-            text.pop();
-        }
+        let pressed: Vec<KeyCode> = get_keys_pressed().into_iter().collect();
+        let mut erasing = [KeyCode::Backspace, KeyCode::Delete].into_iter();
+        text.step(
+            &typed,
+            &pressed,
+            erasing.find(|&key| is_key_down(key)),
+            get_time(),
+        );
         if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter) {
-            commit(*field, text, &mut self.settings.pathfind);
+            commit(*field, &text.text(), &mut self.settings.pathfind);
             self.focus = None;
         } else if is_key_pressed(KeyCode::Escape) {
             self.focus = None;
@@ -805,7 +800,7 @@ fn pathfind_page(
     col: &mut Column,
     settings: &mut Settings,
     state: &mut Pathfind,
-    focus: &mut Option<(Field, String)>,
+    focus: &mut Option<(Field, TextField)>,
     graph: &StreetGraph,
 ) {
     col.heading("1 · Points");
@@ -848,13 +843,13 @@ fn pathfind_page(
         let r = Rect::new(x, row.y, FIELD_W, CONTROL_H);
         let saved = field_text(field, &settings.pathfind);
         let typed = focus.as_ref().filter(|(f, _)| *f == field);
-        let shown = typed.map_or(&saved, |(_, text)| text);
+        let shown = typed.map_or(&saved, |(_, text)| text).text();
         let caret = typed.map(|(_, text)| ui::Caret {
-            at: text.len(),
+            at: text.caret,
             shown: true,
             all: false,
         });
-        if col.field(r, shown, caret) {
+        if col.field(r, &shown, caret) {
             *focus = Some((field, saved));
             state.picking = None;
         }
@@ -1019,7 +1014,7 @@ fn areas_page(col: &mut Column, settings: &mut Settings, areas: usize, closed: u
 #[cfg(test)]
 mod tests {
     use super::*;
-    use osm_walker::pathfind::DEFAULT_TILE_LIMIT;
+    use osm_walker::pathfind::TILE_LIMIT;
     use std::collections::HashMap;
 
     use crate::ui::tests::fake_measure;
@@ -1031,7 +1026,7 @@ mod tests {
             pill: corners.debug,
             bar: crate::game_panel::bar_rect(screen, Some(corners.debug)),
             attribution: corners.attribution,
-            right: crate::side_panel::layout(screen, 0.0).tabs[0].x - 8.0,
+            right: crate::side_panel::layout(screen, 0.0).tab.x - 8.0,
         }
     }
 
@@ -1279,7 +1274,7 @@ mod tests {
         ] {
             let side = crate::side_panel::layout(screen, p);
             let mut chrome = chrome_at(screen);
-            chrome.right = side.tabs[0].x - 8.0;
+            chrome.right = side.tab.x - 8.0;
             let r = window_rect(screen, f32::MAX, &chrome);
             assert!(r.x >= 0.0, "{screen}, {p}: {r:?}");
             assert!(
@@ -1289,20 +1284,25 @@ mod tests {
         }
     }
 
+    /// `field` with `text` typed over its value.
+    fn typing(field: Field, text: &str) -> (Field, TextField) {
+        let mut typed = field_text(field, &PathSettings::default());
+        typed.select_all();
+        typed.step(&[], &[KeyCode::Backspace], None, 0.0);
+        typed.step(&text.chars().collect::<Vec<_>>(), &[], None, 0.0);
+        (field, typed)
+    }
+
     #[test]
     fn number_fields_take_digits_and_commit_or_keep() {
-        let mut text = String::new();
-        for ch in "1a2.5.x".chars() {
-            edit(&mut text, ch, true);
-        }
-        assert_eq!(text, "12.5");
-        let mut whole = String::new();
-        for ch in "3.14159265".chars() {
-            edit(&mut whole, ch, false);
-        }
-        assert_eq!(whole, "314159");
-
         let mut settings = PathSettings::default();
+        for (field, typed, text) in [
+            (Field::Snap, "1a2.5.x", "12.5"),
+            (Field::Limit, "3.14159265", "314159"),
+        ] {
+            assert_eq!(typing(field, typed).1.text(), text);
+        }
+
         commit(Field::Snap, "12.5", &mut settings);
         commit(Field::Limit, "40", &mut settings);
         assert_eq!((settings.snap_m, settings.tile_limit), (12.5, 40));
@@ -1311,8 +1311,8 @@ mod tests {
             commit(Field::Limit, bad, &mut settings);
         }
         assert_eq!((settings.snap_m, settings.tile_limit), (12.5, 40));
-        assert_eq!(field_text(Field::Snap, &settings), "12.5");
-        assert_eq!(field_text(Field::Limit, &settings), "40");
+        assert_eq!(field_text(Field::Snap, &settings).text(), "12.5");
+        assert_eq!(field_text(Field::Limit, &settings).text(), "40");
     }
 
     #[test]
@@ -1560,7 +1560,7 @@ mod tests {
         assert!(state.is_loading());
         assert_eq!(
             state.search.as_ref().unwrap().progress,
-            Some((0, DEFAULT_TILE_LIMIT))
+            Some((0, TILE_LIMIT))
         );
         assert_eq!(state.run().unwrap().message, LOADING);
         // Settings changed mid-run do not reach it.
@@ -1582,7 +1582,7 @@ mod tests {
         assert_eq!(fetched, vec![east(2)]);
         assert_eq!(
             state.search.as_ref().unwrap().progress,
-            Some((1, DEFAULT_TILE_LIMIT))
+            Some((1, TILE_LIMIT))
         );
         assert!(state.requested.contains(&east(2)));
         state.cancel();
@@ -1594,7 +1594,7 @@ mod tests {
         state.start(&graph, &settings);
         assert_eq!(
             state.search.as_ref().unwrap().progress,
-            Some((0, DEFAULT_TILE_LIMIT))
+            Some((0, TILE_LIMIT))
         );
         let more = graph_of(vec![
             (CELL, sample_road().west),
@@ -1642,7 +1642,7 @@ mod tests {
         for bad in ["-1", "1.5", "\"x\"", "null"] {
             let text = format!(r#"{{"pathfind":{{"tile_limit":{bad},"snap_m":12.0}}}}"#);
             let parsed = parse_config(&text);
-            assert_eq!(parsed.pathfind.tile_limit, DEFAULT_TILE_LIMIT, "{bad}");
+            assert_eq!(parsed.pathfind.tile_limit, TILE_LIMIT, "{bad}");
             assert_eq!(parsed.pathfind.snap_m, 12.0, "{bad}");
         }
     }
@@ -1745,18 +1745,19 @@ mod tests {
         let snap = controls[4];
         assert_eq!((snap.w, snap.h), (FIELD_W, CONTROL_H));
         frame(&mut ui, snap.center(), true, 0.0);
-        assert_eq!(ui.focus, Some((Field::Snap, "25".to_string())));
+        let (field, text) = ui.focus.as_ref().unwrap();
+        assert_eq!((*field, text.text()), (Field::Snap, "25".to_string()));
 
-        ui.focus = Some((Field::Snap, "12.5".to_string()));
+        ui.focus = Some(typing(Field::Snap, "12.5"));
         // A press on the map, away from the window.
         frame(&mut ui, vec2(20.0, 200.0), true, 0.0);
-        assert_eq!(ui.focus, None);
+        assert!(ui.focus.is_none());
         assert_eq!(ui.settings.pathfind.snap_m, 12.5);
 
         // Text that does not parse keeps the saved value.
-        ui.focus = Some((Field::Limit, String::new()));
+        ui.focus = Some(typing(Field::Limit, ""));
         frame(&mut ui, vec2(20.0, 200.0), true, 0.0);
-        assert_eq!(ui.settings.pathfind.tile_limit, DEFAULT_TILE_LIMIT);
+        assert_eq!(ui.settings.pathfind.tile_limit, TILE_LIMIT);
     }
 
     #[test]
@@ -1846,7 +1847,7 @@ mod tests {
         assert_eq!(ui.pathfind.points, [Some((0.5, 0.5)), None]);
 
         ui.open = true;
-        ui.focus = Some((Field::Snap, "12.5".to_string()));
+        ui.focus = Some(typing(Field::Snap, "12.5"));
         frame(&mut ui, close, true, 0.0);
         assert!(!ui.open && !ui.wants_esc());
         assert_eq!(ui.settings.pathfind.snap_m, 12.5);
@@ -1855,7 +1856,7 @@ mod tests {
     #[test]
     fn the_menu_button_commits_a_field_and_cancels_a_pick() {
         let mut ui = open_on(Page::Pathfind, false);
-        ui.focus = Some((Field::Snap, "12.5".to_string()));
+        ui.focus = Some(typing(Field::Snap, "12.5"));
         ui.menu_opened();
         assert_eq!(ui.settings.pathfind.snap_m, 12.5);
         assert!(ui.open && !ui.wants_esc());
@@ -1874,7 +1875,7 @@ mod tests {
         assert!(ui.focus.is_some());
         assert_eq!(ui.pathfind.picking, None);
         frame(&mut ui, start, true, 0.0);
-        assert_eq!(ui.focus, None);
+        assert!(ui.focus.is_none());
         assert_eq!(ui.pathfind.picking, Some(End::Start));
     }
 

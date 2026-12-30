@@ -24,6 +24,7 @@ mod shop_card;
 mod shop_review;
 mod side_panel;
 mod sign;
+mod spawn;
 mod text_field;
 #[cfg(debug_assertions)]
 mod tile_overlay;
@@ -40,7 +41,6 @@ use game_panel::Arrived;
 use loading::Loading;
 use locked::Locked;
 use macroquad::prelude::*;
-use macroquad::rand::ChooseRandom;
 use menu::Menu;
 use osm_walker::areas;
 use osm_walker::conditions::{self, Locks};
@@ -49,7 +49,7 @@ use osm_walker::graph::{StreetGraph, distance_m, node_world};
 #[cfg(debug_assertions)]
 use osm_walker::hover::hit_test;
 use osm_walker::items::{self, Items};
-use osm_walker::labels::{self, Placed, Placement};
+use osm_walker::labels::{self, Placed};
 use osm_walker::pathfind::CellState;
 use osm_walker::pois;
 use osm_walker::route;
@@ -57,11 +57,12 @@ use osm_walker::save;
 use osm_walker::shops::{self, Shops};
 use osm_walker::style;
 use osm_walker::walker::{self, Arrival, Trip, Walker};
-use osm_walker::{MAX_TILE_ZOOM, TILE_SIZE, TileId, View, world_fraction};
+use osm_walker::{MAX_TILE_ZOOM, TileId, View, world_fraction};
 use render::{ReadyTile, TileTransform};
 use shop_card::{Shop, ShopCard};
 use side_panel::SidePanel;
 use sign::Signs;
+use spawn::Spawn;
 
 /// Sofia centre.
 const START_LAT: f64 = 42.6977;
@@ -90,12 +91,16 @@ const SMOKE_UI_ENV: &str = "OSM_WALKER_SMOKE_UI";
 /// With a smoke UI shot, `1` freezes the arrival feedback (the open, tinted bar) at `REVIEW_AGE`
 /// seconds, for design review. It never credits money.
 const SMOKE_EARN_ENV: &str = "OSM_WALKER_SMOKE_EARN";
+/// With a smoke UI shot, `1` shows the bar as while he thinks about his next goal.
+const SMOKE_THINKING_ENV: &str = "OSM_WALKER_SMOKE_THINKING";
 /// With a smoke UI shot, `1` shows the bar and the Esc menu as after a failed save, and
 /// `menu_confirm` as after a failed reset.
 const SMOKE_SAVE_FAILED_ENV: &str = "OSM_WALKER_SMOKE_SAVE_FAILED";
 /// `1` picks goals one street link from him, so a test needn't wait for a walk of kilometres.
 const NEAR_GOAL_ENV: &str = "OSM_WALKER_NEAR_GOAL";
 const REVIEW_AGE: f64 = 0.6;
+/// How many nodes the search for his next goal follows in a frame, about 5 ms in debug builds.
+const SEARCH_NODES: usize = 2000;
 /// Seconds since the last save that the Esc menu shows in a smoke UI shot.
 const REVIEW_SAVE_AGE: f64 = 23.0;
 /// Seconds (`get_time`) between two saves at most.
@@ -323,7 +328,6 @@ async fn play() {
     // cell in reach has loaded (or failed); a saved one where he stood. The distance doubles while no
     // open street is in reach, up to one that covers all of Sofia municipality.
     let mut spawn_radius_m = 1000.0;
-    const MAX_SPAWN_RADIUS_M: f64 = 64_000.0;
     let start = resume.map_or_else(
         || {
             let centre = world_fraction(START_LAT, START_LON);
@@ -361,6 +365,9 @@ async fn play() {
     let icons = label_draw::Icons::load();
     let map_pipeline = render::pipeline(false);
     let mut locked = Locked::new();
+    let thinking_review =
+        smoke_ui.is_some() && std::env::var(SMOKE_THINKING_ENV).is_ok_and(|v| v == "1");
+    let mut goal_search: Option<walker::Search> = None;
     let earn_review = smoke_ui.is_some() && std::env::var(SMOKE_EARN_ENV).is_ok_and(|v| v == "1");
     if smoke_ui.is_some()
         && let Some(panel) = &mut panel
@@ -408,7 +415,7 @@ async fn play() {
     // by is a click (debug pathfind picking).
     let mut press: Option<Vec2> = None;
     // Label collision for the zoom it was worked out at.
-    let mut placement: Option<(f64, Placement)> = None;
+    let mut placement = None;
     // Normal mode only; None once it has faded out.
     let playing = smoke_screenshot.is_none() && bench_out.is_none();
     let mut loading = playing.then(|| Loading::new(get_time()));
@@ -468,11 +475,19 @@ async fn play() {
         // Lays out the bar, once the player has spawned; returns the money and text it shows.
         let lay_out_player = |panel: &mut Option<game_panel::GamePanel>,
                               save: &Option<save::SaveFile>,
-                              walker: &Option<Walker>| {
-            let player = save
-                .as_ref()
-                .zip(walker.as_ref())
-                .map(|(save, walker)| (save.save.money, game_panel::text(walker)));
+                              walker: &Option<Walker>,
+                              searching: bool| {
+            let player = save.as_ref().zip(walker.as_ref()).map(|(save, walker)| {
+                let text = if thinking_review {
+                    game_panel::PanelText {
+                        thinking: true,
+                        ..Default::default()
+                    }
+                } else {
+                    game_panel::text(walker, searching)
+                };
+                (save.save.money, text)
+            });
             if let Some(panel) = panel {
                 let shown = player.as_ref().map(|(money, text)| (*money, text));
                 panel.layout(bar, shown, now, &measure);
@@ -480,7 +495,7 @@ async fn play() {
             player
         };
         // The text from before this frame's update: the bar holds it if he arrives.
-        let before = lay_out_player(&mut panel, &save, &walker);
+        let before = lay_out_player(&mut panel, &save, &walker, goal_search.is_some());
 
         // The Esc menu's save line and rects.
         let menu_view = |panel: &Option<game_panel::GamePanel>, saved_at: Option<f64>| {
@@ -746,52 +761,29 @@ async fn play() {
                 .iter()
                 .all(|tile| graph.has_cell(*tile) || failed(tile))
         {
-            walker =
-                resume.and_then(|(at, goal, progress)| Walker::resume(&graph, at, goal, progress));
-            // His streets could not load: a random spawn would then overwrite his place.
-            let lost = walker.is_none()
-                && resume.is_some_and(|(at, ..)| {
-                    route::snap_cells(at, walker::SNAP_M).iter().any(failed)
-                });
-            let mut widened = false;
-            if walker.is_none() && !lost {
-                let mut nodes = graph.nodes_within(start, spawn_radius_m);
-                let mut connected = walker::largest_part(&graph, &nodes, &locks);
-                // No open street in reach, and not because its tile failed.
-                if connected.is_empty() && !spawn_cells.iter().any(failed) {
-                    widened =
-                        spawn_radius_m < MAX_SPAWN_RADIUS_M && locks.nearest_open(start).is_some();
-                    if widened {
-                        spawn_radius_m *= 2.0;
-                        spawn_cells = route::snap_cells(start, spawn_radius_m);
-                        for &tile in &spawn_cells {
-                            request_tile(&mut tiles, &fetcher, tile);
-                        }
-                    } else {
-                        // There is none at all.
-                        connected = walker::largest_part(&graph, &nodes, &Locks::default());
-                    }
-                }
-                nodes.retain(|n| connected.contains(n));
-                walker = nodes.choose().copied().map(Walker::new);
-            }
-            if let Some(walker) = &mut walker {
-                walker.set_locks(&graph, locks.clone());
-                let trip = save
-                    .as_ref()
-                    .map_or_else(Default::default, |file| file.save.trip);
-                walker.set_shops(&shops, trip);
-            }
-            match &walker {
-                Some(walker) => {
-                    view.center = walker.position();
+            let place = (start, spawn_radius_m);
+            match spawn::spawn(&graph, &locks, resume, place, &spawn_cells, failed) {
+                Spawn::At(mut found) => {
+                    found.set_locks(&graph, locks.clone());
+                    let trip = save
+                        .as_ref()
+                        .map_or_else(Default::default, |file| file.save.trip);
+                    found.set_shops(&shops, trip);
+                    view.center = found.position();
                     save_now = true;
+                    walker = Some(*found);
                     // The window tests wait for this line.
                     eprintln!("player spawned");
                 }
-                None if widened => {}
-                None => {
-                    if lost {
+                Spawn::Widen => {
+                    spawn_radius_m *= 2.0;
+                    spawn_cells = route::snap_cells(start, spawn_radius_m);
+                    for &tile in &spawn_cells {
+                        request_tile(&mut tiles, &fetcher, tile);
+                    }
+                }
+                none @ (Spawn::Lost | Spawn::Nowhere) => {
+                    if matches!(none, Spawn::Lost) {
                         eprintln!(
                             "the map tiles at the saved position failed to load, so the player \
                              did not spawn; his save is kept"
@@ -823,7 +815,8 @@ async fn play() {
                     if opaque { 0.0 } else { get_frame_time() as f64 },
                     |graph, from| {
                         let nodes = if locks.any_closed() {
-                            walker::open_nodes(graph, from, &locks)
+                            let max = SEARCH_NODES;
+                            walker::open_nodes(graph, from, &locks, &mut goal_search, max)?
                         } else {
                             graph.nodes().collect()
                         };
@@ -908,7 +901,7 @@ async fn play() {
                 mood.earn(earned, since);
                 Arrived::Goal { earned, multiplier }
             };
-            panel.arrive(since, game_panel::text(walker), arrived);
+            panel.arrive(since, game_panel::text(walker, false), arrived);
         }
         if let (Some((Trip::Queued, ..)), Some(walker)) = (review, &mut walker)
             && walker.remaining_m().is_some()
@@ -924,7 +917,6 @@ async fn play() {
         let nearby = draw_view.visible_tiles(wide);
         let mut all_ready = pending_cells.is_empty();
         let mut any_failed = false;
-        let mut unprepared = false;
 
         // A pathfind run searches once the tiles it waits for are merged, then asks for more.
         #[cfg(debug_assertions)]
@@ -940,7 +932,7 @@ async fn play() {
 
         for &tile in &nearby {
             match request_tile(&mut tiles, &fetcher, tile) {
-                TileState::Ready(ready) => unprepared |= !ready.is_prepared(draw_view.zoom, pois),
+                TileState::Ready(_) => {}
                 TileState::Loading => all_ready = false,
                 TileState::Failed => any_failed = true,
             }
@@ -975,46 +967,20 @@ async fn play() {
             }
         }
 
-        if unprepared {
-            let nearby_ready = tiles.iter_mut().filter_map(|(tile, state)| match state {
-                TileState::Ready(ready) if nearby.contains(tile) => Some((tile.z, ready.as_mut())),
-                _ => None,
-            });
-            render::prepare(nearby_ready, draw_view.zoom, pois, font);
-        }
-
-        if !matches!(&placement, Some((zoom, _)) if *zoom == draw_view.zoom) {
-            let reference = visible[0];
-            let scale = TILE_SIZE * 2f64.powf(draw_view.zoom - reference.z as f64);
-            placement = Some((draw_view.zoom, Placement::new(reference, scale as f32)));
-        }
-
-        let Some((_, placement)) = &mut placement else {
-            unreachable!("set above");
-        };
-        let ready_tile = |tile: &TileId| match tiles.get(tile) {
-            Some(TileState::Ready(ready)) => Some(ready.as_ref()),
-            _ => None,
-        };
-        // Same frame as drawing, so smoke screenshots include every label.
-        placement.add(
-            nearby
-                .iter()
-                .filter_map(|&tile| Some((tile, ready_tile(&tile)?.labels.as_slice()))),
+        render::prepare(&mut tiles, &nearby, draw_view.zoom, pois, font);
+        let placement = render::place_labels(
+            &mut placement,
+            &tiles,
+            (visible[0], &nearby),
+            draw_view.zoom,
+            pois,
         );
-
         let transform = |tile: TileId| TileTransform::new(tile, &draw_view, screen);
-        let ready: Vec<(&ReadyTile, TileTransform)> = visible
-            .iter()
-            .filter_map(|&tile| Some((ready_tile(&tile)?, transform(tile))))
-            .collect();
-
+        let ready = render::ready_tiles(&tiles, &visible, &draw_view, screen);
         let offset = transform(placement.reference()).origin;
-        // 4 px past the window: letter tails and halos reach about 2 px out of a label's boxes.
-        let label_area = Rect::new(-4.0, -4.0, screen_size.x + 8.0, screen_size.y + 8.0);
         // He may have spawned, earned or got a new goal since the input layout: lay his bar out
         // again.
-        let player = lay_out_player(&mut panel, &save, &walker);
+        let player = lay_out_player(&mut panel, &save, &walker, goal_search.is_some());
         let mut blocked = chrome.clone();
         // Open, so an arrival never moves the goal's marker.
         blocked.extend(player.as_ref().map(|_| bar));
@@ -1052,14 +1018,10 @@ async fn play() {
         let signed = signs
             .as_ref()
             .map_or_else(HashSet::new, |signs| signs.names(&locks, draw_view.zoom));
-        let (line_labels, mut point_labels): (Vec<_>, Vec<_>) = placement
-            .visible(offset, label_area, &covered)
-            .into_iter()
-            .filter_map(|placed| {
-                let (tile, index) = placed.source();
-                Some((ready_tile(&tile)?.labels.get(index)?, placed))
-            })
-            .partition(|(_, placed)| matches!(placed, Placed::Line { .. }));
+        let (line_labels, mut point_labels): (Vec<_>, Vec<_>) =
+            render::shown_labels(placement, &tiles, offset, screen_size, &covered)
+                .into_iter()
+                .partition(|(_, placed)| matches!(placed, Placed::Line { .. }));
         point_labels.retain(|(label, _)| !signed.contains(area_map::bare(&label.text)));
         // The walker whose route and goal show: always in smoke and bench mode.
         let guide = walker
@@ -1122,7 +1084,7 @@ async fn play() {
             if wanted && draw_view.zoom >= 14.0 {
                 let cells: Vec<(TileId, TileTransform)> = visible
                     .iter()
-                    .filter(|tile| ready_tile(tile).is_some())
+                    .filter(|tile| render::ready_tile(&tiles, **tile).is_some())
                     .map(|&tile| (tile, transform(tile)))
                     .collect();
                 all_ready &= overlay.draw(&graph, &cells, &mut budget);
@@ -1257,7 +1219,7 @@ async fn play() {
                 tile_overlay::TileCounts::default()
             };
             let chrome = debug_ui::Chrome {
-                right: side.tabs[0].x - 8.0,
+                right: side.tab.x - 8.0,
                 pill: corners.debug,
                 bar,
                 attribution: corners.attribution,
@@ -1290,8 +1252,8 @@ async fn play() {
                 let in_cart = file.save.cart.len();
                 let label = shop_card::tab_label(in_cart);
                 let held = review.map_or(is_mouse_button_down(MouseButton::Left), |(.., m)| m.1);
-                let tabs = [(in_cart, label.as_str())];
-                let tip = side_panel.draw(&side, tabs, font, bar_pointer, held);
+                let tab = (in_cart, label.as_str());
+                let tip = side_panel.draw(&side, tab, font, bar_pointer, held);
                 if side.p == 0.0 {
                     return tip;
                 }
@@ -1636,7 +1598,7 @@ mod tests {
                 let (w, h) = (300.0, if wide { 348.0 } else { 242.0 });
                 (
                     if wide { 500.0 } else { 365.0 },
-                    Rect::new(side.tabs[0].x - 8.0 - w, 92.0, w, h),
+                    Rect::new(side.tab.x - 8.0 - w, 92.0, w, h),
                 )
             }
         };

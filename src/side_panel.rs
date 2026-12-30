@@ -1,5 +1,5 @@
-//! The side panel docked right and the tabs at its left that open it: where they go, how far the panel
-//! is out, and their frame. What a page shows is the page's own.
+//! The shop's side panel docked right and the tab at its left that opens it: where they go, how far the
+//! panel is out, and their frame. What it shows is in `shop_card`.
 
 use macroquad::prelude::*;
 use osm_walker::style::{self, hex, rgba};
@@ -15,9 +15,8 @@ const LOW_TOP: f32 = 92.0;
 const LOW_BOTTOM: f32 = 24.0;
 const TAB: f32 = 44.0;
 const TAB_TOP: f32 = 104.0;
-const TAB_PITCH: f32 = 52.0;
 const TAB_RADIUS: f32 = 10.0;
-/// Closed tabs reach this far under the panel or past the window, which hides their right corners.
+/// The closed tab reaches this far under the panel or past the window, which hides its right corners.
 const TAB_HIDDEN: f32 = 10.0;
 const OPEN_S: f64 = 0.2;
 const CLOSE_S: f64 = 0.15;
@@ -25,31 +24,6 @@ const CLOSE_S: f64 = 0.15;
 const JOINED: f32 = 0.02;
 const HEADER_Y: f32 = 28.0;
 const SCALLOPS: usize = 11;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum Page {
-    #[default]
-    Shop,
-}
-
-/// How many pages, and so tabs, there are.
-const PAGES: usize = Page::ALL.len();
-
-impl Page {
-    const ALL: [Page; 1] = [Page::Shop];
-
-    fn title(self) -> &'static str {
-        match self {
-            Page::Shop => "Shop",
-        }
-    }
-
-    fn icon(self, c: Vec2, scale: f32) {
-        match self {
-            Page::Shop => ui::shop_icon(c, hex(style::ACCENT_STRONG), scale),
-        }
-    }
-}
 
 /// Where the panel's place is when it is fully out.
 fn place(screen: Vec2) -> Rect {
@@ -81,7 +55,7 @@ pub struct Layout {
     pub p: f32,
     pub wide: bool,
     pub panel: Rect,
-    pub tabs: [Rect; PAGES],
+    pub tab: Rect,
     close: Rect,
 }
 
@@ -92,7 +66,6 @@ pub fn layout(screen: Vec2, p: f32) -> Layout {
         x: (place.x + cover * (1.0 - p)).round(),
         ..place
     };
-    let tab = |i| Rect::new(panel.x - TAB, TAB_TOP + TAB_PITCH * i as f32, TAB, TAB);
     let close = if wide {
         vec2(panel.w - 40.0, HEADER_Y + 3.0)
     } else {
@@ -103,7 +76,7 @@ pub fn layout(screen: Vec2, p: f32) -> Layout {
         p,
         wide,
         panel,
-        tabs: std::array::from_fn(tab),
+        tab: Rect::new(panel.x - TAB, TAB_TOP, TAB, TAB),
         close: Rect::new(close.x, close.y, ui::CONTROL_H, ui::CONTROL_H),
     }
 }
@@ -114,15 +87,16 @@ impl Layout {
         (screen.x - place(screen).x) * self.p / 2.0
     }
 
-    /// What the map ignores the mouse over: the panel and every tab with its badge.
+    /// What the map ignores the mouse over: the panel and the tab with its badge.
     pub fn covered(&self) -> impl Iterator<Item = Rect> {
         let panel = (self.p > 0.0).then_some(self.panel);
-        let with_badge = |tab: Rect| Rect::new(tab.x - 7.0, tab.y - 7.0, tab.w + 7.0, tab.h + 7.0);
-        panel.into_iter().chain(self.tabs.map(with_badge))
+        let tab = self.tab;
+        let with_badge = Rect::new(tab.x - 7.0, tab.y - 7.0, tab.w + 7.0, tab.h + 7.0);
+        panel.into_iter().chain([with_badge])
     }
 }
 
-/// How a tab looks. The panel's own is joined to it, so it never moves.
+/// How the tab looks. Joined to the open panel it never moves.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct TabLook {
     fill: u32,
@@ -154,10 +128,9 @@ fn tab_look(joined: bool, hovered: bool, held: bool) -> TabLook {
     }
 }
 
-/// Which page it is on, and how it slides.
+/// How it slides.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SidePanel {
-    page: Page,
     open: bool,
     /// How far out it was when it last began to open or close, and when that was.
     from: f32,
@@ -171,7 +144,6 @@ impl SidePanel {
             open: p > 0.0,
             from: p,
             since: f64::INFINITY,
-            ..SidePanel::default()
         }
     }
 
@@ -210,7 +182,7 @@ impl SidePanel {
         clash && just_opened
     }
 
-    /// Takes this frame's press on a tab or the close button; true when it opened the panel.
+    /// Takes this frame's press on the tab or the close button; true when it opened the panel.
     pub fn input(&mut self, l: &Layout, input: Input, now: f64) -> bool {
         if !input.pressed {
             return false;
@@ -219,52 +191,49 @@ impl SidePanel {
             self.slide(false, now);
             return false;
         }
-        let Some(tab) = l.tabs.iter().position(|tab| tab.contains(input.mouse)) else {
+        if !l.tab.contains(input.mouse) {
             return false;
-        };
-        let (page, was_open) = (Page::ALL[tab], self.open);
-        self.slide(!was_open || page != self.page, now);
-        self.page = page;
-        self.open && !was_open
+        }
+        self.slide(!self.open, now);
+        self.open
     }
 
-    /// Draws the panel's frame and the tabs, each with a badge that counts and the tooltip it has
-    /// while closed; returns the tooltip under the mouse. The page is drawn over it.
+    /// Draws the panel's frame and the tab with a badge that counts and the tooltip it has while
+    /// closed; returns the tooltip under the mouse. The shop is drawn over it.
     pub fn draw(
         &self,
         l: &Layout,
-        tabs: [(usize, &str); PAGES],
+        (count, label): (usize, &str),
         font: &LabelFont,
         mouse: Vec2,
         held: bool,
     ) -> Option<Tip> {
-        let joined = |i: usize| l.p > JOINED && i == self.page as usize;
-        let look = |i: usize| tab_look(joined(i), l.tabs[i].contains(mouse), held);
-        let place = |i: usize| {
-            let (r, look) = (l.tabs[i], look(i));
-            Rect::new(r.x - look.wider, r.y + look.lower, r.w + look.wider, r.h)
-        };
-        for i in (0..PAGES).filter(|&i| !joined(i)) {
-            draw_closed_tab(place(i), look(i));
+        let joined = l.p > JOINED;
+        let look = tab_look(joined, l.tab.contains(mouse), held);
+        let r = Rect::new(
+            l.tab.x - look.wider,
+            l.tab.y + look.lower,
+            l.tab.w + look.wider,
+            l.tab.h,
+        );
+        if !joined {
+            draw_closed_tab(r, look);
         }
         let close_hovered = l.p > 0.0 && l.close.contains(mouse);
         if l.p > 0.0 {
             self.draw_frame(l, font, close_hovered);
         }
-        for i in (0..PAGES).filter(|&i| joined(i)) {
-            draw_joined_tab(place(i), look(i), l.panel.x);
+        if joined {
+            draw_joined_tab(r, look, l.panel.x);
         }
         let mut tip = close_hovered.then(|| Tip::under(l.close, "Close"));
-        for (i, (count, label)) in tabs.into_iter().enumerate() {
-            let r = place(i);
-            Page::ALL[i].icon(r.point() + vec2(22.0, 22.0), 1.5);
-            if let Some((text, w)) = ui::badge(count, &font.measurer()) {
-                let badge = Rect::new(r.x - 7.0, r.y - 7.0, w, ui::BADGE_H);
-                ui::draw_badge(font, badge, &text);
-            }
-            if !joined(i) && l.tabs[i].contains(mouse) {
-                tip = Some(Tip::left_of(r, label));
-            }
+        draw_shop_icon(r.point() + vec2(22.0, 22.0), 1.5);
+        if let Some((text, w)) = ui::badge(count, &font.measurer()) {
+            let badge = Rect::new(r.x - 7.0, r.y - 7.0, w, ui::BADGE_H);
+            ui::draw_badge(font, badge, &text);
+        }
+        if !joined && l.tab.contains(mouse) {
+            tip = Some(Tip::left_of(r, label));
         }
         tip
     }
@@ -282,15 +251,19 @@ impl SidePanel {
             draw_rectangle(r.x, r.y, r.w, r.h, hex(style::SURFACE));
             draw_awning(r);
             let y = r.y + HEADER_Y;
-            self.page.icon(vec2(r.x + 24.0, y + 16.0), 1.2);
+            draw_shop_icon(vec2(r.x + 24.0, y + 16.0), 1.2);
             let look = Look(ui::TITLE, Weight::Bold, hex(style::TEXT));
-            ui::text_on(font, self.page.title(), r.x + 42.0, y + 23.0, look);
+            ui::text_on(font, "Shop", r.x + 42.0, y + 23.0, look);
         } else {
             // Its right corners fall past the window's edge.
             ui::card(Rect::new(r.x, r.y, r.w + ui::CARD_RADIUS, r.h));
         }
         ui::icon_button(l.close, Icon::Close, false, close_hovered);
     }
+}
+
+fn draw_shop_icon(c: Vec2, scale: f32) {
+    ui::shop_icon(c, hex(style::ACCENT_STRONG), scale);
 }
 
 /// The scallops along the top of the shop's wide panel.
@@ -326,7 +299,7 @@ fn draw_closed_tab(r: Rect, look: TabLook) {
     ui::bordered(r, TAB_RADIUS, hex(look.fill), style::TEXT_SUBTLE);
 }
 
-/// The open page's tab, one shape with the panel whose left side is at `panel_x`.
+/// The open panel's tab, one shape with the panel whose left side is at `panel_x`.
 fn draw_joined_tab(r: Rect, look: TabLook, panel_x: f32) {
     let r = Rect::new(r.x, r.y, r.w + 2.0 * TAB_HIDDEN, r.h);
     let left_of = |x: f32| ui::scissor(Some(Rect::new(0.0, 0.0, x, screen_height())));
@@ -363,24 +336,24 @@ mod tests {
     fn layouts_are_pinned() {
         let wide = layout(SCREENS[0], 1.0);
         assert_eq!(wide.panel, Rect::new(524.0, 0.0, 276.0, 600.0));
-        assert_eq!(wide.tabs, [Rect::new(480.0, 104.0, 44.0, 44.0)]);
+        assert_eq!(wide.tab, Rect::new(480.0, 104.0, 44.0, 44.0));
         assert_eq!(wide.close, Rect::new(760.0, 31.0, 28.0, 28.0));
         assert_eq!(wide.shift(SCREENS[0]), 138.0);
         let low = layout(SCREENS[1], 1.0);
         assert_eq!(low.panel, Rect::new(232.0, 92.0, 248.0, 244.0));
-        assert_eq!(low.tabs, [Rect::new(188.0, 104.0, 44.0, 44.0)]);
+        assert_eq!(low.tab, Rect::new(188.0, 104.0, 44.0, 44.0));
         assert_eq!(low.close, Rect::new(440.0, 103.0, 28.0, 28.0));
         assert_eq!(low.shift(SCREENS[1]), 124.0);
     }
 
     #[test]
-    fn closed_only_the_tabs_show_at_the_windows_edge() {
+    fn closed_only_the_tab_shows_at_the_windows_edge() {
         for screen in SCREENS {
             let l = layout(screen, 0.0);
             assert_eq!(l.panel.x, screen.x);
-            assert_eq!(l.tabs[0].right(), screen.x);
+            assert_eq!(l.tab.right(), screen.x);
             assert_eq!(l.shift(screen), 0.0);
-            assert_eq!(l.covered().count(), PAGES);
+            assert_eq!(l.covered().count(), 1);
         }
     }
 
@@ -407,19 +380,19 @@ mod tests {
         let at = |panel: &SidePanel, now| layout(screen, panel.p(now));
         assert_eq!(panel.p(5.0), 0.0);
         let l = at(&panel, 5.0);
-        assert!(panel.input(&l, press(l.tabs[0]), 5.0));
+        assert!(panel.input(&l, press(l.tab), 5.0));
         assert_eq!((panel.p(5.0), panel.p(5.0 + OPEN_S)), (0.0, 1.0));
 
         let now = 5.05;
         let before = panel.p(now);
         assert!(before > 0.0 && before < 1.0);
         let l = at(&panel, now);
-        assert!(!panel.input(&l, press(l.tabs[0]), now));
+        assert!(!panel.input(&l, press(l.tab), now));
         assert_eq!(panel.p(now), before);
         assert_eq!(panel.p(now + CLOSE_S), 0.0);
 
         let l = at(&panel, 9.0);
-        assert!(panel.input(&l, press(l.tabs[0]), 9.0));
+        assert!(panel.input(&l, press(l.tab), 9.0));
         let l = at(&panel, 10.0);
         assert!(!panel.input(&l, press(l.close), 10.0));
         assert_eq!(panel.p(11.0), 0.0);

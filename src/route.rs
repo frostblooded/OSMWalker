@@ -12,14 +12,6 @@ use crate::{TileId, tile_ranges, tiles_in};
 /// Searches stop after settling this many nodes, to keep frames short.
 pub const MAX_SEARCH_NODES: usize = 40_000;
 
-#[derive(Debug, PartialEq)]
-pub struct Route {
-    /// Nodes to walk, starting with `from`.
-    pub nodes: Vec<NodeId>,
-    /// True when the route ends at the goal.
-    pub arrives: bool,
-}
-
 /// Heap entry, ordered so the lowest estimate pops first.
 struct Entry(f64, NodeId);
 
@@ -40,25 +32,6 @@ impl PartialOrd for Entry {
 impl Ord for Entry {
     fn cmp(&self, other: &Self) -> Ordering {
         other.0.total_cmp(&self.0)
-    }
-}
-
-/// Shortest walk from `from` to `goal`. Ends early (arrives = false) at the first incomplete
-/// node, or, when the goal is unreachable or `max_nodes` are settled, at the node closest to it.
-pub fn plan_route(graph: &StreetGraph, from: NodeId, goal: NodeId, max_nodes: usize) -> Route {
-    let (nodes, stop) = search(
-        graph,
-        &[(from, 0.0)],
-        node_world(goal),
-        &[goal],
-        &GraphFilter::default(),
-        max_nodes,
-        false,
-        &|_| false,
-    );
-    Route {
-        nodes,
-        arrives: stop == Stop::Arrived,
     }
 }
 
@@ -164,9 +137,7 @@ pub fn find_path_avoiding(
     let seed = |n| (n, distance_m(from.at, node_world(n)));
     let seeds: Vec<_> = seeds.into_iter().map(seed).collect();
     let goals = [to.edge.0, to.edge.1];
-    let (nodes, stop) = search(
-        graph, &seeds, to.at, &goals, filter, max_nodes, true, closed,
-    );
+    let (nodes, stop) = search(graph, &seeds, to.at, &goals, filter, max_nodes, closed);
     let mut points = Vec::new();
     if stop != Stop::NoRoute {
         points.push(from.at);
@@ -190,9 +161,8 @@ pub fn find_path_avoiding(
 /// A* from `seeds` (node, starting cost) to the first of `goals`, aiming at `goal_at`, over edges
 /// `filter` allows. Returns the nodes walked and why it stopped: at the goal, at the first
 /// incomplete node (seeds excepted), or at the node closest to `goal_at` when the reachable graph
-/// or `max_nodes` runs out. With `seed_stops`, running dry after settling an incomplete seed
-/// ends there as Incomplete, since the way on may lie in its unloaded cells.
-#[allow(clippy::too_many_arguments)]
+/// or `max_nodes` runs out. Running dry after settling an incomplete seed ends there as
+/// Incomplete, since the way on may lie in its unloaded cells.
 fn search(
     graph: &StreetGraph,
     seeds: &[(NodeId, f64)],
@@ -200,7 +170,6 @@ fn search(
     goals: &[NodeId],
     filter: &GraphFilter,
     max_nodes: usize,
-    seed_stops: bool,
     closed: &dyn Fn(NodeId) -> bool,
 ) -> (Vec<NodeId>, Stop) {
     let h = |id: NodeId| distance_m(node_world(id), goal_at);
@@ -217,7 +186,7 @@ fn search(
     let first = seeds[0].0;
     let (mut best, mut best_h) = (first, h(first));
     let mut end = None;
-    // The first incomplete seed settled, for `seed_stops`.
+    // The first incomplete seed settled.
     let mut open_seed = None;
 
     loop {
@@ -245,9 +214,7 @@ fn search(
                 end = Some((id, Stop::Incomplete));
                 break;
             }
-            if seed_stops {
-                open_seed = open_seed.or(Some(id));
-            }
+            open_seed = open_seed.or(Some(id));
         }
 
         let base = cost[&id];
@@ -279,6 +246,25 @@ fn search(
     (nodes, stop)
 }
 
+/// The points of the way between two nodes, and why it stopped.
+#[cfg(test)]
+pub(crate) fn walk(
+    graph: &StreetGraph,
+    from: NodeId,
+    to: NodeId,
+    max_nodes: usize,
+) -> (Vec<(f64, f64)>, Stop) {
+    let on = |n| Snap {
+        at: node_world(n),
+        edge: (n, n),
+    };
+    let filter = GraphFilter::default();
+    let mut path = find_path(graph, &on(from), &on(to), &filter, max_nodes);
+    // The ends are both snaps and nodes.
+    path.points.dedup();
+    (path.points, path.stop)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -297,6 +283,10 @@ mod tests {
 
     fn n(x: i64, y: i64) -> NodeId {
         node_id(OX + x, OY + y)
+    }
+
+    fn worlds(nodes: &[NodeId]) -> Vec<(f64, f64)> {
+        nodes.iter().map(|&n| node_world(n)).collect()
     }
 
     fn ways(tile: TileId, list: &[&[NodeId]]) -> Cell {
@@ -349,24 +339,12 @@ mod tests {
         let mut graph = StreetGraph::default();
         graph.add_cell(west);
 
-        let stopped = plan_route(&graph, from, goal, MAX_SEARCH_NODES);
-        assert_eq!(
-            stopped,
-            Route {
-                nodes: vec![from, west_end],
-                arrives: false
-            }
-        );
+        let stopped = walk(&graph, from, goal, MAX_SEARCH_NODES);
+        assert_eq!(stopped, (worlds(&[from, west_end]), Stop::Incomplete));
 
         graph.add_cell(east);
-        let route = plan_route(&graph, from, goal, MAX_SEARCH_NODES);
-        assert_eq!(
-            route,
-            Route {
-                nodes: vec![from, west_end, goal],
-                arrives: true
-            }
-        );
+        let route = walk(&graph, from, goal, MAX_SEARCH_NODES);
+        assert_eq!(route, (worlds(&[from, west_end, goal]), Stop::Arrived));
     }
 
     #[test]
@@ -377,11 +355,8 @@ mod tests {
         graph.add_cell(ways(WEST, &[&[a, far, b], &[a, near, b]]));
 
         assert_eq!(
-            plan_route(&graph, a, b, MAX_SEARCH_NODES),
-            Route {
-                nodes: vec![a, near, b],
-                arrives: true
-            }
+            walk(&graph, a, b, MAX_SEARCH_NODES),
+            (worlds(&[a, near, b]), Stop::Arrived)
         );
     }
 
@@ -391,25 +366,18 @@ mod tests {
         let mut graph = StreetGraph::default();
         graph.add_cell(ways(WEST, &[&chain]));
 
-        let route = plan_route(&graph, chain[0], chain[19], 5);
-        assert!(!route.arrives);
-        assert_eq!(route.nodes, chain[..5].to_vec());
+        let route = walk(&graph, chain[0], chain[19], 5);
+        assert_eq!(route, (worlds(&chain[..5]), Stop::Budget));
     }
 
     #[test]
-    fn unreachable_goal_ends_at_the_closest_node() {
+    fn an_unreachable_goal_has_no_route() {
         let (a, b, c) = (n(100, 100), n(200, 100), n(900, 100));
         let mut graph = StreetGraph::default();
         graph.add_cell(ways(WEST, &[&[a, b], &[c, n(900, 200)]]));
 
-        let route = plan_route(&graph, a, c, MAX_SEARCH_NODES);
-        assert_eq!(
-            route,
-            Route {
-                nodes: vec![a, b],
-                arrives: false
-            }
-        );
+        let route = walk(&graph, a, c, MAX_SEARCH_NODES);
+        assert_eq!(route, (Vec::new(), Stop::NoRoute));
     }
 
     fn classed(tile: TileId, list: &[(RoadClass, &[NodeId])]) -> Cell {

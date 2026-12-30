@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use osm_walker::cell::{Cell, NodeId, RoadClass, UNITS, build_cell, node_units};
 use osm_walker::graph::{StreetGraph, closest_point, distance_m, node_world};
 use osm_walker::mesh::GraphFilter;
-use osm_walker::route::{MAX_SEARCH_NODES, Stop, find_path, plan_route, snap};
+use osm_walker::route::{MAX_SEARCH_NODES, Snap, Stop, find_path, snap};
 use osm_walker::{Shape, TileId, decode_tile, tile_point_to_world};
 
 const WEST: TileId = TileId {
@@ -108,19 +108,15 @@ fn a_route_across_both_tiles_arrives_by_a_sane_way() {
     let goal = graph
         .nearest_node(tile_point_to_world(EAST, (0.7, 0.5)))
         .unwrap();
-    let route = plan_route(&graph, from, goal, MAX_SEARCH_NODES);
-    let walked: f64 = route
-        .nodes
-        .windows(2)
-        .map(|pair| distance_m(node_world(pair[0]), node_world(pair[1])))
-        .sum();
+    let (points, arrives) = walk(&graph, from, goal);
+    let walked: f64 = points.windows(2).map(|p| distance_m(p[0], p[1])).sum();
     let straight = distance_m(node_world(from), node_world(goal));
 
     println!(
         "{} nodes, {walked:.0} m walked, {straight:.0} m straight",
-        route.nodes.len()
+        points.len()
     );
-    assert!(route.arrives);
+    assert!(arrives);
     assert!((1.0..=2.0).contains(&(walked / straight)));
 }
 
@@ -471,12 +467,25 @@ fn at(x: f64, y: f64) -> NodeId {
     )
 }
 
+/// The points of the way between two nodes, and whether it arrives.
+fn walk(graph: &StreetGraph, from: NodeId, to: NodeId) -> (Vec<(f64, f64)>, bool) {
+    let on = |n| Snap {
+        at: node_world(n),
+        edge: (n, n),
+    };
+    let filter = GraphFilter::default();
+    let mut path = find_path(graph, &on(from), &on(to), &filter, MAX_SEARCH_NODES);
+    // The ends are both snaps and nodes.
+    path.points.dedup();
+    (path.points, path.stop == Stop::Arrived)
+}
+
 fn routes(cell: Cell, pairs: &[(Pt, Pt)]) -> Vec<bool> {
     let mut graph = StreetGraph::default();
     graph.add_cell(cell);
     pairs
         .iter()
-        .map(|&(a, b)| plan_route(&graph, at(a.0, a.1), at(b.0, b.1), 10_000).arrives)
+        .map(|&(a, b)| walk(&graph, at(a.0, a.1), at(b.0, b.1)).1)
         .collect()
 }
 
@@ -572,12 +581,9 @@ fn a_line_crossing_itself_gets_a_junction() {
     assert_clean(&cell);
     let mut graph = StreetGraph::default();
     graph.add_cell(cell);
-    let route = plan_route(&graph, at(1000.0, 1000.0), at(1000.0, 3000.0), 10_000);
-    assert!(route.arrives);
-    assert_eq!(
-        route.nodes,
-        vec![at(1000.0, 1000.0), at(2000.0, 2000.0), at(1000.0, 3000.0)]
-    );
+    let route = walk(&graph, at(1000.0, 1000.0), at(1000.0, 3000.0));
+    let nodes = [at(1000.0, 1000.0), at(2000.0, 2000.0), at(1000.0, 3000.0)];
+    assert_eq!(route, (nodes.map(node_world).to_vec(), true));
 }
 
 #[test]
@@ -697,11 +703,8 @@ fn a_line_through_a_tile_corner_routes_once_all_four_cells_load() {
     let goal = at(4096.0 + 200.0, 4096.0 + 200.0);
     let corner = at(4096.0, 4096.0);
 
-    let stopped = plan_route(&graph, from, goal, 1000);
-    assert_eq!(
-        (stopped.arrives, stopped.nodes.last()),
-        (false, Some(&corner))
-    );
+    let (points, arrives) = walk(&graph, from, goal);
+    assert_eq!((arrives, points.last()), (false, Some(&node_world(corner))));
 
     for tile in [
         EAST,
@@ -712,9 +715,8 @@ fn a_line_through_a_tile_corner_routes_once_all_four_cells_load() {
     ] {
         graph.add_cell(cell_in(tile, vec![], vec![]));
     }
-    let route = plan_route(&graph, from, goal, 1000);
-    assert!(route.arrives);
-    assert_eq!(route.nodes, vec![from, corner, goal]);
+    let nodes = [from, corner, goal].map(node_world);
+    assert_eq!(walk(&graph, from, goal), (nodes.to_vec(), true));
 }
 
 #[test]

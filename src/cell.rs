@@ -665,7 +665,8 @@ fn degrees(cell: &Cell) -> HashMap<NodeId, std::collections::HashSet<NodeId>> {
 mod tests {
     use super::*;
     use crate::graph::StreetGraph;
-    use crate::route::plan_route;
+    use crate::graph::node_world;
+    use crate::route::{Stop, walk};
     use crate::tile::Feature;
 
     const TILE: TileId = TileId {
@@ -720,7 +721,7 @@ mod tests {
     fn connected(cell: Cell, from: (f64, f64), to: (f64, f64)) -> bool {
         let mut graph = StreetGraph::default();
         graph.add_cell(cell);
-        plan_route(&graph, at(from.0, from.1), at(to.0, to.1), 1000).arrives
+        walk(&graph, at(from.0, from.1), at(to.0, to.1), 1000).1 == Stop::Arrived
     }
 
     /// Two roads crossing at (2000, 2000) with no shared vertex.
@@ -742,12 +743,9 @@ mod tests {
 
         let mut graph = StreetGraph::default();
         graph.add_cell(cell);
-        let route = plan_route(&graph, at(1000.0, 2000.0), at(2000.0, 1000.0), 1000);
-        assert!(route.arrives);
-        assert_eq!(
-            route.nodes,
-            vec![at(1000.0, 2000.0), at(2000.0, 2000.0), at(2000.0, 1000.0)]
-        );
+        let route = walk(&graph, at(1000.0, 2000.0), at(2000.0, 1000.0), 1000);
+        let nodes = [at(1000.0, 2000.0), at(2000.0, 2000.0), at(2000.0, 1000.0)];
+        assert_eq!(route, (nodes.map(node_world).to_vec(), Stop::Arrived));
     }
 
     #[test]

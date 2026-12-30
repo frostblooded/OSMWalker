@@ -1729,6 +1729,8 @@ pub mod tests {
             "near",
             "in",
             "No goal",
+            "Thinking about next goal…",
+            "Thinking…",
             "Arrived",
             "0123456789 <· min km",
             "Levels · Classes · Paths",

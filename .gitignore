@@ -2,5 +2,4 @@
 /cache
 /debug_config.json
 /settings.json
-/save.json
-/save.json.tmp
+/save.json*

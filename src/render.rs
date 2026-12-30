@@ -4,9 +4,11 @@
 //! shader that places it on screen, so a frame costs a few draw calls per tile instead of
 //! re-sending every vertex through macroquad's batcher.
 
+use std::collections::HashMap;
+
 use macroquad::miniquad::*;
 use macroquad::prelude::*;
-use osm_walker::labels::{self, LabelCandidate, WidthCache};
+use osm_walker::labels::{self, LabelCandidate, Placed, Placement, WidthCache};
 use osm_walker::mesh::{
     BRIDGE, GROUND, LineMesh, TUNNEL, WATER_PART, build_areas, build_lines, join, rail_part,
     road_part,
@@ -15,6 +17,7 @@ use osm_walker::pois::Pois;
 use osm_walker::style::RAIL;
 use osm_walker::{DecodedTile, TILE_SIZE, TileId, View, tile_point_to_world};
 
+use crate::TileState;
 use crate::label_draw::{LabelFont, Weight};
 
 pub struct ReadyTile {
@@ -54,19 +57,26 @@ impl ReadyTile {
     }
 }
 
-/// Builds line geometry and label candidates for `zoom` and `pois` in each of `tiles` (with its
-/// tile zoom) not built for them yet. A zoom change rebuilds every tile in or near the window in one
+/// Builds line geometry and label candidates for `zoom` and `pois` in each of the
+/// `nearby` tiles not built for them yet. A zoom change rebuilds every tile in or near the window in one
 /// frame, so the CPU work runs on two threads per tile, lines and labels; the upload stays on this
 /// thread.
 // shortcut: tiles are never evicted, so each keeps one zoom's caches; free them with the tile if eviction comes.
-pub fn prepare<'a>(
-    tiles: impl Iterator<Item = (u8, &'a mut ReadyTile)>,
+pub fn prepare(
+    tiles: &mut HashMap<TileId, TileState>,
+    nearby: &[TileId],
     zoom: f64,
     pois: Pois,
     font: &LabelFont,
 ) {
     let mut tiles: Vec<_> = tiles
-        .filter(|(_, tile)| !tile.is_prepared(zoom, pois))
+        .iter_mut()
+        .filter_map(|(tile, state)| match state {
+            TileState::Ready(ready) if nearby.contains(tile) && !ready.is_prepared(zoom, pois) => {
+                Some((tile.z, ready.as_mut()))
+            }
+            _ => None,
+        })
         .collect();
     let built: Vec<_> = std::thread::scope(|scope| {
         let workers: Vec<_> = tiles
@@ -97,6 +107,67 @@ pub fn prepare<'a>(
         tile.labels = labels;
         tile.built = Some((zoom, pois));
     }
+}
+
+pub fn ready_tile(tiles: &HashMap<TileId, TileState>, tile: TileId) -> Option<&ReadyTile> {
+    match tiles.get(&tile) {
+        Some(TileState::Ready(ready)) => Some(ready),
+        _ => None,
+    }
+}
+
+/// The loaded ones of `visible` with their places on screen.
+pub fn ready_tiles<'a>(
+    tiles: &'a HashMap<TileId, TileState>,
+    visible: &[TileId],
+    view: &View,
+    screen: (f64, f64),
+) -> Vec<(&'a ReadyTile, TileTransform)> {
+    let ready = |&tile| {
+        let ready = ready_tile(tiles, tile)?;
+        Some((ready, TileTransform::new(tile, view, screen)))
+    };
+    visible.iter().filter_map(ready).collect()
+}
+
+/// Where the labels go, with the zoom and the parts of POIs it is for.
+pub type LabelPlaces = Option<((f64, Pois), Placement)>;
+
+/// Adds the labels of the `nearby` tiles that have loaded, from scratch relative to `reference` when
+/// the zoom or `pois` changed.
+pub fn place_labels<'a>(
+    places: &'a mut LabelPlaces,
+    tiles: &HashMap<TileId, TileState>,
+    (reference, nearby): (TileId, &[TileId]),
+    zoom: f64,
+    pois: Pois,
+) -> &'a Placement {
+    if !matches!(places, Some((of, _)) if *of == (zoom, pois)) {
+        let scale = TILE_SIZE * 2f64.powf(zoom - reference.z as f64);
+        *places = Some(((zoom, pois), Placement::new(reference, scale as f32)));
+    }
+    let (_, placement) = places.as_mut().expect("set above");
+    let labels = |&tile| Some((tile, ready_tile(tiles, tile)?.labels.as_slice()));
+    placement.add(nearby.iter().filter_map(labels));
+    placement
+}
+
+/// The labels that show in a map of `size`, off `covered`.
+pub fn shown_labels<'a>(
+    placement: &Placement,
+    tiles: &'a HashMap<TileId, TileState>,
+    offset: Vec2,
+    size: Vec2,
+    covered: &[Rect],
+) -> Vec<(&'a LabelCandidate, Placed)> {
+    // 4 px past the window: letter tails and halos reach about 2 px out of a label's boxes.
+    let area = Rect::new(-4.0, -4.0, size.x + 8.0, size.y + 8.0);
+    let label = |placed: Placed| {
+        let (tile, index) = placed.source();
+        Some((ready_tile(tiles, tile)?.labels.get(index)?, placed))
+    };
+    let shown = placement.visible(offset, area, covered);
+    shown.into_iter().filter_map(label).collect()
 }
 
 /// Maps tile fractions of one tile to screen pixels.

@@ -72,8 +72,6 @@ pub fn save(path: &Path, shops: &Shops) -> io::Result<()> {
         let json = position.map_or(json!({}), |(lat, lon)| json!({ "position": [lat, lon] }));
         (id.0.to_string(), json)
     });
-    // The first one makes the folder.
-    std::fs::create_dir_all(path.parent().unwrap_or(Path::new("")))?;
     data_file::save(path, &json.collect())
 }
 

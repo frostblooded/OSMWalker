@@ -255,20 +255,32 @@ pub struct SaveFile {
     path: PathBuf,
     /// Smoke UI shots read the file but never write it.
     writes: bool,
+    /// The file is there but could not be read: the first `store` sets it aside.
+    broken: bool,
 }
 
 impl SaveFile {
-    /// A missing or unreadable file gives the default save.
+    /// A missing or unreadable file gives the default save; an unreadable one is kept.
     pub fn load(path: impl Into<PathBuf>, writes: bool) -> Self {
         let path = path.into();
-        let save = std::fs::read_to_string(&path)
-            .map(|text| parse_save(&text))
-            .unwrap_or_default();
+        let read = std::fs::read_to_string(&path).and_then(|text| {
+            serde_json::from_str::<serde_json::Map<String, Value>>(&text)?;
+            Ok(parse_save(&text))
+        });
+        let broken = match &read {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                eprintln!("could not read {}: {error}", path.display());
+                true
+            }
+            _ => false,
+        };
+        let save = read.unwrap_or_default();
         SaveFile {
             saved: save.clone(),
             save,
             path,
             writes,
+            broken,
         }
     }
 
@@ -279,6 +291,7 @@ impl SaveFile {
             save,
             path: PathBuf::new(),
             writes: false,
+            broken: false,
         }
     }
 
@@ -310,12 +323,27 @@ impl SaveFile {
         if !self.writes || self.save == self.saved {
             return true;
         }
-        let written = data_file::save(&self.path, &save_json(&self.save));
+        let written = self
+            .set_broken_aside()
+            .and_then(|()| data_file::save(&self.path, &save_json(&self.save)));
         match &written {
             Ok(()) => self.saved = self.save.clone(),
             Err(error) => eprintln!("could not save {}: {error}", self.path.display()),
         }
         written.is_ok()
+    }
+
+    /// Renames a file that could not be read to `save.json.<time>.bad`, so the new save never costs
+    /// him the old one.
+    fn set_broken_aside(&mut self) -> std::io::Result<()> {
+        if self.broken {
+            let bad = format!("json.{}.bad", data_file::new_id(None));
+            match std::fs::rename(&self.path, self.path.with_extension(bad)) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+                _ => self.broken = false,
+            }
+        }
+        Ok(())
     }
 
     /// Deletes the file, so the next `load` is a first run's; no file is fine too. False only when
@@ -673,13 +701,44 @@ mod tests {
         assert_eq!(read(), None, "a read-only save was written");
 
         // A write that fails (a folder is in the way) is tried again.
-        std::fs::create_dir(&path).unwrap();
         let mut file = SaveFile::load(&path, true);
+        std::fs::create_dir(&path).unwrap();
         assert!(!file.store(&walker), "failed");
         std::fs::remove_dir(&path).unwrap();
         assert!(file.store(&walker), "tried again");
         assert_eq!(read(), Some(save_text(&at(0, Some(GOAL)))));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_save_that_cannot_be_read_is_set_aside() {
+        let dir = std::env::temp_dir().join(format!("osm_walker_broken_{}", std::process::id()));
+        let walker = Walker::new(node_id(9253 * 4096 + 700, 6039 * 4096 + 900));
+        for broken in [
+            &b"{\"money\": 5000,"[..],
+            b"{\"money\": 5000}\xff",
+            b"[]",
+            b"",
+        ] {
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join(SAVE_PATH);
+            std::fs::write(&path, broken).unwrap();
+            assert!(SaveFile::load(&path, false).store(&walker), "read-only");
+            assert_eq!(std::fs::read(&path).unwrap(), broken);
+
+            let mut file = SaveFile::load(&path, true);
+            assert_eq!(file.save, Save::default());
+            assert!(file.store(&walker));
+            file.save.money = 10;
+            assert!(file.store(&walker));
+            assert_eq!(SaveFile::load(&path, true).save.money, 10);
+            let files = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().path());
+            let kept: Vec<_> = files.filter(|file| *file != path).collect();
+            assert_eq!(kept.len(), 1, "{kept:?}");
+            assert_eq!(std::fs::read(&kept[0]).unwrap(), broken);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
