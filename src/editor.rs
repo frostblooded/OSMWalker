@@ -1,8 +1,8 @@
 //! The editor, `cargo run editor`: the game's map with a property panel on its right. In
 //! Areas mode every area has a colour of its own, clicks and a box select areas, and the panel
-//! (`editor_panel`) edits them. In Shops mode the panel edits the shops and items, and a click places
-//! a shop. OSM mode switches the parts of POIs. Every edit is saved at once to the files that the
-//! game reads.
+//! (`editor_panel`) edits them. Shops and Restaurants mode list those, and a click places one; Items
+//! mode edits what shops sell. OSM mode switches the parts of POIs. Every edit is saved at once to the
+//! files that the game reads.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -37,16 +37,17 @@ use crate::{
 use crate::{cell_state, debug_ui, graph_overlay, load, tile_overlay};
 
 pub const WINDOW: (f32, f32) = (1280.0, 720.0);
-/// With `SMOKE_ENV`, what the shot shows: `areas`, `shops` (samples, not the files' own), `osm`,
+/// With `SMOKE_ENV`, what the shot shows: `areas`, `shops`, `restaurants` or `items` (samples, not
+/// the files' own), `osm`,
 /// `dropdown` (the open Mode list), `all` areas selected, or the keys of the areas to select with
 /// `+` between them (a child's selects its parent), then any of `;into` (the open list of Merge into),
 /// `;folded` (Conditions), `;unfolded` (every value of every row), `;type=<element>`, `;type=name`
 /// or `;type=item` (typing there; the item is the first), `;select=` the same (with its text
 /// selected), `;box=<x>,<y>` (a selection box from there to the mouse), `;mouse=<x>,<y>`,
 /// `;scroll=<px>`, `;w=<panel width>`, `;z=<zoom>`, `;at=<lat>,<lon>`, `;debug=<debug page>`,
-/// `;pages` (the open list of debug pages). After `shops`, which count from 0: `;item=<item>`
-/// (open), `;types=<item>` (the open list of its first modifier's types), `;placing=<shop>`. `none`
-/// or nothing is for mode None.
+/// `;pages` (the open list of debug pages). Counted from 0, after `items`: `;item=<item>`
+/// (open), `;types=<item>` (the open list of its first modifier's types); after `shops` or
+/// `restaurants`: `;placing=<place>`. `none` or nothing is for mode None.
 const SHOT_ENV: &str = "OSM_WALKER_EDITOR_SHOT";
 const START_ZOOM: f64 = 12.0;
 /// Further out than the game goes, to see and select every area at once.
@@ -188,7 +189,11 @@ pub async fn run() {
     let pois = read(&paths.pois, pois::load);
     let smoke = std::env::var(SMOKE_ENV).ok();
     let shot = std::env::var(SHOT_ENV).ok().filter(|_| smoke.is_some());
-    if shot.as_ref().is_some_and(|shot| shot.starts_with("shops")) {
+    let sampled = |shot: &String| {
+        let mode = shot.split(';').next();
+        matches!(mode, Some("shops" | "restaurants" | "items"))
+    };
+    if shot.as_ref().is_some_and(sampled) {
         (places, items) = samples();
     }
     let mut panel = Panel::new(properties, places, items, pois, paths);
@@ -225,7 +230,10 @@ pub async fn run() {
                 Some(("item", i)) => panel.fold(Fold::Item(items::ItemId(number(i) as u64))),
                 Some(("types", i)) => panel.list_types(items::ItemId(number(i) as u64), 0),
                 Some(("placing", i)) => {
-                    panel.placing = Some((PlaceKind::Shop, places::PlaceId(number(i) as u64)));
+                    let Mode::Places(kind) = panel.mode else {
+                        fail(&format!("{SHOT_ENV}: placing needs shops or restaurants"));
+                    };
+                    panel.placing = Some((kind, places::PlaceId(number(i) as u64)));
                 }
                 Some(("z", zoom)) => start_zoom = number(zoom) as f64,
                 Some((how @ ("type" | "select"), field)) => {
@@ -242,7 +250,9 @@ pub async fn run() {
                 }
                 _ if part == "none" => panel.mode = Mode::None,
                 _ if part == "areas" => {}
-                _ if part == "shops" => panel.mode = Mode::Shops,
+                _ if part == "shops" => panel.mode = Mode::Places(PlaceKind::Shop),
+                _ if part == "restaurants" => panel.mode = Mode::Places(PlaceKind::Restaurant),
+                _ if part == "items" => panel.mode = Mode::Items,
                 _ if part == "osm" => panel.mode = Mode::Osm,
                 #[cfg(debug_assertions)]
                 _ if part == "pages" => pages = true,
@@ -281,7 +291,7 @@ pub async fn run() {
             ui.open_on(page);
             ui.settings.show_graph = page == debug_ui::Page::Graph;
         }
-        ui.settings.show_places = [panel.mode == Mode::Shops; 2];
+        ui.settings.show_places = panel.mode.shown_places();
         if pages {
             ui.list_pages();
         }
@@ -547,7 +557,7 @@ pub async fn run() {
         #[cfg(debug_assertions)]
         let show_places = debug_ui.settings.show_places;
         #[cfg(not(debug_assertions))]
-        let show_places = [panel.mode == Mode::Shops; 2];
+        let show_places = panel.mode.shown_places();
         for kind in PlaceKind::ALL
             .into_iter()
             .filter(|&kind| show_places[kind as usize])
@@ -621,7 +631,7 @@ pub async fn run() {
             Some(Mode::None) => debug_ui.hide_all(),
             Some(mode) => {
                 debug_ui.settings.show_areas = mode == Mode::Areas;
-                debug_ui.settings.show_places = [mode == Mode::Shops; 2];
+                debug_ui.settings.show_places = mode.shown_places();
             }
             None => {}
         }

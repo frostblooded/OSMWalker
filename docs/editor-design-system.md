@@ -5,6 +5,7 @@ The look and parts of the editor (`cargo run editor`, `src/editor.rs`; the panel
 ## Principles
 
 - The editor is the game without the player: the same map, pan, wheel zoom, Debug button and bottom line, plus one panel.
+- A mode takes care of one thing: shops, restaurants and items each have their own.
 - Properties are edited where they are shown. No OK button, no dialog: every change is saved at once.
 - The panel is generic. It shows the values the data has, in the data's order, and a new thing starts with the data's own defaults (`Condition::default()`), never with ones the editor makes up.
 - Borrow ideas from Godot's inspector (property rows, folded arrays), not its look.
@@ -19,7 +20,7 @@ The look and parts of the editor (`cargo run editor`, `src/editor.rs`; the panel
 
 ## Panel
 
-12 padding. From the top: the Mode row, a divider at y 52, the Name row or the title, then the properties from y 100. Modes Shops and OSM have no title, and their properties start at y 64. Properties that don't fit scroll together, with a 4 px `SWITCH_OFF` thumb. The save line is fixed at the bottom, 12 from the edge.
+12 padding. From the top: the Mode row, a divider at y 52, the Name row or the title, then the properties from y 100. The modes other than Areas have no title, and what they show starts at y 64. Properties that don't fit scroll together, with a 4 px `SWITCH_OFF` thumb. The save line is fixed at the bottom, 12 from the edge.
 
 | State | Shows |
 |---|---|
@@ -27,7 +28,9 @@ The look and parts of the editor (`cargo run editor`, `src/editor.rs`; the panel
 | Nothing selected | "Click an area", Body `TEXT_SUBTLE` |
 | One selected | Its Name row in the title's place, 8 under it its properties: Unlock price, Multiplier, Conditions, Children |
 | Several selected | "3 areas" (Title SemiBold) and a close icon button "Clear selection", then the properties of all of them |
-| Mode Shops | The Shops, Restaurants and Items arrays, 12 apart |
+| Mode Shops | The shops, one row each, and only their marks on the map |
+| Mode Restaurants | The restaurants, the same way |
+| Mode Items | The items, one row each; no marks on the map |
 | Mode OSM | The switches "POI Icons", "POI Names" and "POI Dots", 4 apart. Icons show from z16, dots from z17, names from z17 (z18 without an icon); hospitals, museums, places of worship and stations one zoom earlier for icons and names. Park names, which include some ruins and playgrounds, always show |
 | After a save | "Saved", Caption `TEXT_SUBTLE` |
 | Save failed | "Could not save", Body SemiBold, and a Secondary Retry button on the right |
@@ -43,6 +46,7 @@ The look and parts of the editor (`cargo run editor`, `src/editor.rs`; the panel
 **Array.** Holds any kind of element. A property row whose value button says "Size N", with a right chevron (folded) or a down chevron (open). Open, 4 under it: a frame (1 px `HAIRLINE`, radius 8, 8 padding) with one row per element, 4 apart, and an "Add element" Secondary button over the whole width. A list filled elsewhere (Children) has no button, and its rows end in a split icon button.
 
 - Element row: the index from 0 (Caption `TEXT_SUBTLE`, 24 wide), the element's own content, a close icon button at the right with the tooltip "Remove element", or with several selected "Remove from all 3" or "Remove from 1 object".
+- The list of mode Shops, Restaurants or Items is the elements and the button alone, over the panel's whole width: the mode names it, so it has no property row, no fold and no frame.
 - An empty array shows only the button. A new element goes last, is scrolled into view and is ready to type in.
 - An element with properties of its own (an item) folds: a chevron after the index, its name and a short value. Open, its property rows stand under it, 4 apart, and 12 before the next element.
 

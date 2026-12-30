@@ -2212,7 +2212,7 @@ fn the_editor_places_a_new_shop_with_a_click() {
     };
     click_window(pid, (1170, 26));
     click_window(pid, (1170, 118));
-    click_window(pid, (1130, 118));
+    click_window(pid, (1130, 78));
     assert_eq!(shop(), serde_json::json!({}));
     let [held @ .., release] = drag((490, 360), (590, 360));
     post_to_window(pid, &held);
