@@ -12,5 +12,6 @@ The rest are drawn at a quarter of their size, each for one place:
 - `restaurant`, `client`: where an order comes from and goes to, on the map. `restaurant_mini`,
   `client_mini`: the same without outline, in a line of text, on the bar and at the map's edge.
 - `bag`: the order he carries.
+- `banner`, `banner_small`: on the best order's card, the small one in a small window.
 
 Own work; the SVG sources are in `svg/`. `assets/faces/README.md` tells how to regenerate them.

@@ -60,7 +60,7 @@ fn face_png(emotion: Emotion) -> &'static [u8] {
 macro_rules! pictures {
     ($($name:ident: $file:literal,)*) => {
         /// A picture on the map, a sign or the side panel, each drawn for one size.
-        #[derive(Clone, Copy)]
+        #[derive(Clone, Copy, Debug, PartialEq)]
         pub enum Picture {
             $($name,)*
         }
@@ -85,6 +85,8 @@ pictures! {
     Client: "client",
     ClientMini: "client_mini",
     Bag: "bag",
+    Banner: "banner",
+    BannerSmall: "banner_small",
 }
 
 struct Art {

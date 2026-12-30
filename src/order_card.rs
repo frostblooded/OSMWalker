@@ -32,7 +32,9 @@ pub struct Layout {
     rows: [f32; 3],
     pay: (f32, u16),
     take: f32,
-    best: f32,
+    /// The banner on the best one: its picture, its place from the middle of Take at the card's top,
+    /// and its text's baseline.
+    banner: (Picture, Rect, f32),
 }
 
 /// The page on the side panel as drawn, `wide` or not.
@@ -48,7 +50,7 @@ pub fn layout(panel: Rect, wide: bool) -> Layout {
             rows: [23.0, 44.0, 68.0],
             pay: (27.0, ui::FIGURE),
             take: 42.0,
-            best: 52.0,
+            banner: (Picture::Banner, Rect::new(-32.0, -10.0, 64.0, 20.0), 2.0),
         }
     } else {
         Layout {
@@ -62,7 +64,11 @@ pub fn layout(panel: Rect, wide: bool) -> Layout {
             rows: [17.0, 34.0, 51.0],
             pay: (20.0, ui::TITLE),
             take: 23.0,
-            best: 37.0,
+            banner: (
+                Picture::BannerSmall,
+                Rect::new(-28.0, -9.0, 56.0, 14.0),
+                1.0,
+            ),
         }
     }
 }
@@ -324,13 +330,13 @@ fn offer_card(column: &mut Column, l: &Layout, r: Rect, offer: &Offer, pick: Opt
     let line = r.y + l.rows[2];
     let distance = format!("{} · ", offer.distance);
     let time_x = r.x + 10.0 + column.width(&distance);
-    let end = time_x + measure(&offer.time, ui::BODY, Weight::SemiBold);
+    let time_w = measure(&offer.time, ui::BODY, Weight::SemiBold);
     if let Some(font) = column.font {
         let subtle = ui::body(style::TEXT_SUBTLE);
         ui::text_on(font, &distance, r.x + 10.0, line, subtle);
         ui::text_on(font, &offer.time, time_x, line, ui::strong(style::TEXT));
     }
-    let time = Rect::new(time_x, line - 14.0, end - time_x, 18.0);
+    let time = Rect::new(time_x, line - 14.0, time_w, 18.0);
     if column.hovered(time) {
         column.tooltip = Some(Tip::under(
             time,
@@ -341,11 +347,6 @@ fn offer_card(column: &mut Column, l: &Layout, r: Rect, offer: &Offer, pick: Opt
     let Some((is_best, _)) = pick else {
         return;
     };
-    let badge_w = (measure(BEST, ui::CAPTION, Weight::SemiBold) + 14.0).ceil();
-    let badge = Rect::new(take.x - 8.0 - badge_w, r.y + l.best, badge_w, ui::BADGE_H);
-    if let Some(font) = column.font.filter(|_| is_best && badge.x >= end + 6.0) {
-        ui::draw_badge(font, badge, BEST, style::TEXT);
-    }
     let kind = if is_best {
         ButtonKind::Primary
     } else {
@@ -353,6 +354,14 @@ fn offer_card(column: &mut Column, l: &Layout, r: Rect, offer: &Offer, pick: Opt
     };
     // The whole card takes the press.
     column.button(take, "Take", kind);
+    if let Some(font) = column.font.filter(|_| is_best) {
+        let (picture, place, baseline) = l.banner;
+        let top = vec2(take.center().x, r.y);
+        art::draw_picture(picture, place.offset(top));
+        let look = Look(ui::CAPTION, Weight::SemiBold, hex(style::TEXT));
+        let x = top.x - measure(BEST, look.0, look.1) / 2.0;
+        ui::text_on(font, BEST, x, top.y + baseline, look);
+    }
 }
 
 #[cfg(test)]
