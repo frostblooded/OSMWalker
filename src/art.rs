@@ -1,5 +1,5 @@
-//! The game's colour pictures: the player's faces, the shop's items and the coin
-//! (`assets/faces`, `assets/items`, `assets/ui`), and which picture an item gets.
+//! The game's colour pictures: the player's faces, the shop's items, and the coins, padlocks and
+//! shops (`assets/faces`, `assets/items`, `assets/ui`), and which picture an item gets.
 
 use std::sync::LazyLock;
 
@@ -57,11 +57,38 @@ fn face_png(emotion: Emotion) -> &'static [u8] {
     }
 }
 
+macro_rules! pictures {
+    ($($name:ident: $file:literal,)*) => {
+        /// A picture on the map, a sign or the side panel, each drawn for one size.
+        #[derive(Clone, Copy)]
+        pub enum Picture {
+            $($name,)*
+        }
+
+        /// In the order of `Picture`.
+        const PICTURES: &[&[u8]] = &[$(include_bytes!(concat!("../assets/ui/", $file, ".png")),)*];
+    };
+}
+
+pictures! {
+    LockLarge: "lock_large",
+    LockSmall: "lock_small",
+    LockFarLarge: "lock_far_large",
+    LockFarSmall: "lock_far_small",
+    CoinLarge: "coin_large",
+    CoinSmall: "coin_small",
+    CoinMini: "coin_mini",
+    Shop: "shop",
+    ShopTab: "shop_tab",
+}
+
 struct Art {
     /// In the order of `Emotion::ALL`.
     faces: [Texture2D; 7],
     zz: Texture2D,
     coin: Texture2D,
+    /// In the order of `Picture`.
+    pictures: Vec<Texture2D>,
     /// For each line of `ITEMS`, the picture and its gray version.
     items: Vec<[Texture2D; 2]>,
 }
@@ -72,6 +99,7 @@ static ART: LazyLock<Art> = LazyLock::new(|| {
         faces: Emotion::ALL.map(|emotion| load(face_png(emotion))),
         zz: load(include_bytes!("../assets/faces/zz.png")),
         coin: load(include_bytes!("../assets/ui/coin.png")),
+        pictures: PICTURES.iter().map(|png| load(png)).collect(),
         items: ITEMS
             .iter()
             .map(|(_, _, png)| {
@@ -127,6 +155,10 @@ pub fn draw_zz(r: Rect) {
 
 pub fn draw_coin(r: Rect) {
     draw(&ART.coin, r, 1.0);
+}
+
+pub fn draw_picture(picture: Picture, r: Rect) {
+    draw(&ART.pictures[picture as usize], r, 1.0);
 }
 
 /// The picture of an item called `name`.

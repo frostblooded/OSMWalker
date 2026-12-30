@@ -4,6 +4,7 @@
 use macroquad::prelude::*;
 use osm_walker::style::{self, hex, rgba};
 
+use crate::art::{self, Picture};
 use crate::label_draw::{LabelFont, Weight};
 use crate::ui::{self, Icon, Input, Look, Tip, ease_out, inset, lower};
 
@@ -227,7 +228,7 @@ impl SidePanel {
             draw_joined_tab(r, look, l.panel.x);
         }
         let mut tip = close_hovered.then(|| Tip::under(l.close, "Close"));
-        draw_shop_icon(r.point() + vec2(22.0, 22.0), 1.5);
+        draw_shop_icon(r.point() + vec2(22.0, 22.0));
         if let Some((text, w)) = ui::badge(count, &font.measurer()) {
             let badge = Rect::new(r.x - 7.0, r.y - 7.0, w, ui::BADGE_H);
             ui::draw_badge(font, badge, &text);
@@ -251,7 +252,7 @@ impl SidePanel {
             draw_rectangle(r.x, r.y, r.w, r.h, hex(style::SURFACE));
             draw_awning(r);
             let y = r.y + HEADER_Y;
-            draw_shop_icon(vec2(r.x + 24.0, y + 16.0), 1.2);
+            draw_shop_icon(vec2(r.x + 24.0, y + 16.0));
             let look = Look(ui::TITLE, Weight::Bold, hex(style::TEXT));
             ui::text_on(font, "Shop", r.x + 42.0, y + 23.0, look);
         } else {
@@ -262,8 +263,9 @@ impl SidePanel {
     }
 }
 
-fn draw_shop_icon(c: Vec2, scale: f32) {
-    ui::shop_icon(c, hex(style::ACCENT_STRONG), scale);
+fn draw_shop_icon(c: Vec2) {
+    let r = Rect::new(c.x - 14.0, c.y - 14.0, 28.0, 28.0);
+    art::draw_picture(Picture::ShopTab, r);
 }
 
 /// The scallops along the top of the shop's wide panel.

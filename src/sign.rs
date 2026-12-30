@@ -12,10 +12,11 @@ use osm_walker::conditions::{AreaProperties, Condition, Locks};
 use osm_walker::style::{self, hex};
 
 use crate::area_map::{self, Geometry};
+use crate::art::{self, Picture};
 use crate::label_draw::{LabelFont, Weight};
 use crate::pixel;
 use crate::shop_card;
-use crate::ui::{self, ButtonKind, Icon, Look, Measure, Tip};
+use crate::ui::{self, ButtonKind, Look, Measure, Tip};
 
 mod mark;
 
@@ -370,11 +371,16 @@ impl Signs {
             });
             ui::text_centred(font, &label, row(ROW_H), look);
         }
+        let padlock = if board.far {
+            Picture::LockFarSmall
+        } else {
+            Picture::LockSmall
+        };
         let mut locked = |label: &str, color: u32| {
             let at = row(ROW_H);
             let w = 15.0 + font.measure(label, ui::BODY, Weight::Regular);
             let (x, cy) = (pixel::round(at.center().x - w / 2.0), at.center().y);
-            ui::icon(Icon::Lock, vec2(x + 5.0, cy - 1.0), hex(style::TEXT));
+            art::draw_picture(padlock, Rect::new(x, cy - 6.0, 10.0, 12.0));
             ui::text(font, label, x + 15.0, cy, ui::body(color));
             at
         };

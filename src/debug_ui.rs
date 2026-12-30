@@ -25,6 +25,7 @@ use osm_walker::style::{self, hex};
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 
+use crate::art::{self, Picture};
 use crate::label_draw::LabelFont;
 use crate::pixel;
 use crate::text_field::{self, TextField};
@@ -1005,7 +1006,7 @@ fn areas_page(col: &mut Column, settings: &mut Settings, areas: usize, closed: u
     let r = col.take(20.0);
     let cy = r.y + r.h / 2.0;
     if col.font.is_some() {
-        ui::icon(Icon::Lock, vec2(r.x + 4.0, cy - 1.0), hex(style::TEXT));
+        art::draw_picture(Picture::LockSmall, Rect::new(r.x, cy - 6.0, 10.0, 12.0));
     }
     col.text("With unlock conditions", r.x + 16.0, cy, body(style::TEXT));
     col.text_right(&closed.to_string(), r.right(), cy, body(style::TEXT_MUTED));

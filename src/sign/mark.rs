@@ -10,9 +10,10 @@ use osm_walker::style::{self, hex};
 
 use super::{Closed, MIN_ZOOM, Signs, needed, on_map};
 use crate::area_map;
+use crate::art::{self, Picture};
 use crate::label_draw::{LabelFont, Weight};
 use crate::shop_card;
-use crate::ui::{self, Icon, Look, Measure, Tip};
+use crate::ui::{self, Look, Measure, Tip};
 
 /// From this zoom on names stand under the marks, and far ones are `Small`.
 const NAMES_ZOOM: f64 = 12.5;
@@ -247,10 +248,10 @@ impl Signs {
         }
         let is_hovered = |mark: &&Mark| Some(mark.top) == hovered;
         for mark in marks.iter().filter(|mark| !is_hovered(mark)).rev() {
-            draw_mark(mark, mark.size, font);
+            draw_mark(mark, mark.size);
         }
         if let Some(mark) = marks.iter().find(is_hovered) {
-            draw_mark(mark, Size::Large, font);
+            draw_mark(mark, Size::Large);
         }
     }
 
@@ -331,12 +332,12 @@ fn says(area: &Closed, state: State) -> String {
     parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }
 
-fn draw_mark(mark: &Mark, size: Size, font: &LabelFont) {
+fn draw_mark(mark: &Mark, size: Size) {
     let foot = mark.foot;
-    let (fill, edge, ink) = match mark.state {
-        State::Far => (style::SAVINGS_TRACK, style::SWITCH_OFF, style::TEXT),
-        State::Shut(_) | State::Dear => (style::SURFACE, style::EDGE, style::TEXT),
-        State::Buyable => (style::ACCENT, style::ACCENT_EDGE, style::SURFACE),
+    let (fill, edge) = match mark.state {
+        State::Far => (style::SAVINGS_TRACK, style::SWITCH_OFF),
+        State::Shut(_) | State::Dear => (style::SURFACE, style::EDGE),
+        State::Buyable => (style::ACCENT, style::ACCENT_EDGE),
     };
     let rim = hex(style::TEXT);
     // The board, its radius, and the post's width and height.
@@ -364,32 +365,32 @@ fn draw_mark(mark: &Mark, size: Size, font: &LabelFont) {
     ui::rounded_rect(around, radius + 1.0, rim);
     ui::rounded_rect(ui::lower(board, 2.0), radius, hex(edge));
     ui::rounded_rect(board, radius, hex(fill));
-    symbol(mark.state, size, board, hex(ink), font);
+    symbol(mark.state, size, board);
 }
 
-/// What stands on the board: "€" when only money is left to give, else a padlock.
-fn symbol(state: State, size: Size, board: Rect, ink: Color, font: &LabelFont) {
-    let c = board.center();
+/// What stands on the board: a coin when only money is left to give, else a padlock.
+fn symbol(state: State, size: Size, board: Rect) {
     let priced = matches!(state, State::Dear | State::Buyable);
-    let large = size == Size::Large;
-    match size {
+    let far = state == State::Far;
+    let (picture, x, y, w, h) = match size {
         // Too small for either.
-        Size::Dot => {}
-        Size::Mini if priced => draw_rectangle(c.x - 2.0, c.y - 2.0, 4.0, 4.0, ink),
+        Size::Dot => return,
+        Size::Mini if priced => (Picture::CoinMini, 2.0, 1.0, 6.0, 6.0),
+        // Too small for a padlock: a keyhole.
         Size::Mini => {
-            draw_rectangle(c.x - 2.0, board.y + 1.0, 4.0, 3.0, ink);
-            draw_rectangle(c.x - 1.0, board.y + 4.0, 2.0, 3.0, ink);
+            let (x, ink) = (board.center().x, hex(style::TEXT));
+            draw_rectangle(x - 2.0, board.y + 1.0, 4.0, 3.0, ink);
+            draw_rectangle(x - 1.0, board.y + 4.0, 2.0, 3.0, ink);
+            return;
         }
-        Size::Small | Size::Large if priced => {
-            let size = if large { ui::LEAD } else { ui::BODY };
-            ui::text_centred(font, "€", board, Look(size, Weight::Bold, ink));
-        }
-        Size::Small | Size::Large => {
-            let scale = if large { 1.15 } else { 0.85 };
-            let at = vec2(c.x, c.y - 0.5);
-            ui::grown(c, scale, || ui::icon(Icon::Lock, at, ink));
-        }
-    }
+        Size::Small if priced => (Picture::CoinSmall, 2.0, 1.0, 12.0, 12.0),
+        Size::Small if far => (Picture::LockFarSmall, 3.0, 1.0, 10.0, 12.0),
+        Size::Small => (Picture::LockSmall, 3.0, 1.0, 10.0, 12.0),
+        Size::Large if priced => (Picture::CoinLarge, 3.0, 2.0, 16.0, 16.0),
+        Size::Large if far => (Picture::LockFarLarge, 4.0, 2.0, 14.0, 16.0),
+        Size::Large => (Picture::LockLarge, 4.0, 2.0, 14.0, 16.0),
+    };
+    art::draw_picture(picture, Rect::new(board.x + x, board.y + y, w, h));
 }
 
 #[cfg(test)]

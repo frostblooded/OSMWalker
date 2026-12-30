@@ -1609,7 +1609,8 @@ fn follow_tooltip_sits_under_the_bar_and_path_off_hides_the_guide() {
     let gap = share_close(&image, 388..428, 61..63, TEXT, 8);
     assert!(gap < 0.1, "{gap} of the gap under the bar is tooltip");
 
-    // The map clear of the chrome (bar and tooltip, attribution) and of his face, which has both colours.
+    // The map clear of the chrome (bar and tooltip, shop tab, attribution) and of his face: the tab and
+    // the face have both colours.
     let data = image.get_image_data();
     let scale = scale(&image);
     let logical = |real: usize| (real as f32 / scale) as i32;
@@ -1618,6 +1619,7 @@ fn follow_tooltip_sits_under_the_bar_and_path_off_hides_the_guide() {
             .filter(|&i| {
                 let (x, y) = (logical(i % image.width()), logical(i / image.width()));
                 (90..580).contains(&y)
+                    && !(x >= 750 && (100..152).contains(&y))
                     && (x - 400).pow(2) + (y - 300).pow(2) >= 24 * 24
                     && close(&data[i], rgb, 8)
             })

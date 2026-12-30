@@ -11,10 +11,11 @@ use osm_walker::areas::{self, AREAS, NEIGHBOURS, Outline, Ring};
 use osm_walker::conditions::{AreaProperties, Properties};
 use osm_walker::style::{self, hex, rgba};
 
+use crate::art::{self, Picture};
 use crate::label_draw::{LabelFont, Weight};
 use crate::pixel;
 use crate::shop_card;
-use crate::ui::{self, Icon, Measure};
+use crate::ui::{self, Measure};
 
 /// The form of one or more areas as one, in world fractions.
 pub(crate) struct Geometry {
@@ -419,14 +420,14 @@ fn draw_block(block: &Block, centre: Vec2, closed: bool, halo: bool, font: &Labe
         }
     };
     let lock = |x: f32, cy: f32| {
-        let c = vec2(x + 5.0, cy - 1.0);
+        let c = vec2(x + 5.0, cy);
         if halo {
             let color = hex(around);
             ui::rounded_rect(Rect::new(c.x - 7.0, c.y - 3.0, 14.0, 11.0), 3.5, color);
-            draw_rectangle(c.x - 5.75, c.y - 3.0, 11.5, 3.0, color);
-            draw_circle(c.x, c.y - 3.0, 5.75, color);
+            draw_rectangle(c.x - 6.0, c.y - 2.0, 12.0, 3.0, color);
+            draw_circle(c.x, c.y - 2.0, 6.0, color);
         } else {
-            ui::icon(Icon::Lock, c, hex(ink));
+            art::draw_picture(Picture::LockSmall, Rect::new(x, cy - 6.0, 10.0, 12.0));
         }
     };
     let mut y = centre.y - block.size.y / 2.0;

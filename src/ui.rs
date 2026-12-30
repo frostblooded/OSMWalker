@@ -9,6 +9,7 @@ use osm_walker::shops::{ShopId, Shops};
 use osm_walker::style::{self, hex, rgba};
 
 use crate::area_map::HALO;
+use crate::art::{self, Picture};
 use crate::face::{self, Emotion, Pose};
 use crate::label_draw::{LabelFont, Weight};
 use crate::menu::Menu;
@@ -517,8 +518,6 @@ pub enum Icon {
     Follow,
     Path,
     Check,
-    /// A closed padlock, 10x12.
-    Lock,
     /// One line that parts in two.
     Split,
     /// A turning arrow.
@@ -587,12 +586,6 @@ pub fn icon(icon: Icon, c: Vec2, color: Color) {
             line(-3.5, 0.0, -1.0, 2.5);
             line(-1.0, 2.5, 3.5, -2.5);
         }
-        Icon::Lock => {
-            rounded_rect(Rect::new(c.x - 5.0, c.y - 1.0, 10.0, 7.0), 1.5, color);
-            line(-3.0, -1.0, -3.0, -3.0);
-            line(3.0, -1.0, 3.0, -3.0);
-            draw_arc(c.x, c.y - 3.0, 16, 2.25, 180.0, 1.5, 180.0, color);
-        }
         Icon::Split => {
             line(0.0, 6.0, 0.0, 1.0);
             for side in [-1.0, 1.0] {
@@ -641,34 +634,6 @@ pub fn icon(icon: Icon, c: Vec2, color: Color) {
             }
         }
     }
-}
-
-/// A shop front, 16 wide at `scale` 1.
-pub fn shop_icon(c: Vec2, color: Color, scale: f32) {
-    let at = |x: f32, y: f32| c + scale * vec2(x, y);
-    let line = |ax, ay, bx, by| {
-        let (a, b) = (at(ax, ay), at(bx, by));
-        draw_line(a.x, a.y, b.x, b.y, 1.0 + 0.5 * scale, color);
-    };
-    let (left, right) = (at(-8.0, -2.0), at(8.0, -2.0));
-    draw_triangle(at(-5.5, -7.0), at(5.5, -7.0), right, color);
-    draw_triangle(at(-5.5, -7.0), right, left, color);
-    for x in [-6.0, -2.0, 2.0, 6.0] {
-        // The lower half of a disc.
-        let rim = |i: usize| {
-            let out = 2.0 * Vec2::from_angle(i as f32 / 8.0 * std::f32::consts::PI);
-            at(x + out.x, out.y - 2.1)
-        };
-        for i in 0..8 {
-            draw_triangle(at(x, -2.1), rim(i), rim(i + 1), color);
-        }
-    }
-    line(-6.0, 0.0, -6.0, 7.0);
-    line(6.0, 0.0, 6.0, 7.0);
-    line(-6.75, 6.4, 6.75, 6.4);
-    line(-4.0, 4.4, -0.6, 4.4);
-    let door = at(1.0, 2.0);
-    draw_rectangle(door.x, door.y, 3.0 * scale, 4.5 * scale, color);
 }
 
 /// How far a movement is after the share `t` of its time: for things that appear or slide.
@@ -1258,20 +1223,19 @@ pub fn goal_rings(c: Vec2, radii: [f32; 3], alpha: f32) {
     }
 }
 
-/// A shop mark's radius.
+/// Half a shop mark's side.
 pub const SHOP_MARK: f32 = 14.0;
 
 /// A shop's mark at a screen pixel, the same size at every zoom; `lit` while the editor points it
 /// out.
 pub fn draw_shop(Vec2 { x, y }: Vec2, lit: bool) {
-    let (rim, disc, rgb) = if lit {
-        (16.0, 13.0, style::ACCENT)
-    } else {
-        (SHOP_MARK, 12.0, style::TEXT)
-    };
-    draw_circle(x, y, rim, hex(style::SURFACE));
-    draw_circle(x, y, disc, hex(rgb));
-    shop_icon(vec2(x, y), hex(style::SURFACE), 0.9);
+    if lit {
+        draw_circle(x, y, 18.0, hex(style::SURFACE));
+        draw_circle(x, y, 16.5, hex(style::ACCENT));
+    }
+    let side = 2.0 * SHOP_MARK;
+    let r = Rect::new(x - SHOP_MARK, y - SHOP_MARK, side, side);
+    art::draw_picture(Picture::Shop, r);
 }
 
 /// Every placed shop with its number; `to_screen` gives the pixel of a world fraction.
