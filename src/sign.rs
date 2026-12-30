@@ -1,5 +1,6 @@
 //! The signs in closed areas: a board on two legs with the area's name, what its goals pay, what is
-//! left to open it, and its price, which is the button that buys it. They are part of the map: each
+//! left to open it, and its price, which is the button that buys it. Where none shows, a mark stands
+//! for it (`mark`). They are part of the map: each
 //! stands still in its area until the zoom changes.
 
 use std::collections::HashSet;
@@ -16,7 +17,14 @@ use crate::pixel;
 use crate::shop_card;
 use crate::ui::{self, ButtonKind, Icon, Look, Measure, Tip};
 
-const MIN_ZOOM: f64 = 14.0;
+mod mark;
+
+use mark::Marks;
+
+/// The furthest out he can zoom.
+const MIN_ZOOM: f64 = crate::MIN_ZOOM;
+/// Closer than this a far area has no sign, only its mark.
+const FAR_ZOOM: f64 = 14.0;
 /// How far the legs go below the board.
 const LEGS: f32 = 15.0;
 const LEG_W: f32 = 5.0;
@@ -130,6 +138,18 @@ struct Closed {
     geometry: Geometry,
 }
 
+impl Closed {
+    /// Whether he can't buy it yet because it borders no open area.
+    fn is_far(&self, locks: &Locks) -> bool {
+        locks.price(self.top).is_some() && !locks.borders_open(self.top)
+    }
+
+    /// Whether its sign shows at `zoom`, if it has room for one.
+    fn has_sign(&self, locks: &Locks, zoom: f64) -> bool {
+        locks.is_top_closed(self.top) && (zoom <= FAR_ZOOM || !self.is_far(locks))
+    }
+}
+
 /// Where the sign of an area stands at one zoom.
 struct Sign {
     /// Index into `Signs::areas`.
@@ -140,12 +160,15 @@ struct Sign {
     cut: bool,
     /// The middle under its legs: they stay there when the board gets lower.
     foot: (f64, f64),
+    /// How high it can ever be, legs and all.
+    room: f32,
 }
 
 pub struct Signs {
     areas: Vec<Closed>,
     /// The signs and the zoom they were placed for.
     placed: Option<(f64, Vec<Sign>)>,
+    marks: Marks,
 }
 
 /// A sign as it is on screen now.
@@ -203,10 +226,11 @@ impl Signs {
         Signs {
             areas: tops.into_iter().map(closed).collect(),
             placed: None,
+            marks: Marks::default(),
         }
     }
 
-    /// The signs of the areas still closed that stand at most `TILE_MARGIN` outside the window.
+    /// The signs of the areas still closed, far ones only up to `FAR_ZOOM`, that stand at most `TILE_MARGIN` outside the window.
     /// Panning, goals and money never move one. `round` is `pixel::round_on_map`.
     pub fn lay_out(
         &mut self,
@@ -224,26 +248,20 @@ impl Signs {
             self.placed = Some((view.zoom, place(&self.areas, scale, measure)));
         }
         let (_, signs) = self.placed.as_ref().expect("set above");
-        let origin = AREAS[0].min;
-        let offset = view.pixel(origin, screen);
-        let margin = osm_walker::labels::TILE_MARGIN as f32;
-        let window = Rect::new(0.0, 0.0, screen.0 as f32, screen.1 as f32);
-        let near = ui::inset(window, -margin);
+        let offset = view.pixel(AREAS[0].min, screen);
+        let near = near(screen);
         let board = |(i, sign): (usize, &Sign)| {
             let area = &self.areas[sign.area];
-            let foot = vec2(
-                ((sign.foot.0 - origin.0) * scale) as f32,
-                ((sign.foot.1 - origin.1) * scale) as f32,
-            );
+            let foot = on_map(sign.foot, scale);
             let at = foot + offset;
-            if !near.contains(at) || !locks.is_top_closed(area.top) {
+            if !near.contains(at) || !area.has_sign(locks, view.zoom) {
                 return None;
             }
             let needed = needed(&area.conditions, locks.goals());
             let price = locks.price(area.top);
             let (w, names) = (sign.form.w, sign.look.2 * sign.name.len() as f32);
             let (pays, shut) = (area.multiplier != 1.0, needed.is_some());
-            let far = price.is_some() && !locks.borders_open(area.top);
+            let far = area.is_far(locks);
             let h = sign.form.height(names, pays, shut, price.is_some(), far);
             let above = |foot: Vec2, h: f32| Rect::new(foot.x - w / 2.0, foot.y - h, w, h);
             let rounded = round(foot, offset) - vec2(0.0, LEGS);
@@ -266,13 +284,14 @@ impl Signs {
         (sign, &self.areas[sign.area])
     }
 
-    /// The short names of all areas with a sign at the zoom last laid out, on screen or not.
+    /// The short names that the signs and marks last laid out show, on screen or not.
     pub fn names(&self, locks: &Locks, zoom: f64) -> HashSet<&str> {
         let placed = self.placed.as_ref().filter(|(at, _)| *at == zoom);
         let signs = placed.into_iter().flat_map(|(_, signs)| signs);
         let areas = signs.map(|sign| &self.areas[sign.area]);
-        let closed = areas.filter(|area| locks.is_top_closed(area.top));
-        closed.map(|area| area_map::bare(&area.name)).collect()
+        let signed = areas.filter(|area| area.has_sign(locks, zoom));
+        let signed = signed.map(|area| area_map::bare(&area.name));
+        signed.chain(self.mark_names()).collect()
     }
 
     /// The top area whose price is at `at`.
@@ -425,30 +444,50 @@ impl Signs {
     }
 }
 
-/// The signs of all `areas` that have room for one at `scale` pixels per world, each wholly inside
-/// its area with every row it can ever have.
+/// A place in the world in pixels from `AREAS[0].min`, at `scale` pixels per world.
+fn on_map(at: (f64, f64), scale: f64) -> Vec2 {
+    let origin = AREAS[0].min;
+    vec2(
+        ((at.0 - origin.0) * scale) as f32,
+        ((at.1 - origin.1) * scale) as f32,
+    )
+}
+
+/// The window and `TILE_MARGIN` around it.
+fn near(screen: (f64, f64)) -> Rect {
+    let window = Rect::new(0.0, 0.0, screen.0 as f32, screen.1 as f32);
+    ui::inset(window, -osm_walker::labels::TILE_MARGIN as f32)
+}
+
+/// The signs of all `areas` that have room for one at `scale` pixels per world.
 fn place(areas: &[Closed], scale: f64, measure: Measure) -> Vec<Sign> {
-    let sign = |(i, area): (usize, &Closed)| {
-        FORMS.iter().find_map(|form| {
-            let (name, look, cut) = form.name(&area.name, measure)?;
-            let names = look.2 * name.len() as f32;
-            let (pays, shut) = (area.multiplier != 1.0, !area.conditions.is_empty());
-            let priced = area.price > 0;
-            // Room for both, so its feet stay when an area next to it opens.
-            let near = form.height(names, pays, shut, priced, false);
-            let h = near.max(form.height(names, pays, shut, priced, priced)) + LEGS;
-            let (x, y) = area_map::fit(&area.geometry, vec2(form.w, h) + 6.0, scale)?;
-            Some(Sign {
-                area: i,
-                form,
-                name,
-                look,
-                cut,
-                foot: (x, y + h as f64 / 2.0 / scale),
-            })
+    let areas = areas.iter().enumerate();
+    areas
+        .filter_map(|(i, area)| place_one(i, area, scale, measure))
+        .collect()
+}
+
+/// The sign of `area`, the `i`th, wholly inside it with every row it can ever have.
+fn place_one(i: usize, area: &Closed, scale: f64, measure: Measure) -> Option<Sign> {
+    FORMS.iter().find_map(|form| {
+        let (name, look, cut) = form.name(&area.name, measure)?;
+        let names = look.2 * name.len() as f32;
+        let (pays, shut) = (area.multiplier != 1.0, !area.conditions.is_empty());
+        let priced = area.price > 0;
+        // Room for both, so its feet stay when an area next to it opens.
+        let near = form.height(names, pays, shut, priced, false);
+        let room = near.max(form.height(names, pays, shut, priced, priced)) + LEGS;
+        let (x, y) = area_map::fit(&area.geometry, vec2(form.w, room) + 6.0, scale)?;
+        Some(Sign {
+            area: i,
+            form,
+            name,
+            look,
+            cut,
+            foot: (x, y + room as f64 / 2.0 / scale),
+            room,
         })
-    };
-    areas.iter().enumerate().filter_map(sign).collect()
+    })
 }
 
 #[cfg(test)]
@@ -460,28 +499,36 @@ mod tests {
 
     const SCREEN: (f64, f64) = (800.0, 600.0);
 
-    /// Every area closed by `goals` and `price`, for a player who has reached 12 goals and bought
-    /// one next to `ж.к. Гоце Делчев`.
-    fn all_closed(goals: u64, price: u64) -> (Signs, Locks) {
+    fn closed(goals: u64, price: u64) -> AreaProperties {
         let mut properties = AreaProperties::default();
         for area in 0..AREAS.len() {
             properties.set_conditions(area, vec![Condition::GoalsCompleted(goals)]);
             properties.set_price(area, price);
             properties.set_multiplier(area, 1.5);
         }
+        properties
+    }
+
+    /// Every area closed by `goals` and `price` but one next to `ж.к. Гоце Делчев`, for a player who
+    /// has reached 12 goals.
+    pub fn all_closed(goals: u64, price: u64) -> (Signs, Locks) {
+        let mut properties = closed(goals, price);
         let top = areas::index_of("ж.к. Гоце Делчев").unwrap();
         let near = areas::NEIGHBOURS[top].iter().min().unwrap();
-        let locks = Locks::new(&properties, 12, BTreeSet::from([*near]));
+        properties.set_conditions(*near, Vec::new());
+        properties.set_price(*near, 0);
+        let locks = Locks::new(&properties, 12, BTreeSet::new());
         (Signs::new(&properties, &locks), locks)
     }
 
-    fn view(center: (f64, f64), zoom: f64) -> View {
+    pub fn view(center: (f64, f64), zoom: f64) -> View {
         View { center, zoom }
     }
 
     #[test]
     fn every_area_has_room_for_a_whole_sign_when_zoomed_in() {
-        let (signs, _) = all_closed(25, 99999);
+        let properties = closed(25, 99999);
+        let signs = Signs::new(&properties, &Locks::new(&properties, 0, BTreeSet::new()));
         let scale = view((0.0, 0.0), crate::MAX_ZOOM).world_pixels();
         let placed = place(&signs.areas, scale, &noto_measure);
         // An area without one could never be bought.
@@ -553,7 +600,7 @@ mod tests {
             let view = View { zoom, ..here };
             signs.lay_out(&locks, &view, SCREEN, &noto_measure, std::ops::Add::add)
         };
-        assert!(lay_out(13.9).is_empty());
+        assert!(of(lay_out(12.0)).is_none());
         let shut = of(lay_out(16.0)).unwrap();
         assert_eq!((shut.needed, shut.price), (Some(13), Some(180)));
 
@@ -581,34 +628,47 @@ mod tests {
     }
 
     #[test]
-    fn a_sign_is_far_until_an_area_next_to_its_own_opens() {
+    fn a_far_area_has_no_sign_close_up_until_an_area_next_to_it_opens() {
         let (mut signs, locks) = all_closed(12, 180);
         let next = areas::index_of("ж.к. Гоце Делчев").unwrap();
         let far = areas::NEIGHBOURS[next].iter().copied();
         let far = far.filter(|&area| locks.is_top_closed(area) && !locks.borders_open(area));
         let far = far.min().unwrap();
-        let (min, max) = (AREAS[far].min, AREAS[far].max);
-        let here = view(((min.0 + max.0) / 2.0, (min.1 + max.1) / 2.0), 17.0);
-        let mut board = || {
-            let boards = signs.lay_out(
-                &locks,
-                &here,
-                (4000.0, 4000.0),
-                &noto_measure,
-                std::ops::Add::add,
-            );
-            boards.into_iter().find(|b| b.top == far).unwrap()
+        let mut board = |locks: &Locks, zoom| {
+            let view = view(AREAS[far].min, zoom);
+            let round = std::ops::Add::add;
+            let boards = signs.lay_out(locks, &view, (1e6, 1e6), &noto_measure, round);
+            boards.into_iter().find(|b| b.top == far)
         };
-        let before = board();
+        assert!(board(&locks, 17.0).is_none());
         let mut save = osm_walker::save::Save {
             money: 360,
             ..Default::default()
         };
-        assert!(before.far && !save.buy_area(&locks, far));
-        assert!(save.buy_area(&locks, next));
-        let after = board();
-        assert!(!after.far && after.covers.h < before.covers.h);
-        assert_eq!(after.covers.bottom(), before.covers.bottom());
+        assert!(!save.buy_area(&locks, far) && save.buy_area(&locks, next));
+        assert!(!board(&locks, 17.0).unwrap().far);
         assert!(save.buy_area(&locks, far));
+        assert!(board(&locks, 17.0).is_none());
+    }
+
+    #[test]
+    fn a_far_sign_keeps_its_feet_when_an_area_next_to_it_opens() {
+        // Large enough for a sign at the furthest zoom that shows far ones.
+        let far = areas::index_of("Център").unwrap();
+        let properties = closed(0, 100);
+        let near = *areas::NEIGHBOURS[far].iter().min().unwrap();
+        let board = |bought| {
+            let locks = Locks::new(&properties, 0, bought);
+            let mut signs = Signs::new(&properties, &locks);
+            let view = view(AREAS[far].min, FAR_ZOOM);
+            let round = std::ops::Add::add;
+            let boards = signs.lay_out(&locks, &view, (4000.0, 4000.0), &noto_measure, round);
+            boards.into_iter().find(|b| b.top == far).unwrap()
+        };
+        let before = board(BTreeSet::new());
+        let after = board(BTreeSet::from([near]));
+        assert!(before.far && !after.far);
+        assert!(after.covers.h < before.covers.h);
+        assert_eq!(after.covers.bottom(), before.covers.bottom());
     }
 }

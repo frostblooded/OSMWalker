@@ -444,7 +444,11 @@ async fn play() {
         // As drawn: in whole-pixel steps, so panning never changes how lines and text rasterise.
         let as_drawn =
             |view: &View| shifted(*view, shift).snapped(screen, screen_dpi_scale() as f64);
-        let mouse = mouse_position();
+        // macroquad says (0, 0) until the mouse first moves.
+        let mouse = match mouse_position() {
+            (0.0, 0.0) => OFF_WINDOW.into(),
+            at => at,
+        };
         let mouse_pixel = (mouse.0 as f64, mouse.1 as f64);
         let centre = (screen.0 / 2.0, screen.1 / 2.0);
         let measure = font.measurer();
@@ -1020,8 +1024,31 @@ async fn play() {
             }
             _ => Vec::new(),
         };
-        let covered: Vec<Rect> = boards.iter().map(|board| board.covers).collect();
-        // The map leaves out its own name of an area with a sign.
+        let money = save.as_ref().map_or(0, |file| file.save.money);
+        let marks = match &mut signs {
+            Some(signs) if !show_areas => {
+                let round = pixel::round_on_map;
+                signs.marks(&locks, money, &draw_view, screen, &measure, round)
+            }
+            _ => Vec::new(),
+        };
+        let covered = boards.iter().map(|board| board.covers);
+        let marked = marks.iter().flat_map(|mark| mark.covers).flatten();
+        let covered: Vec<Rect> = covered.chain(marked).collect();
+        // The closed area at the mouse; a review shot has it on the area whose sign it shows.
+        let window = Rect::new(0.0, 0.0, screen_width(), screen_height());
+        let on_map = window.contains(mouse.into())
+            && !over_ui
+            && !masked
+            && !is_mouse_button_down(MouseButton::Left);
+        let lit = match review {
+            Some((_, _, area, _)) => area,
+            None => on_map
+                .then(|| draw_view.screen_to_world(mouse_pixel, screen))
+                .and_then(|at| properties.area_at(at)),
+        };
+        let lit = lit.filter(|&top| !show_areas && locks.is_top_closed(top));
+        // The map leaves out its own name of an area with a sign or a named mark.
         let signed = signs
             .as_ref()
             .map_or_else(HashSet::new, |signs| signs.names(&locks, draw_view.zoom));
@@ -1059,6 +1086,9 @@ async fn play() {
         if !show_areas {
             label_draw::draw_labels(&line_labels, offset, font, &icons, |_| false);
             locked.draw(&locks, &draw_view, screen);
+            if let Some(top) = lit {
+                locked.highlight(properties.members(top), &draw_view, screen);
+            }
         }
         if let Some(walker) = guide {
             draw_route(&draw_view, screen, &walker.remaining());
@@ -1113,7 +1143,10 @@ async fn play() {
             areas.draw_labels(locks.goals(), &draw_view, screen, font);
         }
 
-        let money = save.as_ref().map_or(0, |file| file.save.money);
+        let mark_tip = signs.as_ref().and_then(|signs| {
+            signs.draw_marks(&marks, lit, font);
+            signs.mark_tip(&marks, lit?, mouse.into(), &blocked, &measure)
+        });
         let sign_tip = signs.as_ref().and_then(|signs| {
             let at: Vec2 = mouse.into();
             let held = is_mouse_button_down(MouseButton::Left);
@@ -1268,7 +1301,7 @@ async fn play() {
         let tip = bar_tip.or(side_tip);
         #[cfg(debug_assertions)]
         let tip = tip.or_else(|| debug_ui.as_ref()?.tip.clone());
-        let tip = tip.or(sign_tip);
+        let tip = tip.or(sign_tip).or(mark_tip);
         let mut draw_tip = |tip: Option<ui::Tip>| {
             let shown = tip_fade.step(tip.as_ref().map(|tip| tip.label.as_str()), now);
             if let Some(tip) = &tip {

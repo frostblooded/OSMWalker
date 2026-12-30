@@ -7,12 +7,18 @@ use macroquad::prelude::*;
 use osm_walker::View;
 use osm_walker::areas::{self, AREAS, Outline};
 use osm_walker::conditions::Locks;
-use osm_walker::style::{self, hex};
+use osm_walker::style::{self, hex, rgba};
 
 use crate::area_map;
 use crate::render::{self, GpuMesh};
 use crate::ui;
 
+type Triangle = [(f64, f64); 3];
+
+/// The line around the area at the mouse, the same way.
+const LIT_LINES: [(f32, u32); 2] = [(9.0, style::TEXT), (5.0, style::SURFACE)];
+/// How much `SURFACE` lights it up.
+const LIT: f32 = 0.18;
 /// The line around closed areas, the lower part first: its width and colour.
 const LINES: [(f32, u32); 2] = [(5.0, style::TEXT), (3.0, style::SURFACE)];
 
@@ -24,6 +30,8 @@ pub struct Locked {
     /// All of `closed` as one, in world fractions from `corner`.
     mesh: Option<GpuMesh>,
     outline: Option<Outline>,
+    /// The members, outline and triangles of the area last highlighted.
+    lit: Option<(Vec<usize>, Outline, Vec<Triangle>)>,
 }
 
 impl Locked {
@@ -51,6 +59,7 @@ void main() {{
             closed: Closed::default(),
             mesh: None,
             outline: None,
+            lit: None,
         }
     }
 
@@ -81,13 +90,32 @@ void main() {{
         let mesh = &self.mesh;
         render::mesh_pass(&self.pipeline, |draw| draw(mesh, 0, origin, scale));
 
-        let pixels = |ring| area_map::pixels(ring, view, screen);
-        let rings: Vec<Vec<Vec2>> = outline.rings.iter().map(pixels).collect();
-        let window = vec2(screen.0 as f32, screen.1 as f32);
-        for (width, color) in LINES {
-            for ring in &rings {
-                ui::round_line(ring, window, width, hex(color));
-            }
+        draw_lines(outline, LINES, view, screen);
+    }
+
+    /// Lights up the area made of `members` and draws a thick line around it.
+    pub fn highlight(&mut self, members: Vec<usize>, view: &View, screen: (f64, f64)) {
+        if self.lit.as_ref().is_none_or(|(lit, ..)| *lit != members) {
+            let triangles = members.iter().flat_map(|&a| areas::triangles(&AREAS[a]));
+            let (outline, triangles) = (areas::outline(&members), triangles.collect());
+            self.lit = Some((members, outline, triangles));
+        }
+        let (_, outline, triangles) = self.lit.as_ref().expect("set above");
+        for triangle in triangles {
+            let [a, b, c] = triangle.map(|p| view.pixel(p, screen));
+            draw_triangle(a, b, c, rgba(style::SURFACE, LIT));
+        }
+        draw_lines(outline, LIT_LINES, view, screen);
+    }
+}
+
+fn draw_lines(outline: &Outline, lines: [(f32, u32); 2], view: &View, screen: (f64, f64)) {
+    let pixels = |ring| area_map::pixels(ring, view, screen);
+    let rings: Vec<Vec<Vec2>> = outline.rings.iter().map(pixels).collect();
+    let window = vec2(screen.0 as f32, screen.1 as f32);
+    for (width, color) in lines {
+        for ring in &rings {
+            ui::round_line(ring, window, width, hex(color));
         }
     }
 }

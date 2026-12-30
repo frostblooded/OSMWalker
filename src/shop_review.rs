@@ -20,7 +20,7 @@ use crate::side_panel::SidePanel;
 const PLAYER: (f64, f64) = (42.6724338669399, 23.296380043029785);
 const SHOPS: [(f64, f64); 2] = [(42.6694, 23.2923), (42.6700, 23.3034)];
 
-pub const PAGES: [&str; 31] = [
+pub const PAGES: [&str; 33] = [
     "shop",
     "shop_tip",
     "shop_cart",
@@ -50,6 +50,8 @@ pub const PAGES: [&str; 31] = [
     "sign_shut",
     "sign_far",
     "sign_bought",
+    "sign_z12",
+    "sign_z13",
     "sign_z14",
     "sign_z16",
 ];
@@ -68,7 +70,7 @@ pub struct Review {
     /// He has just reached the shop.
     pub received: bool,
     pub mouse: Vec2,
-    /// The area (an `AREAS` index) whose price on its sign the mouse is on instead.
+    /// The area (an `AREAS` index) that the mouse is on instead, on the price if it has a sign.
     pub sign: Option<usize>,
     /// Its button is held down.
     pub held: bool,
@@ -148,6 +150,8 @@ impl Review {
                 closed_areas(1)
             },
             zoom: match name {
+                "sign_z12" => 12.0,
+                "sign_z13" => 13.0,
                 "sign_shut" | "sign_z14" => 14.0,
                 "sign_z16" => 16.0,
                 _ => crate::START_ZOOM,
@@ -176,7 +180,7 @@ impl Review {
                 _ => crate::OFF_WINDOW,
             },
             sign: match name {
-                "sign_hover" | "sign_down" => Some(area(FOR_SALE)),
+                "sign_hover" | "sign_down" | "sign_z13" => Some(area(FOR_SALE)),
                 "sign_dear" => Some(area("Южен парк")),
                 "sign_far" => Some(area(FAR)),
                 "sign_shut" => Some(area("ж.к. Лозенец")),
@@ -210,6 +214,9 @@ fn closed_areas(goals: u64) -> AreaProperties {
 /// Areas in every state a sign shows, to one with 12 goals and 240 €.
 fn signed_areas() -> AreaProperties {
     let mut properties = closed_areas(25);
+    for area in (0..areas::AREAS.len()).filter(|&at| at != area(HIS)) {
+        properties.set_price(area, 100);
+    }
     // Goals (0 for no condition), price, multiplier.
     for (key, goals, price, multiplier) in [
         (HIS, 0, 0, 1.5),

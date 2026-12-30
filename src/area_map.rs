@@ -18,7 +18,7 @@ use crate::ui::{self, Icon, Measure};
 
 /// The form of one or more areas as one, in world fractions.
 pub(crate) struct Geometry {
-    outline: Outline,
+    pub outline: Outline,
     /// Points inside it with their distance to its edge: the one furthest from the edge first,
     /// then the nearest to that one.
     spots: Vec<((f64, f64), f64)>,
