@@ -91,4 +91,21 @@ test("game-visuals-designer is sent back once without the docs or the rules chec
   assert.match(unread.reason, /read docs\/game-ui\.md/);
   assert.match(stop("bare.jsonl", docs, "**Approved**").reason, /Rules check/);
   assert.equal(stop("again.jsonl", [], "**Approved**", true), null);
+  // `design-rules.mjs` prints what a review needs, but not what a design does.
+  assert.equal(stop("review.jsonl", ["design-rules.mjs"], good), null);
+  const design = "Proposal A\n\n## Rules check\n- follows";
+  assert.equal(stop("design.jsonl", ["design-rules.mjs"], design).decision, "block");
+});
+
+test("design-rules.mjs prints the rules and the named sections", () => {
+  const rules = (...sections) =>
+    spawnSync("node", [join(import.meta.dirname, "design-rules.mjs"), ...sections], {
+      encoding: "utf8",
+    });
+  const all = rules();
+  assert.equal(all.status, 0, all.stderr);
+  assert.equal(all.stdout.match(/^## Must hold/gm).length, 2);
+  assert.match(all.stdout, /^Sections of .*Motion/m);
+  assert.match(rules("Motion").stdout, /^## Motion/m);
+  assert.equal(rules("No such").status, 1);
 });

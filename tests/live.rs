@@ -32,7 +32,7 @@ fn window_tests_enabled() -> bool {
     reason = "the loop around it waits for a signal"
 )]
 fn poll_again() {
-    std::thread::sleep(Duration::from_millis(100));
+    std::thread::sleep(Duration::from_millis(10));
 }
 
 /// Lets the app play on for `seconds`, when that time is what the test is about (he walks on, it
@@ -705,7 +705,7 @@ fn normal_mode_saves_ten_euros_per_goal_reached() {
     let seeded = "{\"money\":120}";
     std::fs::write(&save, seeded).unwrap();
     let mut app = App::start(&dir, &[("OSM_WALKER_NEAR_GOAL", "1")]);
-    // Spawn plus a walk to a goal within 50 m (a few times that by road) at 10 m/s.
+    // Spawn plus a walk to a goal at the next node of the street.
     let deadline = std::time::Instant::now() + Duration::from_secs(120);
     let money = |text: &str| whole_save(text).map(|(money, _, _)| money);
     let mut text = seeded.to_string();
@@ -1219,7 +1219,10 @@ fn type_chars(pid: u32, text: &str) {
     post_to_window(pid, &inputs);
 }
 
-/// Posts `inputs` to the app window of process `pid`, 200 ms apart and 500 ms after the last. They
+/// Between two inputs. On Linux `wait_taken` already waits for the end of the frame that took one.
+const PACE: Duration = Duration::from_millis(if cfg!(windows) { 200 } else { 20 });
+
+/// Posts `inputs` to the app window of process `pid`, `PACE` apart and 300 ms more after the last. They
 /// go to the window itself, so it never needs focus and may be on a hidden desktop.
 #[allow(
     clippy::disallowed_methods,
@@ -1240,7 +1243,7 @@ fn post_to_window(pid: u32, inputs: &[Input]) {
         // A slow start or frame must not put this one and the next in the same frame, where one
         // press can hide another.
         window.wait_taken();
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(PACE);
     }
     std::thread::sleep(Duration::from_millis(300));
 }
@@ -2197,6 +2200,7 @@ fn bench_mode_writes_stats_and_screenshots() {
 
     let status = Command::new(env!("CARGO_BIN_EXE_osm_walker"))
         .env("OSM_WALKER_BENCH", &stats_path)
+        .env("OSM_WALKER_BENCH_FRAMES", "1")
         .env_remove("OSM_WALKER_BENCH_OVERLAY")
         .status()
         .unwrap();
@@ -2277,6 +2281,7 @@ fn bench_overlay_draws_the_graph() {
 
     let status = Command::new(env!("CARGO_BIN_EXE_osm_walker"))
         .env("OSM_WALKER_BENCH", &stats_path)
+        .env("OSM_WALKER_BENCH_FRAMES", "1")
         .env("OSM_WALKER_BENCH_OVERLAY", "1")
         .status()
         .unwrap();

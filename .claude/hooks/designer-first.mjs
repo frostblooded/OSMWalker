@@ -1,8 +1,8 @@
 // Keeps visual work from starting without the game-visuals-designer agent (CLAUDE.md, step 2).
 // UserPromptSubmit: reminds when the message sounds like visual work.
 // PreToolUse (Write, Edit): denies visual files and mockups until it was called in the session.
-// SubagentStop (game-visuals-designer): sends it back once if it did not read the design docs or its report
-// has no rules check.
+// SubagentStop (game-visuals-designer): sends it back once if it did not read the design docs (for a
+// review, design-rules.mjs is enough) or its report has no rules check.
 import { readFileSync } from "node:fs";
 
 const UI_WORDS =
@@ -54,10 +54,15 @@ function designerCalled() {
 }
 
 function missingFromReport({ agent_transcript_path, last_assistant_message = "" }) {
-  const transcript = readFileSync(agent_transcript_path, "utf8");
-  const missing = ["game-ui.md", "game-visuals.md", "design-system.md"]
-    .filter((doc) => !toolInputs(transcript).some((call) => call.includes(doc)))
-    .map((doc) => `read docs/${doc}`);
+  const calls = toolInputs(readFileSync(agent_transcript_path, "utf8"));
+  const asked = (name) => calls.some((call) => call.includes(name));
+  const isReview = /^\W*(approved|changes needed)/i.test(last_assistant_message);
+  const missing =
+    isReview && asked("design-rules.mjs")
+      ? []
+      : ["game-ui.md", "game-visuals.md", "design-system.md"]
+          .filter((doc) => !asked(doc))
+          .map((doc) => `read docs/${doc}`);
   if (!/^#+ *rules check/im.test(last_assistant_message)) {
     missing.push('end the report with a "## Rules check" section');
   }

@@ -91,9 +91,8 @@ const SMOKE_EARN_ENV: &str = "OSM_WALKER_SMOKE_EARN";
 /// With a smoke UI shot, `1` shows the bar and the Esc menu as after a failed save, and
 /// `menu_confirm` as after a failed reset.
 const SMOKE_SAVE_FAILED_ENV: &str = "OSM_WALKER_SMOKE_SAVE_FAILED";
-/// `1` picks goals within `NEAR_GOAL_M` of him, so a test needn't wait for a walk of kilometres.
+/// `1` picks goals one street link from him, so a test needn't wait for a walk of kilometres.
 const NEAR_GOAL_ENV: &str = "OSM_WALKER_NEAR_GOAL";
-const NEAR_GOAL_M: f64 = 50.0;
 const REVIEW_AGE: f64 = 0.6;
 /// Seconds since the last save that the Esc menu shows in a smoke UI shot.
 const REVIEW_SAVE_AGE: f64 = 23.0;
@@ -819,8 +818,7 @@ async fn play() {
                             graph.nodes().collect()
                         };
                         let near = if near_goals {
-                            let at = node_world(from);
-                            let near = |&n: &_| distance_m(node_world(n), at) <= NEAR_GOAL_M;
+                            let near = |&n: &_| graph.edge(from, n).is_some();
                             nodes.iter().copied().filter(near).collect()
                         } else {
                             Vec::new()

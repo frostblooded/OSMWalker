@@ -24,6 +24,9 @@ const LAST_ZOOM: f64 = 19.0;
 /// One mouse wheel step.
 const ZOOM_STEP: f64 = 0.25;
 const FRAMES_PER_ZOOM: usize = 20;
+/// Frames per zoom step instead of `FRAMES_PER_ZOOM`, for the tests: a renderer without a graphics
+/// card can't draw the whole path within `WARM_TIMEOUT`. Its frame times are no benchmark.
+const BENCH_FRAMES_ENV: &str = "OSM_WALKER_BENCH_FRAMES";
 /// Pan speed in screen pixels per frame, like a mouse drag.
 const PAN_PIXELS: f64 = 8.0;
 const IDLE_FRAMES: usize = 30;
@@ -33,7 +36,7 @@ const SCREENSHOT_ZOOMS: [f64; 4] = [13.0, 14.5, 16.0, 18.0];
 
 /// Views to fly through: every wheel step from 2 to 19, panning back and forth across `centre`
 /// in a different direction at each zoom.
-pub fn bench_path(centre: (f64, f64)) -> Vec<View> {
+fn bench_path(centre: (f64, f64), frames: usize) -> Vec<View> {
     let levels = ((LAST_ZOOM - FIRST_ZOOM) / ZOOM_STEP) as usize;
     let mut path = Vec::new();
 
@@ -46,8 +49,8 @@ pub fn bench_path(centre: (f64, f64)) -> Vec<View> {
         };
         let world_pixels = view.world_pixels();
 
-        for frame in 0..FRAMES_PER_ZOOM {
-            let offset = (frame as f64 - FRAMES_PER_ZOOM as f64 / 2.0) * PAN_PIXELS / world_pixels;
+        for frame in 0..frames {
+            let offset = (frame as f64 - frames as f64 / 2.0) * PAN_PIXELS / world_pixels;
             view.center = (centre.0 + offset * cos, centre.1 + offset * sin);
             path.push(view);
         }
@@ -76,6 +79,7 @@ enum Kind {
 pub struct Bench {
     out: PathBuf,
     path: Vec<View>,
+    frames_per_zoom: usize,
     step: usize,
     phase: Phase,
     /// The top of the previous loop, and how that frame counts.
@@ -91,9 +95,14 @@ pub struct Bench {
 
 impl Bench {
     pub fn new(out: PathBuf, centre: (f64, f64)) -> Self {
+        let frames_per_zoom = std::env::var(BENCH_FRAMES_ENV).map_or(FRAMES_PER_ZOOM, |text| {
+            let frames = text.parse().ok().filter(|&frames| frames > 0);
+            frames.unwrap_or_else(|| fail(&format!("{BENCH_FRAMES_ENV} is no frame count: {text}")))
+        });
         Bench {
             out,
-            path: bench_path(centre),
+            path: bench_path(centre, frames_per_zoom),
+            frames_per_zoom,
             step: 0,
             phase: Phase::Warm,
             last: None,
@@ -165,8 +174,8 @@ impl Bench {
                 }
 
                 let zoom = self.view().zoom;
-                let screenshot_step =
-                    self.step.is_multiple_of(FRAMES_PER_ZOOM) && SCREENSHOT_ZOOMS.contains(&zoom);
+                let screenshot_step = self.step.is_multiple_of(self.frames_per_zoom)
+                    && SCREENSHOT_ZOOMS.contains(&zoom);
 
                 if let Kind::Untimed = self.kind {
                     get_screen_data()
@@ -200,7 +209,7 @@ impl Bench {
     }
 
     fn finish(&mut self) -> ! {
-        let per_zoom = zoom_lines(&self.frame_ms, &self.path);
+        let per_zoom = zoom_lines(&self.frame_ms, &self.path, self.frames_per_zoom);
         let (avg, p95, max) = stats(&mut self.frame_ms);
         let (loading, loading_zoom) = self.worst_loading;
         // After the per-zoom lines, so `cargo frames` still reads the overall `max` first.
@@ -230,10 +239,10 @@ pub fn screenshot_path(out: &Path, zoom: f64) -> PathBuf {
 }
 
 /// One `z<zoom> avg .. p95 .. max ..` line per zoom step; `frame_ms` is in `path` order.
-fn zoom_lines(frame_ms: &[f64], path: &[View]) -> String {
+fn zoom_lines(frame_ms: &[f64], path: &[View], frames_per_zoom: usize) -> String {
     frame_ms
-        .chunks(FRAMES_PER_ZOOM)
-        .zip(path.iter().step_by(FRAMES_PER_ZOOM))
+        .chunks(frames_per_zoom)
+        .zip(path.iter().step_by(frames_per_zoom))
         .map(|(frames, view)| {
             let (avg, p95, max) = stats(&mut frames.to_vec());
             format!("z{} avg {avg:.2} p95 {p95:.2} max {max:.2}\n", view.zoom)
@@ -260,7 +269,7 @@ mod tests {
 
     #[test]
     fn path_covers_every_wheel_step_with_many_tiles_near_14() {
-        let path = bench_path(world_fraction(42.6977, 23.3219));
+        let path = bench_path(world_fraction(42.6977, 23.3219), FRAMES_PER_ZOOM);
         let zooms: Vec<f64> = path.iter().map(|view| view.zoom).collect();
 
         assert!(zooms.iter().all(|zoom| (zoom * 4.0).fract() == 0.0));
@@ -291,10 +300,10 @@ mod tests {
 
     #[test]
     fn zoom_lines_group_frames_by_step() {
-        let path = bench_path((0.5, 0.5));
+        let path = bench_path((0.5, 0.5), FRAMES_PER_ZOOM);
         let mut frame_ms = vec![1.0; path.len()];
         frame_ms[FRAMES_PER_ZOOM] = 30.0;
-        let text = zoom_lines(&frame_ms, &path);
+        let text = zoom_lines(&frame_ms, &path, FRAMES_PER_ZOOM);
         let lines: Vec<&str> = text.lines().collect();
 
         assert_eq!(lines.len(), 69);

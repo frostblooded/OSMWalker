@@ -16,13 +16,19 @@ $s = ".claude\skills\verify-osm-walker\scripts"
 & $s\hidden.ps1 -Log target\verify\<run>\bench.log -Cmd "set OSM_WALKER_BENCH=target\verify\<run>\bench.txt&& target\debug\osm_walker.exe"
 ```
 
-On Linux only `scripts/check.sh` exists (`check.sh all`, or `check.sh "esc_menu closing_"`): the window tests run under Xvfb. For a shot, start the app with the smoke variables under the same `xvfb-run` line.
+On Linux there are `scripts/check.sh` (`check.sh all`, or `check.sh "esc_menu closing_"`) and `scripts/shots.sh`, both under Xvfb:
+
+```bash
+s=.claude/skills/verify-osm-walker/scripts
+$s/check.sh warm                                             # a fresh container, first and in the background
+$s/shots.sh target/verify/<run> "p:panel,e:panel:earn"       # add 480x360 for a small window
+```
 
 Pick the proof by what changed:
 
 - **What the window shows:** `shots.ps1`, then open every PNG with Read and say what it shows. A shot with no page is the bare map.
 - **What a click or key does:** the window tests in `tests/live.rs`, which press real keys and buttons; add one there for new behaviour. `session.ps1` is for a quick try.
-- **The map at other zooms, or the frame time:** bench mode writes PNGs at z13, z14.5, z16 and z18; `OSM_WALKER_BENCH_OVERLAY=1` adds the street graph.
+- **The map at other zooms, or the frame time:** bench mode writes PNGs at z13, z14.5, z16 and z18; `OSM_WALKER_BENCH_OVERLAY=1` adds the street graph. For the pictures alone add `OSM_WALKER_BENCH_FRAMES=1`; its frame times mean nothing.
 - **A small window:** `OSM_WALKER_SMOKE_SIZE=480x360`, for the game and the editor.
 - **The editor:** `OSM_WALKER_EDITOR_SHOT`, whose options are at `SHOT_ENV` in `src/editor.rs`. Always set `OSM_WALKER_CONDITIONS=<file>`, `OSM_WALKER_SHOPS=<file>`, `OSM_WALKER_ITEMS=<file>` and `OSM_WALKER_POIS=<file>` as well, or its clicks change the game's own data.
 
