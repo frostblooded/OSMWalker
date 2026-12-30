@@ -257,8 +257,8 @@ impl Signs {
 
     /// Opens and closes signs as he points; call it once a frame. A sign with a price to press wins
     /// over the areas it covers, so he can always reach it; a far one never hides its neighbours from
-    /// the mouse. A map that glides under a still mouse, or a purchase, never puts a price under it,
-    /// where he is about to click.
+    /// the mouse. A map that glides under a still mouse, or a purchase, never opens one with its
+    /// price under it, where he is about to click.
     pub fn point(&mut self, locks: &Locks, view: &View, screen: (f64, f64), pointer: Pointer) {
         let zoomed = std::mem::replace(&mut self.zoom, view.zoom) != view.zoom;
         self.open
