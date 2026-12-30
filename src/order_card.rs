@@ -193,7 +193,7 @@ impl OrderCard {
         self.pointed.unwrap_or(best)
     }
 
-    /// Takes this frame's press; returns the offer whose Take he pressed.
+    /// Takes this frame's press; returns the offer whose card he pressed.
     pub fn input(
         &mut self,
         l: &Layout,
@@ -236,6 +236,7 @@ impl OrderCard {
             View::Offers { offers, best, left } => {
                 if let Some(i) = (0..offers.len()).find(|&i| column.hovered(l.card(i))) {
                     self.pointed = Some(i);
+                    shown.taken = input.pressed.then_some(i);
                 }
                 if let Some(font) = font {
                     let label = ("Auto-pick in", ui::body(style::TEXT_MUTED));
@@ -245,9 +246,7 @@ impl OrderCard {
                 }
                 for (i, offer) in offers.iter().enumerate() {
                     let ringed = i == self.shown(*best);
-                    if offer_card(&mut column, l, l.card(i), offer, Some((i == *best, ringed))) {
-                        shown.taken = Some(i);
-                    }
+                    offer_card(&mut column, l, l.card(i), offer, Some((i == *best, ringed)));
                 }
             }
             View::Taken(offer, doing, left) => {
@@ -278,15 +277,9 @@ fn draw_status(font: &LabelFont, l: &Layout, (label, look): (&str, Look), left: 
     }
 }
 
-/// An order on its card at `r`. One he can pick has a Take button (`pick`: whether it is the best,
-/// and whether its way is on the map); true when he pressed it.
-fn offer_card(
-    column: &mut Column,
-    l: &Layout,
-    r: Rect,
-    offer: &Offer,
-    pick: Option<(bool, bool)>,
-) -> bool {
+/// An order on its card at `r`. One he can pick has a Take button (`pick`: whether it is the best
+/// and whether its way is on the map).
+fn offer_card(column: &mut Column, l: &Layout, r: Rect, offer: &Offer, pick: Option<(bool, bool)>) {
     let measure = column.measure;
     if column.font.is_some() {
         ui::rounded_rect(ui::lower(r, EDGE_H), 9.0, hex(style::ROW_EDGE));
@@ -346,7 +339,7 @@ fn offer_card(
     }
 
     let Some((is_best, _)) = pick else {
-        return false;
+        return;
     };
     let badge_w = (measure(BEST, ui::CAPTION, Weight::SemiBold) + 14.0).ceil();
     let badge = Rect::new(take.x - 8.0 - badge_w, r.y + l.best, badge_w, ui::BADGE_H);
@@ -358,7 +351,8 @@ fn offer_card(
     } else {
         ButtonKind::Secondary
     };
-    column.button(take, "Take", kind)
+    // The whole card takes the press.
+    column.button(take, "Take", kind);
 }
 
 #[cfg(test)]
@@ -407,7 +401,7 @@ mod tests {
     }
 
     #[test]
-    fn only_take_picks_and_pointing_shows_the_way() {
+    fn a_press_anywhere_on_a_card_picks_and_pointing_shows_the_way() {
         for screen in SCREENS {
             let (l, view) = (at(screen), offers());
             let mut card = OrderCard::default();
@@ -419,7 +413,8 @@ mod tests {
             assert_eq!(press(vec2(1.0, 1.0), true), (None, 1));
             for i in [2, 0] {
                 let r = l.card(i);
-                assert_eq!(press(r.point() + vec2(20.0, 5.0), true), (None, i));
+                assert_eq!(press(r.point() + vec2(20.0, 5.0), false), (None, i));
+                assert_eq!(press(r.point() + vec2(20.0, 5.0), true), (Some(i), i));
                 let take = vec2(r.right() - 20.0, r.y + l.take + 14.0);
                 assert_eq!(press(take, false), (None, i));
                 assert_eq!(press(take, true), (Some(i), i));

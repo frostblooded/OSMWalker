@@ -1791,7 +1791,7 @@ fn he_buys_an_item_and_fetches_it_at_the_shop() {
     assert_eq!(now["money"], 70, "{now}");
 }
 
-/// The orders page is open while he can pick one. Take on the second card takes that order, and he goes
+/// The orders page is open while he can pick one. A press on the second card, off its button, takes that order, and he goes
 /// to its restaurant for it and on to the client.
 #[test]
 fn he_takes_an_order_and_fetches_it_at_the_restaurant() {
@@ -1813,7 +1813,7 @@ fn he_takes_an_order_and_fetches_it_at_the_restaurant() {
 
     let mut app = App::start(&dir, &[]);
     app.wait_opened();
-    click_window(app.child.id(), (748, 256));
+    click_window(app.child.id(), (600, 232));
     let taken = read_json(&path)["order"].clone();
     // The app may already have moved on, as the restaurant is where he stands.
     assert_ne!(taken["stage"], "choosing");
