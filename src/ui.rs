@@ -529,6 +529,8 @@ pub enum Icon {
     Arrow,
     /// A filled triangle with an exclamation mark, 16 wide.
     Warning,
+    /// Two upright bars, 10x12.
+    Pause,
 }
 
 pub fn icon(icon: Icon, c: Vec2, color: Color) {
@@ -631,6 +633,12 @@ pub fn icon(icon: Icon, c: Vec2, color: Color) {
             let mark = hex(style::SURFACE);
             draw_line(c.x, c.y - 2.0, c.x, c.y + 2.0, 1.5, mark);
             draw_circle(c.x, c.y + 4.25, 1.0, mark);
+        }
+        Icon::Pause => {
+            for x in [-5.0, 2.0] {
+                let bar = Rect::new(c.x.round() + x, (c.y - 6.0).floor(), 3.0, 12.0);
+                rounded_rect(bar, 1.0, color);
+            }
         }
     }
 }
@@ -877,6 +885,9 @@ pub const ATTRIBUTION: &str = "© OpenFreeMap © OpenMapTiles · Data © OpenStr
 pub const PILL_H: f32 = 32.0;
 const PILL_PAD: f32 = 10.0;
 const ICON_W: f32 = 14.0;
+/// In a window under `ICON_PILL_BELOW` wide the pill is this wide, only its icon, so the bar has room.
+pub const ICON_PILL_W: f32 = 36.0;
+const ICON_PILL_BELOW: f32 = 616.0;
 /// Caption text plus 2 px above and below.
 pub const ATTRIBUTION_H: f32 = 18.0;
 /// Between the FPS text and the credits.
@@ -892,7 +903,11 @@ pub struct Corners {
 /// The strip grows right for the `fps` text, unless the window is too narrow for both.
 pub fn corners(screen: Vec2, measure: Measure, fps: Option<&str>) -> Corners {
     let width = |s, size| measure(s, size, Weight::Regular);
-    let debug_w = (PILL_PAD + ICON_W + 6.0 + width(DEBUG_LABEL, BODY) + 12.0).ceil();
+    let debug_w = if screen.x < ICON_PILL_BELOW {
+        ICON_PILL_W
+    } else {
+        (PILL_PAD + ICON_W + 6.0 + width(DEBUG_LABEL, BODY) + 12.0).ceil()
+    };
     let (credits_w, h) = (credits_width(measure), ATTRIBUTION_H);
     let w = fps
         .map(|fps| width(FPS_SAMPLE, CAPTION).max(width(fps, CAPTION)).ceil())
@@ -910,11 +925,15 @@ fn credits_width(measure: Measure) -> f32 {
     (measure(ATTRIBUTION, CAPTION, Weight::Regular) + 16.0).ceil()
 }
 
-/// The Debug pill: a sliders icon and "Debug".
+/// The Debug pill: a sliders icon and, unless it is `ICON_PILL_W` wide, "Debug".
 pub fn draw_debug_pill(font: &LabelFont, r: Rect, hovered: bool) {
     pill(r);
     if hovered {
         rounded_rect(inset(r, 2.0), BUTTON_RADIUS - 2.0, hex(style::TRACK));
+    }
+    if r.w == ICON_PILL_W {
+        icon(Icon::Sliders, r.center(), hex(style::TEXT_MUTED));
+        return;
     }
     let cy = r.y + r.h / 2.0;
     let at = vec2(r.x + PILL_PAD + ICON_W / 2.0, cy);
@@ -1965,6 +1984,13 @@ pub mod tests {
                 assert_eq!(c.attribution.x, 0.0);
                 assert_eq!(c.attribution.bottom(), screen.y);
             }
+        }
+        // Room for the word from 616 on, only the icon under it.
+        let pill = |w: f32| corners(vec2(w, 600.0), &fake_measure, None).debug;
+        let full = pill(800.0).w;
+        assert!(full > ICON_PILL_W);
+        for (w, want) in [(480.0, 36.0), (615.0, 36.0), (616.0, full)] {
+            assert_eq!(pill(w), Rect::new(w - 12.0 - want, 12.0, want, 32.0));
         }
         // The old Debug button click still lands on the pill.
         assert!(

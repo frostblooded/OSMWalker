@@ -14,7 +14,7 @@ How UI is placed and styled in OSM Walker today. The maintainer asked for a rede
 
 The app is one 800x600 (logical pixels) macroquad window (resizable). Everything that is not the map is chrome:
 
-- **The bar**: top left. The money, the goal with its distance, time and progress, and the game's only view controls: Follow and Path.
+- **The bar**: top left. The money, the goal with its distance, time and progress, the game's only view controls (Follow and Path), and the button that opens the Esc menu.
 - **Corner chrome**: one line bottom left with the attribution, FPS and zoom. Quiet, never competing with the bar.
 - **Side panel**: docked right, opened by an always-white tab on the right edge. It holds the shop. The map's centre moves into what it leaves free, and the game goes on beside it.
 - **Map marks**: the player marker, the walk route, the goal ring or its edge marker, the shops in open areas, the gray over closed ones with its line, and the signs in them. They sit on the map and must read on every Carto colour (roads, parks, water, buildings) at every zoom.
@@ -34,7 +34,7 @@ Map labels slide under the chrome, like roads and buildings; never hide a label 
 
 ## Grouping and placement
 
-- Put a control next to the thing it acts on. Walk status (money, goal, distance) and the controls that change the map view (Follow, Path) share the bar: the status first and the view controls right; debug controls go in the debug window (never loose on the map).
+- Put a control next to the thing it acts on. Walk status (money, goal, distance) and the controls that change the map view (Follow, Path) share the bar: the status first, the view controls right, and the menu button last; debug controls go in the debug window (never loose on the map).
 - Group with space first. Use a surface (card) only when space cannot separate a group from the map, which over a busy map is usually needed for text: a solid surface keeps text legible.
 - Places have fixed jobs: top left the bar, top right Debug, the right edge the side panel and its tab, bottom left attribution, FPS and zoom. The rest belongs to the map. Keep each element in the same place whatever state the game is in, so the eye learns it. One exception: the goal's left edge shifts when the money gains a digit or the save warning shows.
 - Within a row, the primary group starts at the left, utilities end at the right.
@@ -49,9 +49,9 @@ Map labels slide under the chrome, like roads and buildings; never hide a label 
 
 ## Density
 
-- Chrome fits on one row per place. Only the bar may take a second row: for a moment on arrival, and always in a narrow window.
+- Chrome fits on one row per place. Only the bar may take a second row: for a moment on arrival, and always while it is under 500 wide.
 - Never give a single control its own row or box when it can join a neighbour.
-- Show a control only when it applies. The bar's Follow and Path and the shop's tab are the exception: they stay, so they never move under the mouse. So is the shop's trip button, which is disabled while the cart is empty.
+- Show a control only when it applies. The bar's Follow, Path and menu button and the shop's tab are the exception: they stay, so they never move under the mouse. So is the shop's trip button, which is disabled while the cart is empty.
 - Shorten text: drop words the context gives.
 
 ## Spacing and size

@@ -506,17 +506,31 @@ async fn play() {
         let esc_taken = debug_ui.as_ref().is_some_and(|ui| ui.wants_esc());
         #[cfg(not(debug_assertions))]
         let esc_taken = false;
+        // The page list of the debug window takes every press while it is open.
+        #[cfg(debug_assertions)]
+        let debug_covers = debug_ui.as_ref().is_some_and(|ui| ui.covers());
+        #[cfg(not(debug_assertions))]
+        let debug_covers = false;
         let was_open = menu.is_open();
         let mut action = None;
         if playing && !opaque {
             let esc = is_key_pressed(KeyCode::Escape) && !esc_taken;
+            let on_button = panel
+                .as_ref()
+                .is_some_and(|p| p.is_on_menu_button(mouse.into()));
+            let button = pressed && on_button && !debug_covers;
             let input = menu::Input {
                 esc: esc && (menu.is_open() || !side_panel.take_esc(now)),
+                button,
                 enter: is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter),
                 press: pressed.then_some(mouse.into()),
             };
             let (layout, _) = menu_view(&panel, saved_at);
             action = menu.step(input, &layout);
+            #[cfg(debug_assertions)]
+            if button && let Some(ui) = &mut debug_ui {
+                ui.menu_opened();
+            }
         }
         if action == Some(menu::Action::Quit) {
             // As the window's X does: the loop top saves and exits.
@@ -543,11 +557,6 @@ async fn play() {
             review.map_or(mouse.into(), |(.., (mouse, _))| mouse)
         };
 
-        // The page list of the debug window takes every press while it is open.
-        #[cfg(debug_assertions)]
-        let debug_covers = debug_ui.as_ref().is_some_and(|ui| ui.covers());
-        #[cfg(not(debug_assertions))]
-        let debug_covers = false;
         let shop_layout = shop_card::layout(side.panel, side.wide);
         // The tabs show once he has spawned.
         let has_tabs = panel.is_some() && walker.is_some();

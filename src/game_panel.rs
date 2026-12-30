@@ -1,9 +1,10 @@
-//! The player's bar, top left, shown once he has spawned: a coin and the money, the goal ("near" or "in", its
-//! name, the route's distance and time left, and his face on the way there), and the Follow and Path toggles; a
-//! warning sign after the money while the last save has failed. On an arrival it opens to 72 px for
-//! about a second and says what he earned and how much more its area pays, or at a shop what he
-//! received. It keeps clear of the open side panel's place, so it never moves. Drawn by hand with
-//! the label font (Cyrillic street names). The settings are saved to `settings.json` in the working directory whenever they change.
+//! The player's bar, top left, shown once he has spawned: a coin and the money, the goal ("near" or
+//! "in", its name, the route's distance and time left, and his face on the way there), the Follow
+//! and Path toggles and the button that opens the Esc menu; a warning sign after the money while
+//! the last save has failed. On an arrival it opens to 72 px for about a second and says what he
+//! earned and how much more its area pays, or at a shop what he received. It keeps clear of the
+//! open side panel's place, so it never moves. Drawn by hand with the label font (Cyrillic street
+//! names). The settings are saved to `settings.json` in the working directory whenever they change.
 
 use macroquad::prelude::*;
 use osm_walker::style::{self, hex, rgba};
@@ -18,17 +19,17 @@ use crate::ui::{
 use crate::{art, pixel, side_panel};
 
 const SETTINGS_PATH: &str = "settings.json";
-const MAX_W: f32 = 500.0;
+const MAX_W: f32 = 540.0;
 /// One row of text and the progress line; an arrival, and a bar under `TWO_ROWS_W`, has two.
 const REST_H: f32 = 48.0;
 const OPEN_H: f32 = 72.0;
-const TWO_ROWS_W: f32 = 460.0;
+const TWO_ROWS_W: f32 = 500.0;
 /// With less room than this the goal hides.
 const GOAL_MIN_W: f32 = 104.0;
 /// The money's left edge.
 const MONEY_X: f32 = 36.0;
-/// The toggles, drawn and hit.
-const TOGGLE: Vec2 = vec2(32.0, 31.0);
+/// The toggles and the menu button, drawn and hit.
+const BUTTON: Vec2 = vec2(32.0, 31.0);
 /// Where he is on the way to the goal: the radius of the white circle around him.
 const WAY_MARK: f32 = 10.0;
 const NO_GOAL: &str = "No goal";
@@ -155,6 +156,7 @@ struct BarLayout {
     goal: Option<GoalColumn>,
     follow: Rect,
     path: Rect,
+    menu: Rect,
 }
 
 fn money_text(money: u64) -> String {
@@ -187,7 +189,7 @@ fn layout(
     let money_end = rect.x + MONEY_X + slot;
     let warning = save_failed.then(|| Rect::new(money_end + 4.0, rect.y + 12.0, 24.0, 24.0));
     let left = money_end + 25.0 + if save_failed { WARNING_W } else { 0.0 };
-    let right = rect.right() - 92.0;
+    let right = rect.right() - 132.0;
     let goal = (right - left >= GOAL_MIN_W).then(|| {
         let figures_w = |distance: &str, time: &str| {
             measure(distance, BODY, Weight::SemiBold) + measure(time, BODY, Weight::Regular)
@@ -212,14 +214,15 @@ fn layout(
         Some(_) if two_rows => OPEN_H,
         Some(_) => REST_H + (OPEN_H - REST_H) * open,
     };
-    let toggle = |x: f32| Rect::new(x, rect.y + 7.0, TOGGLE.x, TOGGLE.y);
+    let button = |x: f32| Rect::new(x, rect.y + 7.0, BUTTON.x, BUTTON.y);
     BarLayout {
         bar: Rect { h, ..rect },
         two_rows,
         warning,
         goal,
-        follow: toggle(rect.right() - 80.0),
-        path: toggle(rect.right() - 40.0),
+        follow: button(rect.right() - 120.0),
+        path: button(rect.right() - 80.0),
+        menu: button(rect.right() - 40.0),
     }
 }
 
@@ -367,6 +370,11 @@ impl GamePanel {
         self.layout.is_some_and(|l| l.bar.contains(mouse))
     }
 
+    /// Over the button that opens the Esc menu.
+    pub fn is_on_menu_button(&self, mouse: Vec2) -> bool {
+        self.layout.is_some_and(|l| l.menu.contains(mouse))
+    }
+
     /// A left press on a toggle flips it.
     pub fn input(&mut self, press: Vec2) {
         let Some(l) = self.layout else {
@@ -435,6 +443,7 @@ impl GamePanel {
             let follow = self.settings.camera == Camera::Follow;
             draw_toggle(l.follow, Icon::Follow, follow, mouse);
             draw_toggle(l.path, Icon::Path, self.settings.show_path, mouse);
+            draw_button(l.menu, Icon::Pause, ButtonKind::Secondary.face(), mouse);
             tip_at(&l, text, self.settings, mouse)
         });
         if self.settings != self.saved {
@@ -448,7 +457,7 @@ impl GamePanel {
 }
 
 /// The tooltip for what is under `mouse`, 4 below the bar: a toggle's name and state, the
-/// failed save, or a cut goal name.
+/// menu button's name and key, the failed save, or a cut goal name.
 fn tip_at(l: &BarLayout, t: &PanelText, settings: Settings, mouse: Vec2) -> Option<Tip> {
     let tip = |x: f32, label: &str| Tip {
         at: vec2(x, l.bar.bottom() - 16.0),
@@ -469,6 +478,9 @@ fn tip_at(l: &BarLayout, t: &PanelText, settings: Settings, mouse: Vec2) -> Opti
             "Path: off"
         };
         return Some(tip(l.path.center().x, label));
+    }
+    if l.menu.contains(mouse) {
+        return Some(tip(l.menu.center().x, "Menu · Esc"));
     }
     if let Some(warning) = l.warning.filter(|r| r.contains(mouse)) {
         return Some(tip(warning.center().x, SAVE_FAILED));
@@ -625,6 +637,10 @@ fn draw_toggle(r: Rect, icon: Icon, on: bool, mouse: Vec2) {
             ..ButtonKind::Secondary.face()
         }
     };
+    draw_button(r, icon, face, mouse);
+}
+
+fn draw_button(r: Rect, icon: Icon, face: Face, mouse: Vec2) {
     let (at, ink) = ui::raised(r, face, r.contains(mouse));
     ui::icon(icon, at.center(), ink);
 }
@@ -698,9 +714,10 @@ mod tests {
         }
     }
 
-    /// The Debug pill, 83 wide in the real font.
+    /// The Debug pill, 83 wide in the real font, 36 in a small window.
     fn pill(screen: Vec2) -> Rect {
-        Rect::new(screen.x - 95.0, 12.0, 83.0, 32.0)
+        let w = if screen.x < 616.0 { 36.0 } else { 83.0 };
+        Rect::new(screen.x - 12.0 - w, 12.0, w, 32.0)
     }
 
     /// The bar's place in debug builds.
@@ -723,15 +740,21 @@ mod tests {
     #[test]
     fn layouts_are_pinned() {
         // Window width; the bar's x, width and resting height; the goal's left edge with up to
-        // 999 € and with 12345 €, and its right one; the toggles.
-        for (width, (w, h), lefts, right, follow, path) in [
-            (800.0, (500.0, 48.0), [117.0, 136.0], 420.0, 432.0, 472.0),
-            (767.0, (500.0, 48.0), [117.0, 136.0], 420.0, 432.0, 472.0),
-            (575.0, (460.0, 48.0), [117.0, 136.0], 380.0, 392.0, 432.0),
-            (574.0, (459.0, 72.0), [117.0, 136.0], 379.0, 391.0, 431.0),
-            (480.0, (365.0, 72.0), [117.0, 136.0], 285.0, 297.0, 337.0),
+        // 999 € and with 12345 €, and its right one; the toggles and the menu button.
+        for (width, w, h, right, [follow, path, menu]) in [
+            (840.0, 540.0, 48.0, 420.0, [432.0, 472.0, 512.0]),
+            (800.0, 500.0, 48.0, 380.0, [392.0, 432.0, 472.0]),
+            (799.0, 499.0, 72.0, 379.0, [391.0, 431.0, 471.0]),
+            (768.0, 468.0, 72.0, 348.0, [360.0, 400.0, 440.0]),
+            (767.0, 540.0, 48.0, 420.0, [432.0, 472.0, 512.0]),
+            (656.0, 540.0, 48.0, 420.0, [432.0, 472.0, 512.0]),
+            (616.0, 501.0, 48.0, 381.0, [393.0, 433.0, 473.0]),
+            (615.0, 540.0, 48.0, 420.0, [432.0, 472.0, 512.0]),
+            (568.0, 500.0, 48.0, 380.0, [392.0, 432.0, 472.0]),
+            (567.0, 499.0, 72.0, 379.0, [391.0, 431.0, 471.0]),
+            (480.0, 412.0, 72.0, 292.0, [304.0, 344.0, 384.0]),
         ] {
-            for (money, left) in [(0, lefts[0]), (999, lefts[0]), (12345, lefts[1])] {
+            for (money, left) in [(0, 117.0), (999, 117.0), (12345, 136.0)] {
                 let case = format!("{width} wide, {money} €");
                 let l = laid_out(width, money, 0.0);
                 assert_eq!(l.bar, Rect::new(12.0, 12.0, w, h), "{case}");
@@ -739,10 +762,12 @@ mod tests {
                 assert_eq!((goal.left, goal.right), (left, right), "{case}");
                 assert_eq!(l.follow, Rect::new(follow, 19.0, 32.0, 31.0), "{case}");
                 assert_eq!(l.path, Rect::new(path, 19.0, 32.0, 31.0), "{case}");
+                assert_eq!(l.menu, Rect::new(menu, 19.0, 32.0, 31.0), "{case}");
                 assert_eq!(l.two_rows, h == 72.0, "{case}");
                 let open = laid_out(width, money, 1.0);
                 assert_eq!(open.bar, place(vec2(width, 600.0)), "{case}");
                 assert_eq!((open.goal, open.follow), (l.goal, l.follow), "{case}");
+                assert_eq!((open.path, open.menu), (l.path, l.menu), "{case}");
             }
         }
         // Without a pill it grows to the margin.
@@ -779,6 +804,8 @@ mod tests {
                         assert!(goal.right - goal.left >= 104.0, "{width}: {goal:?}");
                         assert!(goal.right + 12.0 <= l.follow.x, "{width}");
                         assert!(l.follow.right() + 8.0 <= l.path.x, "{width}");
+                        assert!(l.path.right() + 8.0 <= l.menu.x, "{width}");
+                        assert!(l.menu.right() + 8.0 <= l.bar.right(), "{width}");
                     }
                 }
             }
@@ -797,15 +824,16 @@ mod tests {
         };
         let on_name = vec2(200.0, 28.0);
         let (goal, tip) = at(&walking("near", LONG), on_name);
-        assert!(goal.cut && goal.name_w > 100.0, "{goal:?}");
+        assert!(goal.cut && goal.name_w > 80.0, "{goal:?}");
         let tip = tip.expect("the full name");
         assert_eq!((tip.label.as_str(), tip.at.y), (LONG, 44.0));
         let (goal, tip) = at(&walking("", "ул. А"), on_name);
         assert!(!goal.cut && tip.is_none());
 
         let label = |mouse| at(&walking("near", LONG), mouse).1.map(|tip| tip.label);
-        assert_eq!(label(vec2(448.0, 36.0)).as_deref(), Some("Follow: on"));
-        assert_eq!(label(vec2(488.0, 36.0)).as_deref(), Some("Path: on"));
+        assert_eq!(label(vec2(408.0, 36.0)).as_deref(), Some("Follow: on"));
+        assert_eq!(label(vec2(448.0, 36.0)).as_deref(), Some("Path: on"));
+        assert_eq!(label(vec2(488.0, 36.0)).as_deref(), Some("Menu · Esc"));
         let l = layout(
             place(screen),
             0,
@@ -814,12 +842,14 @@ mod tests {
             0.0,
             &noto_measure,
         );
-        for (x, state) in [(448.0, "Follow: off"), (488.0, "Path: off")] {
+        for (x, state) in [(408.0, "Follow: off"), (448.0, "Path: off")] {
             let off = settings(false, Camera::Free);
             let tip = tip_at(&l, &walking("", "ул. А"), off, vec2(x, 36.0));
             assert_eq!(tip.unwrap().label, state);
         }
-        for elsewhere in [vec2(80.0, 28.0), vec2(468.0, 36.0), vec2(200.0, 100.0)] {
+        for elsewhere in
+            [(80.0, 28.0), (428.0, 36.0), (468.0, 36.0), (200.0, 100.0)].map(Vec2::from)
+        {
             assert_eq!(label(elsewhere), None, "{elsewhere}");
         }
         // Longer figures than their slot take the name's room instead of running into it.
@@ -903,18 +933,22 @@ mod tests {
 
     #[test]
     fn a_press_changes_only_its_own_setting() {
-        let (follow, path) = (vec2(448.0, 36.0), vec2(488.0, 36.0));
-        // The money, the name, the gap between the toggles, and beside and under the resting bar.
+        let (follow, path) = (vec2(408.0, 36.0), vec2(448.0, 36.0));
+        let menu = vec2(488.0, 36.0);
+        // The money, the name, the gaps between the buttons, and beside and under the resting bar.
         let nothing = [
             vec2(60.0, 28.0),
             vec2(200.0, 28.0),
+            vec2(428.0, 36.0),
             vec2(468.0, 36.0),
             vec2(6.0, 28.0),
-            vec2(448.0, 66.0),
+            vec2(408.0, 66.0),
+            vec2(488.0, 66.0),
         ];
         let mut panel = GamePanel::new(Settings::default());
         // Hidden: nothing to press.
-        for at in nothing.into_iter().chain([follow, path]) {
+        for at in nothing.into_iter().chain([follow, path, menu]) {
+            assert!(!panel.is_on_menu_button(at), "{at}");
             panel.input(at);
             assert_eq!(panel.settings, Settings::default());
         }
@@ -929,15 +963,19 @@ mod tests {
         press(path, settings(false, Camera::Free));
         press(follow, settings(false, Camera::Follow));
         press(path, settings(true, Camera::Follow));
-        for at in nothing {
+        for at in nothing.into_iter().chain([menu]) {
             press(at, settings(true, Camera::Follow));
         }
+        for at in nothing.into_iter().chain([follow, path]) {
+            assert!(!panel.is_on_menu_button(at), "{at}");
+        }
+        assert!(panel.is_on_menu_button(menu));
         // The input never saves; only `draw` does.
         assert_eq!(panel.saved, Settings::default());
         assert!(panel.is_mouse_over(follow) && panel.is_mouse_over(vec2(300.0, 28.0)));
         assert!(!panel.is_mouse_over(vec2(300.0, 66.0)));
         panel.layout(rect, None, 0.0, &noto_measure);
-        assert!(!panel.is_mouse_over(follow));
+        assert!(!panel.is_mouse_over(follow) && !panel.is_on_menu_button(menu));
     }
 
     const PAID: Arrived = Arrived::Goal {

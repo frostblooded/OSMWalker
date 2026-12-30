@@ -506,6 +506,19 @@ impl DebugUi {
         self.pathfind.picking = None;
     }
 
+    /// The bar's button opened the Esc menu: the field being typed in is committed, as by any press,
+    /// and a pick cancelled, so the keys are the menu's.
+    pub fn menu_opened(&mut self) {
+        self.commit_field();
+        self.pathfind.picking = None;
+    }
+
+    fn commit_field(&mut self) {
+        if let Some((field, text)) = self.focus.take() {
+            commit(field, &text, &mut self.settings.pathfind);
+        }
+    }
+
     /// Takes this frame's input for picking: Esc or a right press cancels, `map_click` (a world
     /// point clicked on the map, if any) sets the point being picked. Call before drawing the
     /// pathfind, so a new marker shows the same frame.
@@ -566,6 +579,8 @@ impl DebugUi {
             self.rect = chrome.pill;
             let hovered = chrome.pill.contains(input.mouse);
             ui::draw_debug_pill(font, chrome.pill, hovered);
+            self.tip = (hovered && chrome.pill.w == ui::ICON_PILL_W)
+                .then(|| Tip::under(chrome.pill, ui::DEBUG_LABEL));
             if hovered && input.pressed {
                 self.open = true;
             }
@@ -643,10 +658,8 @@ impl DebugUi {
         let start = Rect::new(inner.x, body_top - self.scroll, inner.w, 0.0);
         let mut col = Column::new(start, clip, input, font, measure);
         // A press anywhere commits the field being typed in; a press on a field focuses it.
-        if input.pressed
-            && let Some((field, text)) = self.focus.take()
-        {
-            commit(field, &text, &mut self.settings.pathfind);
+        if input.pressed {
+            self.commit_field();
         }
         let (settings, pathfind) = (&mut self.settings, &mut self.pathfind);
         match settings.page {
@@ -1837,6 +1850,18 @@ mod tests {
         frame(&mut ui, close, true, 0.0);
         assert!(!ui.open && !ui.wants_esc());
         assert_eq!(ui.settings.pathfind.snap_m, 12.5);
+    }
+
+    #[test]
+    fn the_menu_button_commits_a_field_and_cancels_a_pick() {
+        let mut ui = open_on(Page::Pathfind, false);
+        ui.focus = Some((Field::Snap, "12.5".to_string()));
+        ui.menu_opened();
+        assert_eq!(ui.settings.pathfind.snap_m, 12.5);
+        assert!(ui.open && !ui.wants_esc());
+        ui.pathfind.picking = Some(End::End);
+        ui.menu_opened();
+        assert!(ui.open && !ui.wants_esc());
     }
 
     #[test]

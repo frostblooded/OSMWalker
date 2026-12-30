@@ -910,7 +910,8 @@ fn closing_before_the_spawn_keeps_the_save() {
     assert_eq!(std::fs::read_to_string(&save).unwrap(), seeded);
 }
 
-/// The Esc menu's buttons: the card is centred in the window.
+/// The bar's button that opens the Esc menu, then the menu's own: its card is centred in the window.
+const MENU_BUTTON: (i32, i32) = (488, 36);
 const MENU_SAVE: (i32, i32) = (349, 306);
 const MENU_QUIT: (i32, i32) = (414, 306);
 const MENU_GEAR: (i32, i32) = (465, 306);
@@ -960,6 +961,77 @@ fn esc_menu_saves_pauses_and_quits() {
     app.assert_running();
     assert_eq!(app.quit().code(), Some(0));
     assert_eq!(read(), second, "he walked with the menu open");
+}
+
+/// The bar's menu button opens the Esc menu on its first page, and with the menu open a press there
+/// only closes it.
+#[test]
+fn the_menu_button_opens_the_esc_menu() {
+    if !window_tests_enabled() {
+        return;
+    }
+    let dir = seeded_dir("menu_button");
+    seed_far_goal(&dir);
+    let read = || std::fs::read_to_string(dir.join("save.json")).unwrap();
+    let mut app = App::start(&dir, &[]);
+    app.wait_opened();
+    let pid = app.child.id();
+    // He walks meanwhile, so a save is a new one.
+    let_it_run(1);
+    let before = read();
+    click_window(pid, MENU_BUTTON);
+    click_window(pid, MENU_BUTTON);
+    press_key(pid, Key::Enter);
+    assert_eq!(read(), before, "the second press left the menu open");
+
+    click_window(pid, MENU_BUTTON);
+    press_key(pid, Key::Enter);
+    assert_ne!(read(), before, "Enter saved nothing: no menu");
+    app.assert_running();
+    assert_eq!(app.quit().code(), Some(0));
+}
+
+/// With the debug window open, the menu button keeps what was typed in a number field and cancels a
+/// pick, so Enter and Esc are the menu's; the open list of pages takes the press itself.
+#[cfg(debug_assertions)]
+#[test]
+fn the_menu_button_takes_the_keys_from_the_debug_window() {
+    if !window_tests_enabled() {
+        return;
+    }
+    let dir = seeded_dir("menu_button_debug");
+    seed_far_goal(&dir);
+    let read = |file| std::fs::read_to_string(dir.join(file)).unwrap();
+    let app = App::start(&dir, &[]);
+    app.wait_opened();
+    let pid = app.child.id();
+    let (pages, pathfind, field) = ((622, 120), (580, 184), (524, 274));
+    click_window(pid, (766, 16));
+    click_window(pid, pages);
+    // It only closes the list, so the next press opens the list again.
+    click_window(pid, MENU_BUTTON);
+    click_window(pid, pages);
+    click_window(pid, pathfind);
+    let config = read("debug_config.json");
+    assert!(config.contains("\"page\": \"Pathfind\""), "{config}");
+
+    click_window(pid, field);
+    type_chars(pid, "7");
+    let_it_run(1);
+    let before = read("save.json");
+    click_window(pid, MENU_BUTTON);
+    let config = read("debug_config.json");
+    assert!(config.contains("\"snap_m\": 257"), "{config}");
+    press_key(pid, Key::Enter);
+    assert_ne!(read("save.json"), before, "Enter was not the menu's");
+    press_key(pid, Key::Esc);
+
+    // Set start. One Esc then closes the menu, so the next press opens it.
+    click_window(pid, (490, 178));
+    click_window(pid, MENU_BUTTON);
+    press_key(pid, Key::Esc);
+    click_window(pid, MENU_BUTTON);
+    assert_eq!(app.quit().code(), Some(0));
 }
 
 /// Save that fails (a folder is in the temporary file's place) leaves the app running and the
@@ -1511,7 +1583,7 @@ fn follow_tooltip_sits_under_the_bar_and_path_off_hides_the_guide() {
         .spawn()
         .unwrap();
     let moved = std::panic::catch_unwind(|| {
-        post_to_window(child.id(), &[Input::Move((448, 36))]);
+        post_to_window(child.id(), &[Input::Move((408, 36))]);
     });
     serve_proxy(proxy);
     let status = child.wait().unwrap();
@@ -1522,12 +1594,12 @@ fn follow_tooltip_sits_under_the_bar_and_path_off_hides_the_guide() {
 
     let bytes = std::fs::read(&screenshot).unwrap();
     let image = Image::from_file_with_format(&bytes, None).unwrap();
-    // At least 56 wide around x 448, y 64..88; the bar ends at 60. Its rows above and below the word.
+    // At least 56 wide around x 408, y 64..88; the bar ends at 60. Its rows above and below the word.
     for ys in [65..68, 84..87] {
-        let dark = share_close(&image, 428..468, ys.clone(), TEXT, 8);
+        let dark = share_close(&image, 388..428, ys.clone(), TEXT, 8);
         assert!(dark >= 0.95, "only {dark} of y {ys:?} is the tooltip");
     }
-    let gap = share_close(&image, 428..468, 61..63, TEXT, 8);
+    let gap = share_close(&image, 388..428, 61..63, TEXT, 8);
     assert!(gap < 0.1, "{gap} of the gap under the bar is tooltip");
 
     // The map clear of the chrome (bar and tooltip, attribution) and of his face, which has both colours.
@@ -2044,7 +2116,7 @@ fn clicking_the_bar_icons_toggles_and_saves_them() {
     let pid = app.child.id();
     let read = || std::fs::read_to_string(&settings).ok();
 
-    let (follow, path) = ((448, 36), (488, 36));
+    let (follow, path) = ((408, 36), (448, 36));
     let saved = |camera: &str, show_path: bool| {
         format!("{{\n  \"camera\": \"{camera}\",\n  \"show_path\": {show_path}\n}}\n")
     };

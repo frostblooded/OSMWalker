@@ -26,6 +26,8 @@ pub enum Menu {
 pub struct Input {
     /// Esc went down and nothing else wants it.
     pub esc: bool,
+    /// The bar's menu button went down. Only a closed menu reads it.
+    pub button: bool,
     pub enter: bool,
     /// Where the left button went down.
     pub press: Option<Vec2>,
@@ -50,7 +52,7 @@ impl Menu {
         let outside = |card: Rect| input.press.is_some() && !pressed(card);
         let mut action = None;
         *self = match *self {
-            Menu::Closed if input.esc => Menu::Open,
+            Menu::Closed if input.esc || input.button => Menu::Open,
             Menu::Closed => Menu::Closed,
             Menu::Open => {
                 if input.esc || outside(layout.card) {
@@ -141,11 +143,13 @@ mod tests {
 
     const ESC: Input = Input {
         esc: true,
+        button: false,
         enter: false,
         press: None,
     };
     const ENTER: Input = Input {
         esc: false,
+        button: false,
         enter: true,
         press: None,
     };
@@ -182,10 +186,26 @@ mod tests {
     }
 
     #[test]
-    fn a_closed_menu_takes_nothing_but_esc() {
+    fn a_closed_menu_takes_nothing_but_esc_and_its_button() {
         let quit = layout().quit.center();
         for input in [Input::default(), ENTER, press(quit.x, quit.y)] {
             assert_eq!(step(Menu::Closed, input), (Menu::Closed, None));
+        }
+    }
+
+    #[test]
+    fn the_button_opens_the_first_page_and_does_nothing_to_an_open_menu() {
+        // Where the button is, outside every card, and where the menu then has Quit.
+        let quit = layout().quit.center();
+        for pressed in [press(488.0, 36.0), press(quit.x, quit.y)] {
+            let button = Input {
+                button: true,
+                ..pressed
+            };
+            assert_eq!(step(Menu::Closed, button), (Menu::Open, None));
+            for menu in PAGES.into_iter().filter(|menu| menu.is_open()) {
+                assert_eq!(step(menu, button), step(menu, pressed), "{menu:?}");
+            }
         }
     }
 
@@ -256,6 +276,7 @@ mod tests {
                     esc,
                     press,
                     enter: true,
+                    button: true,
                 };
                 let (_, action) = step(menu, input);
                 assert_ne!(action, Some(Action::Reset), "{menu:?} {input:?}");

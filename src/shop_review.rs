@@ -20,7 +20,7 @@ use crate::side_panel::SidePanel;
 const PLAYER: (f64, f64) = (42.6724338669399, 23.296380043029785);
 const SHOPS: [(f64, f64); 2] = [(42.6694, 23.2923), (42.6700, 23.3034)];
 
-pub const PAGES: [&str; 29] = [
+pub const PAGES: [&str; 30] = [
     "shop",
     "shop_tip",
     "shop_cart",
@@ -34,6 +34,7 @@ pub const PAGES: [&str; 29] = [
     "shop_menu",
     "shop_bar",
     "shop_bar_poor",
+    "shop_bar_tip",
     "shop_full",
     "shop_full_cart",
     "shop_debug",
@@ -152,8 +153,8 @@ impl Review {
             },
             panel: SidePanel::held_at(match name {
                 _ if signs => 0.0,
-                "shop_bar" | "shop_bar_poor" | "shop_received" | "shop_tab_tip"
-                | "shop_tab_down" | "shop_faces" | "shop_locked" => 0.0,
+                "shop_bar" | "shop_bar_poor" | "shop_bar_tip" | "shop_received"
+                | "shop_tab_tip" | "shop_tab_down" | "shop_faces" | "shop_locked" => 0.0,
                 "shop_slide" => 0.5,
                 _ => 1.0,
             }),
@@ -168,6 +169,8 @@ impl Review {
             mouse: match name {
                 // On the first price he can't afford, at 800x600.
                 "shop_tip" => vec2(750.0, 348.0),
+                // On the bar's menu button, at 800x600.
+                "shop_bar_tip" => vec2(488.0, 36.0),
                 "shop_tab_tip" | "shop_tab_down" => vec2(778.0, 126.0),
                 _ => crate::OFF_WINDOW,
             },
