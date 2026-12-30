@@ -29,6 +29,21 @@ pub type Ring = Vec<(f64, f64)>;
 pub static AREAS: LazyLock<Vec<Area>> =
     LazyLock::new(|| parse(include_str!("../assets/data/areas/areas.topojson")));
 
+/// Bounding box corners of all `AREAS`, north-west and south-east.
+static BOUNDS: LazyLock<((f64, f64), (f64, f64))> = LazyLock::new(|| {
+    let (min, max) = (AREAS[0].min, AREAS[0].max);
+    AREAS.iter().fold((min, max), |(min, max), area| {
+        let min = (min.0.min(area.min.0), min.1.min(area.min.1));
+        (min, (max.0.max(area.max.0), max.1.max(area.max.1)))
+    })
+});
+
+/// The point nearest to `world` in the box around Sofia municipality.
+pub fn clamp_to_sofia(world: (f64, f64)) -> (f64, f64) {
+    let (min, max) = *BOUNDS;
+    (world.0.clamp(min.0, max.0), world.1.clamp(min.1, max.1))
+}
+
 /// For each of `AREAS`, the areas it shares a border line with; a shared corner is not enough.
 pub static NEIGHBOURS: LazyLock<Vec<HashSet<usize>>> = LazyLock::new(|| {
     let mut lines: HashMap<_, usize> = HashMap::new();
@@ -352,6 +367,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_point_outside_sofia_moves_to_the_edge_of_its_box() {
+        for area in AREAS.iter() {
+            for &point in area.rings().flatten() {
+                assert_eq!(clamp_to_sofia(point), point, "{}", area.name);
+            }
+        }
+        let (min, max) = *BOUNDS;
+        let plovdiv = world_fraction(42.1438, 24.7496);
+        assert_eq!(clamp_to_sofia(plovdiv), max);
+        let pernik = world_fraction(42.6050, 23.0300);
+        assert_eq!(clamp_to_sofia(pernik), (min.0, pernik.1));
+    }
+
     /// A repeatable random number under `n`.
     fn random(seed: &mut u64, n: usize) -> usize {
         *seed = seed
@@ -417,11 +446,7 @@ mod tests {
                 "a shared line is left or a border is missing: {set:?}"
             );
 
-            let (min, max) = (AREAS[0].min, AREAS[0].max);
-            let (min, max) = AREAS.iter().fold((min, max), |(min, max), a| {
-                let min = (min.0.min(a.min.0), min.1.min(a.min.1));
-                (min, (max.0.max(a.max.0), max.1.max(a.max.1)))
-            });
+            let (min, max) = *BOUNDS;
             let mut inside = 0;
             for i in 0..1500 {
                 // Everywhere, and close to the set's own border.

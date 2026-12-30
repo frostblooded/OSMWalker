@@ -30,8 +30,8 @@ use crate::label_draw::{self, LabelFont};
 use crate::render::{self, ReadyTile, TileTransform};
 use crate::ui;
 use crate::{
-    CACHE_DIR, FpsCounter, MAX_ZOOM, MIN_ZOOM, OFF_WINDOW, SMOKE_ENV, SMOKE_TIMEOUT, START_LAT,
-    START_LON, TileState, ZOOM_STEP, budget, fail, is_click, key_zoom_steps, request_tile,
+    CACHE_DIR, FpsCounter, MAX_ZOOM, OFF_WINDOW, SMOKE_ENV, SMOKE_TIMEOUT, START_LAT, START_LON,
+    TileState, ZOOM_STEP, budget, fail, is_click, key_zoom_steps, request_tile,
 };
 #[cfg(debug_assertions)]
 use crate::{cell_state, debug_ui, graph_overlay, load, tile_overlay};
@@ -49,6 +49,8 @@ pub const WINDOW: (f32, f32) = (1280.0, 720.0);
 /// or nothing is for mode None.
 const SHOT_ENV: &str = "OSM_WALKER_EDITOR_SHOT";
 const START_ZOOM: f64 = 12.0;
+/// Further out than the game goes, to see and select every area at once.
+const MIN_ZOOM: f64 = 2.0;
 const PANEL_W: f32 = 300.0;
 const MIN_PANEL_W: f32 = 260.0;
 /// The credits and the debug window fit in it.

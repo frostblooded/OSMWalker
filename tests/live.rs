@@ -1184,6 +1184,7 @@ enum Key {
     Ctrl,
     A,
     Z,
+    Minus,
 }
 
 /// What a hand does to the app window.
@@ -1311,6 +1312,7 @@ mod app_window {
                     Key::Ctrl => (0x11, 0x1d),
                     Key::A => (0x41, 0x1e),
                     Key::Z => (0x5a, 0x2c),
+                    Key::Minus => (0xbd, 0x0c),
                 };
                 (vk, 1 | (scan << 16))
             };
@@ -1455,6 +1457,7 @@ mod app_window {
                 Key::Ctrl => 0xffe3,
                 Key::A => keysym('a'),
                 Key::Z => keysym('z'),
+                Key::Minus => keysym('-'),
             };
             match input {
                 Input::Move(at) | Input::Drag(at) => self.send_input(MOTION_NOTIFY_EVENT, 0, at),
@@ -2143,15 +2146,16 @@ fn clicking_the_bar_icons_toggles_and_saves_them() {
     app.assert_running();
 }
 
-/// After spawn a left drag on the map pans only with the camera Free: the app runs on a fresh tile
-/// cache, strokes the map ~14 z14 tiles east, and only a panned view requests tiles that far from
-/// the start (z14 x 9253; the walker, at 7 m/s from within 1 km, can't reach them).
+/// After spawn a left drag on the map pans only with the camera Free, and no further than Sofia's
+/// east end (z14 x 9269): the app runs on a fresh tile cache, strokes the map ~23 z14 tiles east,
+/// and only a panned view requests tiles that far from the start (z14 x 9253; the walker, at 7 m/s
+/// from within 1 km, can't reach them). Then more zoom steps out than there are end at zoom 12.
 #[test]
-fn a_drag_pans_after_spawn_only_with_the_camera_free() {
+fn a_drag_pans_within_sofia_only_with_the_camera_free() {
     if !window_tests_enabled() {
         return;
     }
-    // The easternmost z14 column the app cached after the drags.
+    // The easternmost z14 column the app cached after the drags, and the furthest zoom out.
     let farthest_after_drags = |name: &str, settings: Option<&str>| {
         let dir = fresh_dir(name);
         if let Some(text) = settings {
@@ -2161,15 +2165,22 @@ fn a_drag_pans_after_spawn_only_with_the_camera_free() {
         app.wait_opened();
         // 600 px left per stroke at z15 (512 px per z14 tile), with the button held.
         let stroke = drag((700, 300), (100, 300));
-        post_to_window(app.child.id(), &stroke.repeat(12));
+        post_to_window(app.child.id(), &stroke.repeat(20));
+        let_it_run(5);
+        for _ in 0..20 {
+            press_ctrl(app.child.id(), Key::Minus);
+        }
         let_it_run(5);
         app.assert_running();
         drop(app);
-        std::fs::read_dir(dir.join("cache/tiles/14"))
-            .unwrap()
-            .filter_map(|e| e.ok()?.file_name().to_str()?.parse::<u32>().ok())
-            .max()
-            .unwrap()
+        let numbers = |sub: &str| -> Vec<u32> {
+            let entries = std::fs::read_dir(dir.join(sub)).unwrap();
+            let number =
+                |e: std::io::Result<std::fs::DirEntry>| e.ok()?.file_name().to_str()?.parse().ok();
+            entries.filter_map(number).collect()
+        };
+        assert_eq!(numbers("cache/tiles").into_iter().min(), Some(12));
+        numbers("cache/tiles/14").into_iter().max().unwrap()
     };
     let (free, follow) = std::thread::scope(|s| {
         let free = Some(r#"{"camera":"free"}"#);
@@ -2180,6 +2191,11 @@ fn a_drag_pans_after_spawn_only_with_the_camera_free() {
     assert!(
         free >= 9263,
         "a drag in Free did not pan: east-most z14 x {free}"
+    );
+    // The window reaches under 3 tiles past the camera at zoom 14, the preloaded margin included.
+    assert!(
+        free <= 9272,
+        "a drag in Free left Sofia: east-most z14 x {free}"
     );
     assert!(
         follow < 9258,

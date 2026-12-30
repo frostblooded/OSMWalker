@@ -42,6 +42,7 @@ use locked::Locked;
 use macroquad::prelude::*;
 use macroquad::rand::ChooseRandom;
 use menu::Menu;
+use osm_walker::areas;
 use osm_walker::conditions::{self, Locks};
 use osm_walker::fetch::TileFetcher;
 use osm_walker::graph::{StreetGraph, distance_m, node_world};
@@ -66,7 +67,8 @@ use sign::Signs;
 const START_LAT: f64 = 42.6977;
 const START_LON: f64 = 23.3219;
 const START_ZOOM: f64 = 15.0;
-const MIN_ZOOM: f64 = 2.0;
+/// The game is about Sofia, and further out than this it shows mostly what is around the city.
+const MIN_ZOOM: f64 = 12.0;
 const MAX_ZOOM: f64 = 19.0;
 const ZOOM_STEP: f64 = 0.25;
 const CACHE_DIR: &str = "cache/tiles";
@@ -175,7 +177,7 @@ async fn main() {
     // The loop saves first, then exits.
     prevent_quit();
     // Parsed here, so it never costs a frame while playing.
-    LazyLock::force(&osm_walker::areas::AREAS);
+    LazyLock::force(&areas::AREAS);
     if editor::is_wanted() {
         editor::run().await;
         return;
@@ -699,6 +701,10 @@ async fn play() {
                 (mouse_pixel.0 + shift, mouse_pixel.1)
             };
             view.zoom_at(new_zoom.clamp(MIN_ZOOM, MAX_ZOOM), anchor, screen);
+        }
+        // Drags and zooming around the cursor move a free camera; one that follows stays on him.
+        if !follow {
+            view.center = areas::clamp_to_sofia(view.center);
         }
 
         // Building and uploading a tile's areas costs up to a few ms in debug builds, and merging a
