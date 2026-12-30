@@ -9,10 +9,10 @@ use osm_walker::cell::{Cell, NodeId, RoadClass, Way, node_id};
 use osm_walker::graph::{StreetGraph, closest_point, distance_m, node_world};
 use osm_walker::mesh::GraphFilter;
 use osm_walker::pathfind::{CellState, PathSettings, run_pathfind};
+use osm_walker::places::{Place, PlaceId, Places};
 use osm_walker::route::{
     MAX_SEARCH_NODES, Path, Snap, Stop, find_path, find_path_avoiding, snap, snap_cells,
 };
-use osm_walker::shops::{Shop, ShopId, Shops};
 use osm_walker::walker::{self, Arrival, State, Trip, Walker};
 use osm_walker::{TileId, world_fraction, world_lat_lon};
 
@@ -682,7 +682,7 @@ enum Fetch {
 type World = HashMap<TileId, Vec<Way>>;
 
 enum Picks {
-    /// Every walkable node, as `pick_goal` with each `r`.
+    /// Each walkable node but the one he is at, in turn.
     Every,
     /// This goal first, then none.
     Fixed(NodeId),
@@ -825,16 +825,12 @@ fn walk_branch(
 
         let requested = walker.update(&graph, state_of, 1.7, |g, from| {
             picked += 1;
-            let count = g
-                .nodes()
-                .filter(|&n| n != from && walker::walkable(g, n))
-                .count();
+            let other = |&n: &NodeId| n != from && walker::walkable(g, n);
+            let nodes: Vec<NodeId> = g.nodes().filter(other).collect();
             match picks {
-                _ if count == 0 => None,
-                Picks::Every if picked_total == 0 => {
-                    walker::pick_goal(g, from, choices.choose(count))
-                }
-                Picks::Every => walker::pick_goal(g, from, 0),
+                _ if nodes.is_empty() => None,
+                Picks::Every if picked_total == 0 => Some(nodes[choices.choose(nodes.len())]),
+                Picks::Every => Some(nodes[0]),
                 Picks::Fixed(goal) => (picked_total == 0).then_some(*goal),
             }
         });
@@ -1185,9 +1181,9 @@ fn a_queued_trip_reaches_the_shop_or_stays_queued() {
         let part = walker::largest_part(&whole, &near, &Default::default());
         let target = near.into_iter().find(|n| part.contains(n)).unwrap();
         let (lat, lon) = world_lat_lon(shop);
-        let shops = Shops::from([(
-            ShopId(1),
-            Shop {
+        let shops = Places::from([(
+            PlaceId(1),
+            Place {
                 position: Some((lat, lon)),
             },
         )]);

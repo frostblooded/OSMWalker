@@ -18,6 +18,7 @@ mod label_draw;
 mod loading;
 mod locked;
 mod menu;
+mod order_card;
 mod pixel;
 mod render;
 mod shop_card;
@@ -36,12 +37,14 @@ use std::rc::Rc;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant, SystemTime};
 
+use art::Picture;
 use face::{Emotion, Mood, Pose};
 use game_panel::Arrived;
 use loading::Loading;
 use locked::Locked;
 use macroquad::prelude::*;
 use menu::Menu;
+use order_card::OrderCard;
 use osm_walker::areas;
 use osm_walker::conditions::{self, Locks};
 use osm_walker::fetch::TileFetcher;
@@ -50,17 +53,18 @@ use osm_walker::graph::{StreetGraph, distance_m, node_world};
 use osm_walker::hover::hit_test;
 use osm_walker::items::{self, Items};
 use osm_walker::labels::{self, Placed};
+use osm_walker::orders::{self, Order, Orders, Stage};
 use osm_walker::pathfind::CellState;
+use osm_walker::places::{self, PlaceKind, Places};
 use osm_walker::pois;
 use osm_walker::route;
 use osm_walker::save;
-use osm_walker::shops::{self, Shops};
 use osm_walker::style;
 use osm_walker::walker::{self, Arrival, Trip, Walker};
 use osm_walker::{MAX_TILE_ZOOM, TileId, View, world_fraction};
 use render::{ReadyTile, TileTransform};
 use shop_card::{Shop, ShopCard};
-use side_panel::SidePanel;
+use side_panel::{Page, SidePanel};
 use sign::Signs;
 use spawn::Spawn;
 
@@ -83,24 +87,18 @@ const SMOKE_TIMEOUT: Duration = Duration::from_secs(60);
 /// With smoke mode, also draw the UI (the bar, FPS, Debug pill) and wait for a route,
 /// for design screenshots. `panel` is only that; a debug page name also opens the debug window on it,
 /// and `menu`, `menu_settings`, `menu_confirm` (the reset question) and `menu_tip` (the mouse on its
-/// gear) a page of the Esc menu. The `shop` and `sign` pages (`shop_review::PAGES`) show the side
-/// panel, his trip and the signs in closed areas with a sample player, items, shops and areas, and
-/// none of the user's. `loading` and `load_failed`
+/// gear) a page of the Esc menu. The `shop`, `order` and `sign` pages (`shop_review::PAGES`) show the
+/// side panel, his trip, his orders and the signs in closed areas with a sample player, items,
+/// shops, restaurants and areas, and none of the user's. `loading` and `load_failed`
 /// save only the loading screen, at once. Any other value exits 1 and lists the pages.
 const SMOKE_UI_ENV: &str = "OSM_WALKER_SMOKE_UI";
 /// With a smoke UI shot, `1` freezes the arrival feedback (the open, tinted bar) at `REVIEW_AGE`
 /// seconds, for design review. It never credits money.
 const SMOKE_EARN_ENV: &str = "OSM_WALKER_SMOKE_EARN";
-/// With a smoke UI shot, `1` shows the bar as while he thinks about his next goal.
-const SMOKE_THINKING_ENV: &str = "OSM_WALKER_SMOKE_THINKING";
 /// With a smoke UI shot, `1` shows the bar and the Esc menu as after a failed save, and
 /// `menu_confirm` as after a failed reset.
 const SMOKE_SAVE_FAILED_ENV: &str = "OSM_WALKER_SMOKE_SAVE_FAILED";
-/// `1` picks goals one street link from him, so a test needn't wait for a walk of kilometres.
-const NEAR_GOAL_ENV: &str = "OSM_WALKER_NEAR_GOAL";
 const REVIEW_AGE: f64 = 0.6;
-/// How many nodes the search for his next goal follows in a frame, about 5 ms in debug builds.
-const SEARCH_NODES: usize = 2000;
 /// Seconds since the last save that the Esc menu shows in a smoke UI shot.
 const REVIEW_SAVE_AGE: f64 = 23.0;
 /// Seconds (`get_time`) between two saves at most.
@@ -192,16 +190,22 @@ async fn main() {
     }
 }
 
-/// The game's own data, set in the editor: the areas still closed to him, the shops, and the items,
-/// for which the `save` gives back what no longer exists. A file that can't be read counts as empty.
-fn load_data(save: Option<&mut save::SaveFile>) -> (conditions::AreaProperties, Shops, Items) {
+/// The game's own data, set in the editor: the areas still closed to him, the shops and restaurants,
+/// and the items, for which the `save` gives back what no longer exists. A file that can't be read
+/// counts as empty.
+fn load_data(
+    save: Option<&mut save::SaveFile>,
+) -> (conditions::AreaProperties, [Places; 2], Items) {
     let properties = conditions::load(&conditions::path()).unwrap_or_else(|error| {
         eprintln!("area properties ignored: {error}");
         Default::default()
     });
-    let shops = shops::load(&shops::path()).unwrap_or_else(|error| {
-        eprintln!("shops ignored: {error}");
-        Default::default()
+    let places = PlaceKind::ALL.map(|kind| {
+        let path = kind.path();
+        places::load(&path).unwrap_or_else(|error| {
+            eprintln!("{} ignored: {error}", path.display());
+            Default::default()
+        })
     });
     let items = match items::load(&items::path()) {
         Ok(items) => {
@@ -216,7 +220,7 @@ fn load_data(save: Option<&mut save::SaveFile>) -> (conditions::AreaProperties, 
             Default::default()
         }
     };
-    (properties, shops, items)
+    (properties, places, items)
 }
 
 /// One run of the game, from the loading screen on. It returns only after the player reset his
@@ -294,20 +298,30 @@ async fn play() {
         _ => Menu::Closed,
     };
     let zoom = review.as_ref().map_or(START_ZOOM, |review| review.zoom);
-    let (properties, shops, items, mut side_panel, mut shop_card, review) = match review {
+    let (properties, places, items, mut side_panel, mut shop_card, review) = match review {
         Some(review) => {
             let mouse = (review.mouse, review.held);
             let shot = (review.trip, review.received, review.sign, mouse);
-            let (properties, shops, items) = (review.areas, review.shops, review.items);
+            let (properties, places, items) = (review.areas, review.places, review.items);
             let (panel, card) = (review.panel, review.card);
-            (properties, shops, items, panel, card, Some(shot))
+            (
+                properties,
+                places,
+                items,
+                panel,
+                card,
+                Some((shot, review.job)),
+            )
         }
         None => {
-            let (properties, shops, items) = load_data(save.as_mut());
+            let (properties, places, items) = load_data(save.as_mut());
             let (panel, card) = (SidePanel::default(), ShopCard::default());
-            (properties, shops, items, panel, card, None)
+            (properties, places, items, panel, card, None)
         }
     };
+    let (review, job) = review.unzip();
+    let [shops, restaurants] = &places;
+    let mut order_card = OrderCard::default();
     let pois = pois::load(&pois::path()).unwrap_or_else(|error| {
         eprintln!("POI parts ignored: {error}");
         Default::default()
@@ -319,10 +333,26 @@ async fn play() {
         save.as_ref()
             .map_or_else(Default::default, |file| file.save.bought_areas.clone()),
     ));
-    // Where a saved player stood, was going, and how far he had got.
-    let resume = save
-        .as_ref()
-        .and_then(|file| Some((file.save.position?, file.save.goal, file.save.progress)));
+    let nanos = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    // macroquad's default seed is fixed. The review pages always show the same orders.
+    rand::srand(if review.is_some() { 1 } else { nanos as u64 });
+    let mut orders = Orders::new(
+        save.as_ref().and_then(|file| file.save.stage.clone()),
+        rand::rand,
+    );
+    if !orders.offers().is_empty() {
+        side_panel.show_orders(true, OFF_WINDOW, f64::NEG_INFINITY);
+    }
+    // Where a saved player stood, was going, and how far he had got. A goal that is neither a shop
+    // nor from his order is from before there were orders.
+    let resume = save.as_ref().and_then(|file| {
+        let save = &file.save;
+        let known = save.trip == Trip::Going || save.goal == orders.target();
+        Some((save.position?, save.goal.filter(|_| known), save.progress))
+    });
 
     // A new player spawns on a random open node within this distance of the start, once every z14
     // cell in reach has loaded (or failed); a saved one where he stood. The distance doubles while no
@@ -335,17 +365,12 @@ async fn play() {
         },
         |(at, ..)| at,
     );
-    // macroquad's default seed is fixed.
-    let nanos = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    rand::srand(nanos as u64);
     // The cells to wait for before spawning.
     let mut spawn_cells = route::snap_cells(start, spawn_radius_m);
-    if let Some((_, Some(goal), _)) = resume {
-        // So the saved goal gets its street name at once.
-        spawn_cells.extend(route::snap_cells(node_world(goal), walker::NAME_RADIUS_M));
+    // So what is saved gets its street names at once.
+    let named = resume.and_then(|(_, goal, _)| goal);
+    for node in named.into_iter().chain(orders::nodes(&orders.stage)) {
+        spawn_cells.extend(route::snap_cells(node_world(node), walker::NAME_RADIUS_M));
     }
     let mut walker: Option<Walker> = None;
     for &tile in &spawn_cells {
@@ -365,16 +390,12 @@ async fn play() {
     let icons = label_draw::Icons::load();
     let map_pipeline = render::pipeline(false);
     let mut locked = Locked::new();
-    let thinking_review =
-        smoke_ui.is_some() && std::env::var(SMOKE_THINKING_ENV).is_ok_and(|v| v == "1");
-    let mut goal_search: Option<walker::Search> = None;
     let earn_review = smoke_ui.is_some() && std::env::var(SMOKE_EARN_ENV).is_ok_and(|v| v == "1");
     if smoke_ui.is_some()
         && let Some(panel) = &mut panel
     {
         panel.save_failed = failed_review;
     }
-    let near_goals = std::env::var(NEAR_GOAL_ENV).is_ok_and(|v| v == "1");
     // When (`get_time`) and how far from him (world) the camera last set off back to him.
     let mut glide: Option<(f64, (f64, f64))> = None;
     let mut tip_fade = ui::TipFade::default();
@@ -389,7 +410,7 @@ async fn play() {
         }
         ui.closed_areas = area_map::closed_count(&properties);
         ui.areas = properties.tops().len();
-        ui.count_shops(&shops);
+        ui.count_places([shops, restaurants]);
         ui
     });
     #[cfg(debug_assertions)]
@@ -423,7 +444,7 @@ async fn play() {
     loop {
         if is_quit_requested() {
             if let (Some(save), Some(walker)) = (&mut save, &walker) {
-                save.store(walker);
+                save.store(walker, &orders.stage);
             }
             std::process::exit(0);
         }
@@ -473,20 +494,15 @@ async fn play() {
         let corners = ui::corners(screen_size, &measure, fps_text.as_deref());
         let bar =
             game_panel::bar_rect(screen_size, cfg!(debug_assertions).then_some(corners.debug));
+        let mut open_restaurants = orders::open_restaurants(restaurants, &locks);
+        let has_restaurant = open_restaurants.next().is_some();
         // Lays out the bar, once the player has spawned; returns the money and text it shows.
         let lay_out_player = |panel: &mut Option<game_panel::GamePanel>,
                               save: &Option<save::SaveFile>,
                               walker: &Option<Walker>,
-                              searching: bool| {
+                              orders: &Orders| {
             let player = save.as_ref().zip(walker.as_ref()).map(|(save, walker)| {
-                let text = if thinking_review {
-                    game_panel::PanelText {
-                        thinking: true,
-                        ..Default::default()
-                    }
-                } else {
-                    game_panel::text(walker, searching)
-                };
+                let text = game_panel::text(walker, orders, has_restaurant);
                 (save.save.money, text)
             });
             if let Some(panel) = panel {
@@ -496,7 +512,7 @@ async fn play() {
             player
         };
         // The text from before this frame's update: the bar holds it if he arrives.
-        let before = lay_out_player(&mut panel, &save, &walker, goal_search.is_some());
+        let before = lay_out_player(&mut panel, &save, &walker, &orders);
 
         // The Esc menu's save line and rects.
         let menu_view = |panel: &Option<game_panel::GamePanel>, saved_at: Option<f64>| {
@@ -637,9 +653,22 @@ async fn play() {
                 }
             }
         }
+        let was = std::mem::discriminant(&orders.stage);
+        let was_choosing = !orders.offers().is_empty();
+        // The page that came by itself takes nothing until the mouse moves.
+        let guarded = side_panel.is_guarded(mouse.into());
+        let page = side_panel.page(now).filter(|_| !guarded);
+        // What an order would bring him now.
+        let pay = |save: &save::Save, order: &Order| {
+            let multiplier = locks.multiplier_at(node_world(order.client));
+            save.earnings(&items, order.paid_m, multiplier)
+        };
+        let order_view = |orders: &Orders, save: &save::Save, walker: &Walker| {
+            order_card::View::new(orders, walker, has_restaurant, |order| pay(save, order))
+        };
         // Before the walker moves on, so what he adds now he gets at the shop he reaches now.
         let done = match (&mut save, &mut walker) {
-            (Some(file), Some(walker)) if side.p > 0.0 && !masked && !debug_covers => {
+            (Some(file), Some(walker)) if page == Some(Page::Shop) && !masked && !debug_covers => {
                 let input = ui::Input {
                     mouse: chrome_mouse,
                     pressed,
@@ -649,6 +678,21 @@ async fn play() {
             }
             _ => None,
         };
+        let order_layout = order_card::layout(side.panel, side.wide);
+        if let (Some(file), Some(walker)) = (&save, &walker)
+            && page == Some(Page::Orders)
+            && !masked
+            && !debug_covers
+        {
+            let view = order_view(&orders, &file.save, walker);
+            let input = ui::Input {
+                mouse: pointer,
+                pressed,
+            };
+            if let Some(offer) = order_card.input(&order_layout, &view, input, &measure) {
+                orders.take(offer);
+            }
+        }
         match done {
             Some(shop_card::Action::Add(_)) => mood.feel(Emotion::Wink, now),
             Some(shop_card::Action::TooDear) => mood.feel(Emotion::Worried, now),
@@ -768,7 +812,7 @@ async fn play() {
                     let trip = save
                         .as_ref()
                         .map_or_else(Default::default, |file| file.save.trip);
-                    found.set_shops(&shops, trip);
+                    found.set_shops(shops, trip);
                     view.center = found.position();
                     save_now = true;
                     walker = Some(*found);
@@ -803,56 +847,62 @@ async fn play() {
             }
         }
 
-        // He picks goals, waits for the tiles his route needs, and walks; the camera follows him
+        // He gets orders, waits for the tiles his route needs, and walks; the camera follows him
         // unless the bench flies it or it is free. The Esc menu pauses him, but not in a smoke shot,
         // which waits for his route.
         if let Some(walker) = &mut walker {
             if !menu.is_open() || smoke_screenshot.is_some() {
                 let goals = locks.goals();
+                let dt = if opaque { 0.0 } else { get_frame_time() as f64 };
+                if let Some(file) = &save {
+                    let fetch = orders.step(
+                        (&graph, walker, restaurants),
+                        |t| cell_state(&tiles, &graph, t),
+                        if review.is_some() { 0.0 } else { dt },
+                        |order| pay(&file.save, order),
+                    );
+                    load(&mut tiles, &fetcher, fetch);
+                }
+                if let Some(job) = job {
+                    job.pose(&mut orders, walker, (&graph, shops));
+                }
+                walker.has_order = orders.taken().is_some();
+                let goal = walker.goal();
+                let mut delivered = None;
                 let fetch = walker.update(
                     &graph,
                     |t| cell_state(&tiles, &graph, t),
-                    if opaque { 0.0 } else { get_frame_time() as f64 },
-                    |graph, from| {
-                        let nodes = if locks.any_closed() {
-                            let max = SEARCH_NODES;
-                            walker::open_nodes(graph, from, &locks, &mut goal_search, max)?
-                        } else {
-                            graph.nodes().collect()
-                        };
-                        let near = if near_goals {
-                            let near = |&n: &_| graph.edge(from, n).is_some();
-                            nodes.iter().copied().filter(near).collect()
-                        } else {
-                            Vec::new()
-                        };
-                        walker::pick_goal_in(graph, from, near, rand::rand() as usize).or_else(
-                            || walker::pick_goal_in(graph, from, nodes, rand::rand() as usize),
-                        )
+                    dt,
+                    |_, at| {
+                        save.as_ref()?;
+                        let (next, order) = orders.next_goal(at, goal);
+                        delivered = order;
+                        next
                     },
                 );
                 load(&mut tiles, &fetcher, fetch);
-                if let (Some(arrival), Some(save)) = (walker.arrived, &mut save) {
-                    let arrived = match arrival {
-                        Arrival::Goal => {
-                            // `at` is the goal he reached; `goal` is the next one already.
-                            let multiplier = locks.multiplier_at(node_world(walker.at));
-                            Arrived::Goal {
-                                earned: save.save.earn(&items, multiplier),
-                                multiplier,
-                            }
+                if delivered.is_some() {
+                    locks.goal_reached();
+                }
+                let received = walker.arrived == Some(Arrival::Shop);
+                if let Some(save) = save.as_mut().filter(|_| received || delivered.is_some()) {
+                    let save = &mut save.save;
+                    let arrived = if let Some(order) = delivered {
+                        let multiplier = locks.multiplier_at(node_world(order.client));
+                        Arrived::Client {
+                            earned: save.earn(&items, order.paid_m, multiplier),
+                            multiplier,
                         }
-                        Arrival::Shop => {
-                            let received = save.save.cart.len();
-                            save.save.receive_cart();
-                            Arrived::Shop {
-                                received,
-                                per_goal: save.save.earnings(&items),
-                            }
+                    } else {
+                        let received = save.cart.len();
+                        save.receive_cart();
+                        Arrived::Shop {
+                            received,
+                            per_km: save.earnings_with(&items, []),
                         }
                     };
                     match arrived {
-                        Arrived::Goal { earned, .. } => mood.earn(earned, now),
+                        Arrived::Client { earned, .. } => mood.earn(earned, now),
                         Arrived::Shop { received: 0, .. } => {}
                         Arrived::Shop { .. } => mood.feel(Emotion::Proud, now),
                     }
@@ -863,10 +913,24 @@ async fn play() {
                 if locks.opened_since(goals) {
                     mood.feel(Emotion::Wow, now);
                 }
-                save_now |= walker.arrived.is_some() || now - last_save >= AUTOSAVE_S;
+                let choosing = !orders.offers().is_empty();
+                if review.is_some() {
+                    // Its page stays as it is.
+                } else if choosing && !was_choosing {
+                    #[cfg(debug_assertions)]
+                    let may_open = side.wide || debug_ui.as_ref().is_none_or(|ui| !ui.is_open());
+                    #[cfg(not(debug_assertions))]
+                    let may_open = true;
+                    side_panel.show_orders(may_open, mouse.into(), now);
+                } else if was_choosing && !choosing {
+                    side_panel.orders_over(mouse.into(), now);
+                }
+                save_now |= was != std::mem::discriminant(&orders.stage)
+                    || walker.arrived.is_some()
+                    || now - last_save >= AUTOSAVE_S;
             }
             if save_now && let Some(save) = &mut save {
-                let stored = save.store(walker);
+                let stored = save.store(walker, &orders.stage);
                 last_save = now;
                 if stored {
                     saved_at = Some(now);
@@ -892,16 +956,20 @@ async fn play() {
                 mood.feel(Emotion::Proud, since);
                 Arrived::Shop {
                     received: 2,
-                    per_goal: save.save.earnings(&items),
+                    per_km: save.save.earnings_with(&items, []),
                 }
             } else {
                 let multiplier = locks.multiplier_at(walker.position());
                 // A copy earns it, so nothing is credited.
-                let earned = save.save.clone().earn(&items, multiplier);
+                let earned = save.save.clone().earn(&items, 1240.0, multiplier);
                 mood.earn(earned, since);
-                Arrived::Goal { earned, multiplier }
+                Arrived::Client { earned, multiplier }
             };
-            panel.arrive(since, game_panel::text(walker, false), arrived);
+            panel.arrive(
+                since,
+                game_panel::text(walker, &orders, has_restaurant),
+                arrived,
+            );
         }
         if let (Some((Trip::Queued, ..)), Some(walker)) = (review, &mut walker)
             && walker.remaining_m().is_some()
@@ -980,7 +1048,7 @@ async fn play() {
         let offset = transform(placement.reference()).origin;
         // He may have spawned, earned or got a new goal since the input layout: lay his bar out
         // again.
-        let player = lay_out_player(&mut panel, &save, &walker, goal_search.is_some());
+        let player = lay_out_player(&mut panel, &save, &walker, &orders);
         let mut blocked = chrome.clone();
         // Open, so an arrival never moves the goal's marker.
         blocked.extend(player.as_ref().map(|_| bar));
@@ -1075,6 +1143,14 @@ async fn play() {
         if let Some(walker) = guide {
             draw_route(&draw_view, screen, &walker.remaining());
         }
+        // The offer whose way is on the map, while he picks one.
+        let preview = save.as_ref().and_then(|file| {
+            let shows = side_panel.page(now) == Some(Page::Orders) && !orders.offers().is_empty();
+            shows.then(|| order_card.shown(orders.best(|order| pay(&file.save, order))))
+        });
+        if let Some(routes) = preview.and_then(|i| orders.routes.get(i)) {
+            draw_preview(&draw_view, screen, routes);
+        }
         // Over the route, so it never cuts through a place name.
         if !show_areas {
             label_draw::draw_labels(&point_labels, offset, font, &icons, |at| {
@@ -1130,37 +1206,89 @@ async fn play() {
         }
 
         #[cfg(debug_assertions)]
-        let show_shops = debug_ui.as_ref().is_some_and(|ui| ui.settings.show_shops);
+        let show_places = debug_ui
+            .as_ref()
+            .map_or([false; 2], |ui| ui.settings.show_places);
         #[cfg(not(debug_assertions))]
-        let show_shops = false;
+        let show_places = [false; 2];
         let to_screen = |world| draw_view.pixel(world, screen);
-        if show_shops {
+        // At the restaurant he would hide its mark, so that one goes over him.
+        let cooks_at = match &orders.stage {
+            Stage::Cooking { order, .. } => Some(order.restaurant),
+            _ => None,
+        };
+        let restaurant_at = |id, world| {
+            let at = to_screen(world);
+            let hidden = cooks_at == Some(id) && player_at.is_some_and(|p| p.distance(at) < 36.0);
+            if hidden { at - vec2(0.0, 38.0) } else { at }
+        };
+        let restaurant = |order: &Order| {
+            let place = restaurants.get(&order.restaurant);
+            let world = place.and_then(places::Place::world);
+            world.unwrap_or_else(|| node_world(order.pickup))
+        };
+        let previewed = preview.map(|i| &orders.offers()[i]);
+        if show_places[0] {
             #[cfg(debug_assertions)]
-            ui::draw_all_shops(&shops, |_| false, to_screen, font);
+            ui::draw_all_places(PlaceKind::Shop, shops, |_| false, to_screen, font);
         } else if let Some(walker) = walker.as_ref().filter(|_| show_fps) {
             for (_, world) in walker.open_shops() {
-                ui::draw_shop(to_screen(world), false);
+                ui::draw_place(Picture::Shop, to_screen(world), false);
             }
+        }
+        if show_places[1] {
+            #[cfg(debug_assertions)]
+            ui::draw_all_places(
+                PlaceKind::Restaurant,
+                restaurants,
+                |_| false,
+                to_screen,
+                font,
+            );
+        } else if show_fps {
+            for (id, world) in orders::open_restaurants(restaurants, &locks) {
+                let lit = previewed.is_some_and(|order| order.restaurant == id);
+                ui::draw_place(Picture::Restaurant, restaurant_at(id, world), lit);
+            }
+        }
+        let client = match &orders.stage {
+            Stage::Delivering(order) => Some(order.client),
+            _ => previewed.map(|order| order.client),
+        };
+        if let Some(client) = client {
+            ui::draw_place(Picture::Client, to_screen(node_world(client)), false);
+        }
+        if let Some(file) = &save {
+            let offers = orders.offers().iter().enumerate();
+            let tags = offers.map(|(i, order)| {
+                let pays = pay(&file.save, order);
+                (
+                    order.restaurant,
+                    to_screen(restaurant(order)),
+                    pays,
+                    preview == Some(i),
+                )
+            });
+            draw_tags(font, tags.collect(), &blocked);
         }
 
         // Over the overlays, so a node dot never lands on it; under the debug pathfind and the player.
         if let Some((walker, goal)) = guide.and_then(|w| Some((w, w.goal()?))) {
             let node = node_world(goal);
-            // A shop's own mark, which may stand off the street, takes the place of the ring.
-            let shop = (walker.trip() == Trip::Going).then(|| {
-                let away = |at: &(f64, f64)| distance_m(node, *at);
-                let shops = walker.open_shops().map(|(_, at)| at);
-                shops.min_by(|a, b| away(a).total_cmp(&away(b)))
-            });
-            let (at, r) = match shop.flatten() {
-                Some(shop) => (to_screen(shop), ui::SHOP_MARK),
-                None => (to_screen(node), GOAL_RING),
+            // A shop's or restaurant's own mark may stand off the street.
+            let (at, picture) = match &orders.stage {
+                _ if walker.trip() == Trip::Going => {
+                    let away = |at: &(f64, f64)| distance_m(node, *at);
+                    let shops = walker.open_shops().map(|(_, at)| at);
+                    let shop = shops.min_by(|a, b| away(a).total_cmp(&away(b)));
+                    (shop.unwrap_or(node), Picture::ShopTab)
+                }
+                Stage::Fetching(order) => (restaurant(order), Picture::RestaurantMini),
+                _ => (node, Picture::ClientMini),
             };
             let from = vec2(centre.0 as f32 - shift as f32, centre.1 as f32);
-            match goal_marker(screen_size, from, at, r, &blocked) {
-                Some(marker) => draw_marker(marker),
-                None if shop.is_none() => ui::goal_rings(at, ui::GOAL_RADII, 1.0),
-                None => {}
+            if let Some(marker) = goal_marker(screen_size, from, to_screen(at), &blocked) {
+                draw_marker(marker, picture);
             }
         }
 
@@ -1194,7 +1322,13 @@ async fn play() {
             let at = draw_view.pixel(walker.position(), screen);
             // Its picture blurs between two pixels.
             let at = vec2(pixel::round(at.x), pixel::round(at.y));
+            if let Stage::Cooking { left, of, .. } = orders.stage {
+                draw_waiting(at, 1.0 - (left / of) as f32);
+            }
             face::draw_mark(at, pose, 1.0);
+            if matches!(orders.stage, Stage::Delivering(_)) {
+                art::draw_picture(Picture::Bag, Rect::new(at.x + 4.0, at.y + 3.0, 20.0, 20.0));
+            }
             if let Some(gain) = mood.gain(now) {
                 face::draw_gain(font, at, gain);
             }
@@ -1220,7 +1354,7 @@ async fn play() {
                 tile_overlay::TileCounts::default()
             };
             let chrome = debug_ui::Chrome {
-                right: side.tab.x - 8.0,
+                right: side.tabs[0].x - 8.0,
                 pill: corners.debug,
                 bar,
                 attribution: corners.attribution,
@@ -1251,15 +1385,32 @@ async fn play() {
             .zip(walker.as_ref())
             .and_then(|(file, walker)| {
                 let in_cart = file.save.cart.len();
-                let label = shop_card::tab_label(in_cart);
+                let offered = orders.offers().len();
+                let labels = [
+                    shop_card::tab_label(in_cart),
+                    order_card::tab_label(offered),
+                ];
                 let held = review.map_or(is_mouse_button_down(MouseButton::Left), |(.., m)| m.1);
-                let tab = (in_cart, label.as_str());
-                let tip = side_panel.draw(&side, tab, font, bar_pointer, held);
-                if side.p == 0.0 {
+                let tabs = [(in_cart, labels[0].as_str()), (offered, labels[1].as_str())];
+                let tip = side_panel.draw(&side, tabs, font, bar_pointer, held);
+                let mouse = if side_panel.is_guarded(mouse.into()) {
+                    OFF_WINDOW
+                } else {
+                    bar_pointer
+                };
+                let Some(page) = side_panel.page(now) else {
                     return tip;
-                }
-                let shop = Shop::new(&file.save, &items, walker, pose.awake());
-                tip.or(shop_card.draw(&shop_layout, &shop, now, font, bar_pointer))
+                };
+                tip.or(match page {
+                    Page::Shop => {
+                        let shop = Shop::new(&file.save, &items, walker, pose.awake());
+                        shop_card.draw(&shop_layout, &shop, now, font, mouse)
+                    }
+                    Page::Orders => {
+                        let view = order_view(&orders, &file.save, walker);
+                        order_card.draw(&order_layout, &view, font, mouse)
+                    }
+                })
             });
         // Over everything, so that he can always read and press it.
         let sign_tip = signs.as_ref().and_then(|signs| {
@@ -1333,7 +1484,11 @@ async fn play() {
             let routed = smoke_ui.is_none()
                 || walker.as_ref().is_some_and(|w| {
                     let trip = review.is_none_or(|(trip, ..)| w.trip() == trip);
-                    trip && w.remaining_m().is_some()
+                    // A frame after the orders came, so that what the mouse is on shows.
+                    let still = was == std::mem::discriminant(&orders.stage);
+                    let posed = still && job.is_none_or(|job| job.is_posed(&orders));
+                    let stands = w.goal().is_none() && orders.target().is_none();
+                    trip && posed && (stands || w.remaining_m().is_some())
                 });
             if all_ready && walker.is_some() && routed {
                 get_screen_data().export_png(path);
@@ -1404,6 +1559,74 @@ fn draw_route(view: &View, screen: (f64, f64), remaining: &[(f64, f64)]) {
     route_line(&pixels, size, 9.0, 5.0, style::hex(style::ACCENT));
 }
 
+/// The way an offer would send him: to the restaurant, and over that from there to the client.
+fn draw_preview(view: &View, screen: (f64, f64), routes: &orders::Routes) {
+    let size = vec2(screen.0 as f32, screen.1 as f32);
+    for (points, casing, width, color, dashes) in [
+        (&routes[0], 7.0, 3.0, style::TEXT_SUBTLE, (6.0, 7.0)),
+        (&routes[1], 8.0, 4.0, style::ACCENT, (9.0, 8.0)),
+    ] {
+        let pixels: Vec<Vec2> = points.iter().map(|&p| view.pixel(p, screen)).collect();
+        ui::round_line(&pixels, size, casing, style::hex(style::SURFACE));
+        ui::dashed_line(&pixels, size, width, style::hex(color), dashes);
+    }
+}
+
+/// Over each restaurant what its order pays, or how many it has; the previewed offer's own first.
+/// One that would lie on another or on chrome is left out.
+fn draw_tags(
+    font: &label_draw::LabelFont,
+    mut offers: Vec<(places::PlaceId, Vec2, u64, bool)>,
+    chrome: &[Rect],
+) {
+    offers.sort_by_key(|&(.., shown)| !shown);
+    let mut taken = chrome.to_vec();
+    let mut done = HashSet::new();
+    for &(restaurant, at, pays, shown) in &offers {
+        if !done.insert(restaurant) {
+            continue;
+        }
+        let count = offers.iter().filter(|offer| offer.0 == restaurant).count();
+        let (label, up, rgb) = match (shown, count) {
+            (true, _) => (shop_card::price(pays), 38.0, style::ACCENT),
+            (false, 1) => (shop_card::price(pays), 34.0, style::TEXT),
+            _ => (format!("{count} orders"), 34.0, style::TEXT),
+        };
+        let w = font.measure(&label, ui::CAPTION, label_draw::Weight::SemiBold);
+        let w = (w + 14.0).ceil();
+        let x = pixel::round(at.x - w / 2.0);
+        let r = Rect::new(x, pixel::round(at.y - up), w, ui::BADGE_H);
+        if taken.iter().all(|other| !other.overlaps(&r)) {
+            ui::draw_badge(font, r, &label, rgb);
+            taken.push(r);
+        }
+    }
+}
+
+/// The ring around him at `c` while his order is made, `done` of it full.
+fn draw_waiting(c: Vec2, done: f32) {
+    const R: f32 = 19.0;
+    // `draw_arc` starts at the right and goes clockwise.
+    let ring = |width: f32, share: f32, color: u32| {
+        let inner = R - width / 2.0;
+        draw_arc(
+            c.x,
+            c.y,
+            60,
+            inner,
+            -90.0,
+            width,
+            360.0 * share,
+            style::hex(color),
+        );
+    };
+    ring(8.0, 1.0, style::SURFACE);
+    ring(5.0, 1.0, style::BAR_TRACK_TINT);
+    if done > 0.0 {
+        ring(5.0, done, style::ACCENT);
+    }
+}
+
 /// How far (world) the camera is from the `player` it now goes back to; None when he is more than
 /// a window away, too far to glide.
 fn glide_start(view: &View, player: (f64, f64), screen: (f64, f64)) -> Option<(f64, f64)> {
@@ -1429,19 +1652,13 @@ fn shifted(mut view: View, by: f64) -> View {
 const MARKER_BOX: f32 = 56.0;
 /// The nearest it comes to where its line starts, in whole pixels: clear of the player in Follow.
 const MARKER_MIN: u32 = 48;
-const GOAL_RING: f32 = ui::GOAL_RADII[0];
 
 /// Where the edge marker for a goal at screen point `goal` goes, and the unit direction it points
 /// in: on the line from `from`, the middle of the map's free part, to the goal, as far out as its box
-/// stays in the window and off `chrome`, never past the goal. None when the goal's whole mark, `r` in
-/// radius, shows or no place is free.
-fn goal_marker(
-    screen: Vec2,
-    from: Vec2,
-    goal: Vec2,
-    r: f32,
-    chrome: &[Rect],
-) -> Option<(Vec2, Vec2)> {
+/// stays in the window and off `chrome`, never past the goal. None when the goal's whole mark shows
+/// or no place is free.
+fn goal_marker(screen: Vec2, from: Vec2, goal: Vec2, chrome: &[Rect]) -> Option<(Vec2, Vec2)> {
+    let r = ui::PLACE_MARK;
     let window = Rect::new(0.0, 0.0, screen.x, screen.y);
     if ui::inset(window, r).contains(goal)
         && !chrome.iter().any(|&c| ui::inset(c, -r).contains(goal))
@@ -1464,8 +1681,8 @@ fn goal_marker(
         .map(|at| (at, direction))
 }
 
-/// The edge goal marker at `c`, pointing in direction `d`.
-fn draw_marker((c, d): (Vec2, Vec2)) {
+/// The edge goal marker at `c` with the goal's `picture`, pointing in direction `d`.
+fn draw_marker((c, d): (Vec2, Vec2), picture: Picture) {
     let surface = style::hex(style::SURFACE);
     let base = c + 6.0 * d;
     let wedge = [c + 21.0 * d, base + 10.0 * d.perp(), base - 10.0 * d.perp()];
@@ -1476,7 +1693,8 @@ fn draw_marker((c, d): (Vec2, Vec2)) {
         draw_circle(p.x, p.y, 1.5, surface);
     }
     draw_triangle(tip, left, right, style::hex(style::ACCENT));
-    ui::goal_rings(c, [11.0, 7.0, 3.0], 1.0);
+    draw_circle(c.x, c.y, 12.0, surface);
+    art::draw_picture(picture, Rect::new(c.x - 9.0, c.y - 9.0, 18.0, 18.0));
 }
 
 /// A polyline in screen pixels: a white casing `casing` wide under a `width` line in `color`,
@@ -1613,7 +1831,7 @@ mod tests {
                 let (w, h) = (300.0, if wide { 348.0 } else { 242.0 });
                 (
                     if wide { 500.0 } else { 365.0 },
-                    Rect::new(side.tab.x - 8.0 - w, 92.0, w, h),
+                    Rect::new(side.tabs[0].x - 8.0 - w, 92.0, w, h),
                 )
             }
         };
@@ -1644,11 +1862,11 @@ mod tests {
             (WIDE, false, 1.0, (262.0, 2000.0), Some((262.0, 554.0))),
             // Under the panel.
             (WIDE, false, 1.0, (700.0, 300.0), Some((496.0, 300.0))),
-            (SMALL, false, 0.0, (2000.0, 180.0), Some((452.0, 180.0))),
+            (SMALL, false, 0.0, (2000.0, 180.0), Some((400.0, 180.0))),
             (SMALL, false, 1.0, (116.0, 1000.0), Some((116.0, 314.0))),
         ] {
             let chrome = chrome(screen, debug_open, p);
-            let got = goal_marker(screen, middle(screen, p), goal.into(), GOAL_RING, &chrome);
+            let got = goal_marker(screen, middle(screen, p), goal.into(), &chrome);
             let case = format!("{goal:?} at {screen}, {p}: {got:?}, want {want:?}");
             assert_eq!(got.is_some(), want.is_some(), "{case}");
             if let (Some((at, _)), Some(want)) = (got, want) {
@@ -1656,20 +1874,16 @@ mod tests {
                 assert!(off.max_element() <= 1.01, "{case}");
             }
         }
-        // The goal's centre shows, but the bar or the window edge would cut its ring.
+        // The goal's centre shows, but the bar or the window edge would cut its mark.
         let chrome = chrome(WIDE, false, 0.0);
-        let mark = |goal, r| goal_marker(WIDE, WIDE / 2.0, goal, r, &chrome);
         for goal in [vec2(300.0, 90.0), vec2(2.0, 286.0)] {
-            assert!(mark(goal, GOAL_RING).is_some(), "a cut ring at {goal:?}");
+            let marker = goal_marker(WIDE, WIDE / 2.0, goal, &chrome);
+            assert!(marker.is_some(), "a cut mark at {goal:?}");
         }
-        // A shop's mark is larger than the ring, so it is cut where the ring still shows whole.
-        let edge = vec2(GOAL_RING + 1.0, 286.0);
-        let marked = |r| mark(edge, r).is_some();
-        assert_eq!((marked(GOAL_RING), marked(ui::SHOP_MARK)), (false, true));
         // A goal right at the centre has no direction to point in.
         let over = [Rect::new(0.0, 0.0, 800.0, 600.0)];
         let centre = WIDE / 2.0;
-        assert_eq!(goal_marker(WIDE, centre, centre, GOAL_RING, &over), None);
+        assert_eq!(goal_marker(WIDE, centre, centre, &over), None);
     }
 
     #[test]
@@ -1706,15 +1920,14 @@ mod tests {
                 for distance in [100.0, 200.0, 300.0, 600.0, 3000.0] {
                     let goal = centre + distance * Vec2::from_angle((angle as f32).to_radians());
                     let case = format!("{angle}° {distance} at {screen}, open {debug_open}, {p}");
-                    let shows = goal.cmpge(Vec2::splat(9.0)).all()
-                        && goal.cmplt(screen - 9.0).all()
+                    let shows = goal.cmpge(Vec2::splat(14.0)).all()
+                        && goal.cmplt(screen - 14.0).all()
                         && !chrome.iter().any(|r| {
-                            let (x, y) = (r.x - 9.0..r.right() + 9.0, r.y - 9.0..r.bottom() + 9.0);
+                            let (x, y) =
+                                (r.x - 14.0..r.right() + 14.0, r.y - 14.0..r.bottom() + 14.0);
                             x.contains(&goal.x) && y.contains(&goal.y)
                         });
-                    let Some((at, direction)) =
-                        goal_marker(screen, centre, goal, GOAL_RING, &chrome)
-                    else {
+                    let Some((at, direction)) = goal_marker(screen, centre, goal, &chrome) else {
                         let far = screen == WIDE && !debug_open && distance == 3000.0;
                         assert!(!far, "{case}: a far goal has a marker at 800x600");
                         continue;

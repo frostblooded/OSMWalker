@@ -1,6 +1,6 @@
 //! What the editor (`cargo run editor`) decides about the areas of `areas::AREAS`: their names,
 //! which are merged into one, the conditions and the price that open them for the player, and how
-//! much more their goals pay. `Locks` tells his start, goal picks and routes what is still closed.
+//! much more orders to them pay. `Locks` tells his start, orders and routes what is still closed.
 //! An area without a condition or a price is open from the start.
 
 use std::cell::{Cell, Ref, RefCell};
@@ -18,7 +18,7 @@ use crate::items;
 /// What must be true for an area to open. A new type is a variant here plus its arms below.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Condition {
-    /// The player has reached at least this many goals.
+    /// The player has delivered at least this many orders, called goals here and in the files.
     GoalsCompleted(u64),
 }
 
@@ -32,7 +32,7 @@ pub struct Properties {
     pub conditions: Vec<Condition>,
     /// Whole euros; 0 when it is not for sale.
     pub price: u64,
-    /// The euros for each goal in it times this: finite and above 0.
+    /// The euros for each order to a client in it times this: finite and above 0.
     pub multiplier: f64,
     /// The areas merged into this one (indices into `AREAS`): with it they are one area everywhere,
     /// with all that is set for it. They have no children themselves.
@@ -193,7 +193,7 @@ impl Condition {
     /// What it is about, as the player reads it.
     pub fn name(self) -> &'static str {
         match self {
-            Condition::GoalsCompleted(_) => "Goals completed",
+            Condition::GoalsCompleted(_) => "Orders delivered",
         }
     }
 
@@ -332,6 +332,7 @@ impl Locks {
         self.goals.get()
     }
 
+    /// He has delivered an order.
     pub fn goal_reached(&self) {
         self.goals.set(self.goals.get() + 1);
     }
@@ -440,7 +441,7 @@ impl Locks {
         Some(self.properties.name(area))
     }
 
-    /// How many times more a goal at `world` pays: 1 outside Sofia municipality.
+    /// How many times more an order to `world` pays: 1 outside Sofia municipality.
     pub fn multiplier_at(&self, world: (f64, f64)) -> f64 {
         let area = self.properties.area_at(world);
         area.map_or(1.0, |area| self.properties.get(area).multiplier)

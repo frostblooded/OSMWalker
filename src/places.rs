@@ -1,4 +1,5 @@
-//! Where the shops are; what they sell is in `items`.
+//! Where the shops and the restaurants are. What shops sell is in `items`; what is ordered at
+//! restaurants is made up in `orders`.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -9,19 +10,19 @@ use serde_json::{Value, json};
 use crate::{data_file, world_fraction, world_lat_lon};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ShopId(pub u64);
+pub struct PlaceId(pub u64);
 
-/// All shops, in the order they were made.
-pub type Shops = BTreeMap<ShopId, Shop>;
+/// All shops or all restaurants, in the order they were made.
+pub type Places = BTreeMap<PlaceId, Place>;
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Shop {
+pub struct Place {
     /// Latitude and longitude, as in the file, so a save gives the same digits; None until it is
     /// placed on the map.
     pub position: Option<(f64, f64)>,
 }
 
-impl Shop {
+impl Place {
     /// Places it at a world fraction, at most as far north or south as a file may have it.
     pub fn place(&mut self, world: (f64, f64)) {
         let (lat, lon) = world_lat_lon(world);
@@ -34,41 +35,57 @@ impl Shop {
     }
 }
 
-/// `OSM_WALKER_SHOPS` names another file, for tests and screenshots.
-pub fn path() -> PathBuf {
-    data_file::path("OSM_WALKER_SHOPS", "shops/properties.json")
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaceKind {
+    Shop,
+    Restaurant,
 }
 
-/// Adds a shop that is not placed yet.
-pub fn add(shops: &mut Shops) -> ShopId {
-    let highest = shops.last_key_value().map(|(id, _)| id.0);
-    let id = ShopId(data_file::new_id(highest));
-    shops.insert(id, Shop::default());
+impl PlaceKind {
+    /// In the order of `[Places; 2]`, which holds both.
+    pub const ALL: [PlaceKind; 2] = [PlaceKind::Shop, PlaceKind::Restaurant];
+
+    /// `OSM_WALKER_SHOPS` and `OSM_WALKER_RESTAURANTS` name other files, for tests and screenshots.
+    pub fn path(self) -> PathBuf {
+        match self {
+            PlaceKind::Shop => data_file::path("OSM_WALKER_SHOPS", "shops/properties.json"),
+            PlaceKind::Restaurant => {
+                data_file::path("OSM_WALKER_RESTAURANTS", "restaurants/properties.json")
+            }
+        }
+    }
+}
+
+/// Adds a place that is not placed yet.
+pub fn add(places: &mut Places) -> PlaceId {
+    let highest = places.last_key_value().map(|(id, _)| id.0);
+    let id = PlaceId(data_file::new_id(highest));
+    places.insert(id, Place::default());
     id
 }
 
-pub fn load(path: &Path) -> Result<Shops, String> {
+pub fn load(path: &Path) -> Result<Places, String> {
     let file = data_file::load(path)?;
     let read = |(key, json): (&String, &Value)| {
-        read(key, json).ok_or_else(|| format!("bad shop {key}: {json}"))
+        read(key, json).ok_or_else(|| format!("bad place {key}: {json}"))
     };
     file.iter().map(read).collect()
 }
 
 /// None for anything this version does not know, which the next save would drop.
-fn read(key: &str, json: &Value) -> Option<(ShopId, Shop)> {
-    let mut shop = Shop::default();
+fn read(key: &str, json: &Value) -> Option<(PlaceId, Place)> {
+    let mut place = Place::default();
     for (property, value) in json.as_object()? {
         match property.as_str() {
-            "position" => shop.position = Some(data_file::parse_lat_lon(value)?),
+            "position" => place.position = Some(data_file::parse_lat_lon(value)?),
             _ => return None,
         }
     }
-    Some((ShopId(data_file::parse_id(key)?), shop))
+    Some((PlaceId(data_file::parse_id(key)?), place))
 }
 
-pub fn save(path: &Path, shops: &Shops) -> io::Result<()> {
-    let json = shops.iter().map(|(id, Shop { position })| {
+pub fn save(path: &Path, places: &Places) -> io::Result<()> {
+    let json = places.iter().map(|(id, Place { position })| {
         let json = position.map_or(json!({}), |(lat, lon)| json!({ "position": [lat, lon] }));
         (id.0.to_string(), json)
     });
@@ -87,8 +104,8 @@ mod tests {
     fn shops_survive_a_save_and_load_with_the_same_bytes() {
         let folder = temp("shops-folder");
         let path = folder.join("properties.json");
-        assert_eq!(load(&path), Ok(Shops::new()));
-        let mut shops = Shops::new();
+        assert_eq!(load(&path), Ok(Places::new()));
+        let mut shops = Places::new();
         let placed = add(&mut shops);
         let new = add(&mut shops);
         assert!(new > placed);
@@ -112,7 +129,7 @@ mod tests {
     #[test]
     fn a_shop_placed_at_the_edge_of_the_map_loads_again() {
         let path = temp("edge-shops");
-        let mut shops = Shops::new();
+        let mut shops = Places::new();
         for world in [(0.0, 0.0), (1.0, 1.0)] {
             let id = add(&mut shops);
             shops.get_mut(&id).unwrap().place(world);

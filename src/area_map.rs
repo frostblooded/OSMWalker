@@ -655,7 +655,7 @@ fn crosses(a: (f64, f64), b: (f64, f64), min: (f64, f64), max: (f64, f64)) -> bo
     from <= to
 }
 
-/// The card at the mouse: the area's name, what its goals pay when that is not the usual, and what
+/// The card at the mouse: the area's name, what orders to it pay when that is not the usual, and what
 /// opens it, as much as fits in half the height of `screen`, inside `screen` and off `avoid`.
 /// `area` is the `AREAS` index of a top area.
 pub fn draw_card(
@@ -669,7 +669,7 @@ pub fn draw_card(
     let name = properties.name(area);
     let list = rows(properties.get(area));
     let multiplier = properties.get(area).multiplier;
-    let pays = (multiplier != 1.0).then(|| format!("Goals pay ×{multiplier}"));
+    let pays = (multiplier != 1.0).then(|| format!("Orders pay ×{multiplier}"));
     let below = if pays.is_some() { 20.0 } else { 0.0 };
     let max = ((screen.y / 2.0 - 68.0 - below) / 20.0) as usize;
     let max = max.max(1);

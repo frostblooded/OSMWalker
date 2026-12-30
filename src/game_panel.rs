@@ -1,22 +1,26 @@
-//! The player's bar, top left, shown once he has spawned: a coin and the money, the goal ("near" or
-//! "in", its name, the route's distance and time left, and his face on the way there), the Follow
+//! The player's bar, top left, shown once he has spawned: a coin and the money, what he is doing (the
+//! time left to pick an order; or where he goes, "near" or "in", its name, the route's distance and
+//! time left, and his face on the way to the restaurant and from there to the client), the Follow
 //! and Path toggles and the button that opens the Esc menu; a warning sign after the money while
-//! the last save has failed. On an arrival it opens to 72 px for about a second and says what he
+//! the last save has failed. On a delivery it opens to 72 px for about a second and says what he
 //! earned and how much more its area pays, or at a shop what he received. It keeps clear of the
 //! open side panel's place, so it never moves. Drawn by hand with the label font (Cyrillic street
 //! names). The settings are saved to `settings.json` in the working directory whenever they change.
 
 use macroquad::prelude::*;
+use osm_walker::orders::{Orders, Stage};
 use osm_walker::style::{self, hex, rgba};
-use osm_walker::walker::{GoalKind, Walker, distance_text, time_text};
+use osm_walker::walker::{GoalName, Trip, Walker, distance_text, time_text};
 use serde_json::Value;
 
+use crate::art::{self, Picture};
 use crate::face::{self, Emotion, Pose};
 use crate::label_draw::{LabelFont, Weight};
+use crate::order_card::{seconds, time_bar, word};
 use crate::ui::{
     self, BODY, ButtonKind, Face, Icon, Look, MARGIN, Measure, TITLE, Tip, ease_out, lerp,
 };
-use crate::{art, pixel, side_panel};
+use crate::{pixel, side_panel};
 
 const SETTINGS_PATH: &str = "settings.json";
 const MAX_W: f32 = 540.0;
@@ -32,15 +36,16 @@ const MONEY_X: f32 = 36.0;
 const BUTTON: Vec2 = vec2(32.0, 31.0);
 /// Where he is on the way to the goal: the radius of the white circle around him.
 const WAY_MARK: f32 = 10.0;
-const NO_GOAL: &str = "No goal";
-const THINKING: &str = "Thinking about next goal…";
-/// Where the longer one doesn't fit.
-const THINKING_SHORT: &str = "Thinking…";
+/// From the end of the way back to the middle of the client's picture.
+const CLIENT_X: f32 = 9.0;
+/// With no orders; the second one where the first doesn't fit.
+const WAITING: [&str; 2] = ["Waiting for orders…", "Waiting…"];
+const NO_RESTAURANTS: [&str; 2] = ["No restaurants here yet", "No restaurants"];
 const FINDING: &str = "Finding route…";
-const ARRIVED: &str = "Arrived";
+const ARRIVED: &str = "Delivered!";
 /// Where the text after the check mark starts.
 const ARRIVED_X: f32 = 33.0;
-/// Between "×1.5" and what the goal paid.
+/// Between "×1.5" and what the order paid.
 const TIMES_GAP: f32 = 8.0;
 pub const SAVE_FAILED: &str = "Could not save";
 /// How far the warning sign pushes the goal right.
@@ -99,35 +104,98 @@ pub fn settings_json(settings: Settings) -> String {
     format!("{json:#}\n")
 }
 
+/// What stands at the right of the goal's row.
 #[derive(Clone, Debug, Default, PartialEq)]
+pub enum Figures {
+    #[default]
+    None,
+    /// The route is being searched.
+    Finding,
+    /// The distance and time left.
+    Route(String, String),
+    /// What happens when the time is over, and the time.
+    Countdown(&'static str, String),
+}
+
+impl Figures {
+    /// The two texts and which of them is strong.
+    fn texts(&self) -> [(&str, bool); 2] {
+        match self {
+            Figures::None => [("", false); 2],
+            Figures::Finding => [("", false), (FINDING, false)],
+            Figures::Route(distance, time) => [(distance, true), (time, false)],
+            Figures::Countdown(what, time) => [(what, false), (time, true)],
+        }
+    }
+}
+
+/// What the line under the goal's name shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Way {
+    #[default]
+    Empty,
+    /// The seconds left to pick an order.
+    Pick(f64),
+    /// The share of the way to a shop behind him, 0 to 1.
+    Shop(f64),
+    /// The same of the way to the restaurant, which is in the middle, and on to the client.
+    Order(f64),
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct PanelText {
     /// How the goal's name relates to it: "near", "in", or empty when it is the goal's own.
     pub word: &'static str,
-    /// The goal's street, place or lat/lon; `None` with no goal.
-    pub goal: Option<String>,
-    /// He has no goal yet and is choosing one.
-    pub thinking: bool,
-    /// The distance and time left; `None` while searching (or with no goal).
-    pub route: Option<(String, String)>,
-    /// The share of the way behind him, 0 to 1.
-    pub progress: f64,
+    /// The street, place or lat/lon he goes to, or what he does; with no orders why, long and short.
+    pub goal: Result<String, [&'static str; 2]>,
+    pub figures: Figures,
+    pub way: Way,
 }
 
-/// `searching`: the search for his next goal is not over.
-pub fn text(walker: &Walker, searching: bool) -> PanelText {
-    let goal = walker.goal_name();
-    PanelText {
-        word: match goal.map(|g| g.kind) {
-            None | Some(GoalKind::At) => "",
-            Some(GoalKind::Near) => "near",
-            Some(GoalKind::In) => "in",
+pub fn text(walker: &Walker, orders: &Orders, has_restaurant: bool) -> PanelText {
+    let doing = |goal: &str, what, left: f64, way| PanelText {
+        word: "",
+        goal: Ok(goal.to_string()),
+        figures: Figures::Countdown(what, seconds(left)),
+        way,
+    };
+    let route = |name: Option<&GoalName>, way| PanelText {
+        word: name.map_or("", |name| word(name.kind)),
+        goal: Ok(name.map_or_else(String::new, |name| name.name.clone())),
+        figures: walker.remaining_m().map_or(Figures::Finding, |m| {
+            Figures::Route(distance_text(m), format!(" · {}", time_text(m)))
+        }),
+        way,
+    };
+    let order = |before| {
+        let node = orders.target().expect("he is on the way");
+        route(
+            orders.name(node),
+            Way::Order(before + walker.progress() / 2.0),
+        )
+    };
+    match &orders.stage {
+        Stage::Choosing { left, .. } => {
+            doing("Pick an order", "Auto-pick in ", *left, Way::Pick(*left))
+        }
+        _ if walker.trip() == Trip::Going => {
+            route(walker.goal_name(), Way::Shop(walker.progress()))
+        }
+        Stage::Waiting { .. } => PanelText {
+            word: "",
+            goal: Err(if has_restaurant {
+                WAITING
+            } else {
+                NO_RESTAURANTS
+            }),
+            figures: Figures::None,
+            way: Way::Empty,
         },
-        goal: goal.map(|g| g.name.clone()),
-        thinking: searching && goal.is_none(),
-        route: walker
-            .remaining_m()
-            .map(|m| (distance_text(m), format!(" · {}", time_text(m)))),
-        progress: walker.progress(),
+        Stage::Fetching(_) => order(0.0),
+        Stage::Cooking { left, .. } => {
+            doing("Making the order", "Ready in ", *left, Way::Order(0.5))
+        }
+        Stage::Delivering(_) => order(0.5),
     }
 }
 
@@ -170,6 +238,14 @@ fn money_text(money: u64) -> String {
     format!("{money} €")
 }
 
+fn weight(strong: bool) -> Weight {
+    if strong {
+        Weight::SemiBold
+    } else {
+        Weight::Regular
+    }
+}
+
 /// How far the word before the name pushes it right.
 fn word_width(word: &str, measure: Measure) -> f32 {
     if word.is_empty() {
@@ -201,11 +277,17 @@ fn layout(
         let figures_w = |distance: &str, time: &str| {
             measure(distance, BODY, Weight::SemiBold) + measure(time, BODY, Weight::Regular)
         };
-        let actual = match &t.route {
-            Some((distance, time)) => figures_w(distance, time),
-            None => measure(FINDING, BODY, Weight::Regular),
+        let actual = t
+            .figures
+            .texts()
+            .map(|(s, strong)| measure(s, BODY, weight(strong)));
+        let actual = actual[0] + actual[1];
+        // Kept free, so that the name never moves as he walks; a countdown leaves it more.
+        let kept = match t.figures {
+            Figures::Countdown(what, _) => figures_w("10 s", what),
+            _ => figures_w("00.00 km", " · 00 min"),
         };
-        let figures = 12.0 + figures_w("00.00 km", " · 00 min").max(actual).ceil();
+        let figures = 12.0 + kept.max(actual).ceil();
         let beside = if two_rows { 0.0 } else { figures };
         let name_w = right - left - word_width(t.word, measure) - beside;
         let full = t.goal.as_deref().unwrap_or_default();
@@ -233,19 +315,19 @@ fn layout(
     }
 }
 
-/// What reaching a goal brought him.
+/// What an order or a trip to a shop brought him.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Arrived {
     /// Euros it paid, `multiplier` times the usual.
-    Goal { earned: u64, multiplier: f64 },
-    /// `received` items from his cart; a goal now pays `per_goal` euros.
-    Shop { received: usize, per_goal: u64 },
+    Client { earned: u64, multiplier: f64 },
+    /// `received` items from his cart; an order of 1 km now pays `per_km` euros.
+    Shop { received: usize, per_km: u64 },
 }
 
-/// "×1.5" before `gain`, what a goal paid, in a row `w` wide: none for the usual pay, and where it
+/// "×1.5" before `gain`, what an order paid, in a row `w` wide: none for the usual pay, and where it
 /// has no room.
 fn times(arrived: Arrived, gain: &str, w: f32, measure: Measure) -> Option<String> {
-    let Arrived::Goal { multiplier, .. } = arrived else {
+    let Arrived::Client { multiplier, .. } = arrived else {
         return None;
     };
     let times = format!("×{multiplier}");
@@ -258,28 +340,28 @@ fn times(arrived: Arrived, gain: &str, w: f32, measure: Measure) -> Option<Strin
 /// The opened bar's second row, `w` wide: what happened, then at the right the euros (empty for none)
 /// and their type size.
 fn arrival_row(arrived: Arrived, w: f32, measure: Measure) -> (String, String, u16) {
-    let (received, per_goal) = match arrived {
-        Arrived::Goal { earned, .. } => {
+    let (received, per_km) = match arrived {
+        Arrived::Client { earned, .. } => {
             return (ARRIVED.to_string(), format!("+{earned} €"), TITLE);
         }
         Arrived::Shop { received: 0, .. } => {
             return ("Nothing to pick up".to_string(), String::new(), BODY);
         }
-        Arrived::Shop { received, per_goal } => (received, per_goal),
+        Arrived::Shop { received, per_km } => (received, per_km),
     };
     let items = match received {
         1 => "1 item".to_string(),
         n => format!("{n} items"),
     };
     let left = format!("{items} received");
-    let money = money_text(per_goal);
+    let money = money_text(per_km);
     let fits = |left: &str, gain: &str| {
         let texts = measure(left, BODY, Weight::SemiBold) + measure(gain, BODY, Weight::Bold);
         ARRIVED_X + texts + 12.0 <= w
     };
-    let per_goal = format!("{money} per goal");
-    if fits(&left, &per_goal) {
-        (left, per_goal, BODY)
+    let per_km = format!("1 km pays {money}");
+    if fits(&left, &per_km) {
+        (left, per_km, BODY)
     } else if fits(&left, &money) {
         (left, money, BODY)
     } else {
@@ -349,7 +431,7 @@ impl GamePanel {
             text,
             arrived,
             rolls: match arrived {
-                Arrived::Goal { earned, .. } => earned,
+                Arrived::Client { earned, .. } => earned,
                 Arrived::Shop { .. } => 0,
             },
         });
@@ -494,7 +576,7 @@ fn tip_at(l: &BarLayout, t: &PanelText, settings: Settings, mouse: Vec2) -> Opti
     }
     let g = l.goal.filter(|g| g.cut)?;
     let column = Rect::new(g.left, l.bar.y, g.right - g.left, REST_H);
-    let name = t.goal.as_deref().filter(|_| column.contains(mouse))?;
+    let name = t.goal.as_deref().ok().filter(|_| column.contains(mouse))?;
     Some(tip(column.center().x, name))
 }
 
@@ -543,13 +625,73 @@ fn draw_money(font: &LabelFont, bar: Rect, (money, earned): (u64, u64), rolled: 
     ui::text_on(font, "€", euro_x, line, look(ink(style::TEXT_SUBTLE)));
 }
 
-/// What stands in the place of the goal's name, `w` wide.
-fn no_goal(thinking: bool, w: f32, measure: Measure) -> &'static str {
-    match thinking {
-        false => NO_GOAL,
-        true if measure(THINKING, BODY, Weight::Regular) <= w => THINKING,
-        true => THINKING_SHORT,
+/// The first of `texts` if it fits in `w`, else the second.
+fn fitting([long, short]: [&'static str; 2], w: f32, measure: Measure) -> &'static str {
+    if measure(long, BODY, Weight::Regular) <= w {
+        long
+    } else {
+        short
     }
+}
+
+/// The way: a line with where he is on it, what it leads to and how far he got, all of it once
+/// `held` on an arrival.
+fn draw_way(l: &BarLayout, g: GoalColumn, way: Way, held: bool, (open, pose): (f32, Pose)) {
+    let r = Rect::new(g.left, l.bar.y + 34.0, g.right - g.left, 6.0);
+    let cy = r.center().y;
+    let end = r.right() - CLIENT_X;
+    let middle = pixel::round(r.center().x);
+    let (nearest, farthest) = (r.x + WAY_MARK, r.right() - WAY_MARK);
+    let done = if held { 1.0 } else { 0.0 };
+    // Where the line is filled to, and where his face is.
+    let (filled, at) = match way {
+        Way::Empty => (r.w * done, None),
+        Way::Pick(left) if !held => return time_bar(r, left),
+        Way::Pick(_) => (r.w, None),
+        Way::Shop(share) => {
+            let x = r.w * (share as f32).max(done);
+            (x, Some((r.x + x).clamp(nearest, farthest)))
+        }
+        Way::Order(share) => {
+            let share = (share as f32).max(done);
+            let gap = WAY_MARK + 8.0;
+            let x = if share < 0.5 {
+                lerp_to(nearest, middle - gap, share * 2.0)
+            } else if share == 0.5 {
+                middle
+            } else {
+                lerp_to(middle + gap, end - gap, share * 2.0 - 1.0)
+            };
+            (if held { r.w } else { x - r.x }, Some(x))
+        }
+    };
+    let track = lerp(hex(style::BAR_TRACK), hex(style::BAR_TRACK_TINT), open);
+    ui::rounded_rect(r, 3.0, track);
+    if filled > 0.0 {
+        ui::rounded_rect(Rect { w: filled, ..r }, 3.0, hex(style::ACCENT));
+    }
+    let back = lerp(hex(style::SURFACE), hex(style::ACCENT_TINT), open);
+    match way {
+        Way::Order(_) => {
+            for (picture, x) in [
+                (Picture::RestaurantMini, middle),
+                (Picture::ClientMini, end),
+            ] {
+                draw_circle(x, cy, WAY_MARK, back);
+                art::draw_picture(picture, Rect::new(x - 8.0, cy - 8.0, 16.0, 16.0));
+            }
+        }
+        Way::Shop(_) => ui::goal_rings(vec2(g.right - 5.0, cy), [5.0, 5.0, 2.0], 1.0),
+        Way::Empty | Way::Pick(_) => {}
+    }
+    if let Some(x) = at.filter(|_| !held) {
+        draw_circle(x, cy, WAY_MARK, hex(style::SURFACE));
+        face::draw(pose, vec2(x, cy), 18.0, 1.0);
+    }
+}
+
+fn lerp_to(from: f32, to: f32, share: f32) -> f32 {
+    from + (to - from) * share
 }
 
 /// The divider, the goal's name, figures and progress, and on an arrival, while `held`, what it
@@ -568,25 +710,7 @@ fn draw_goal(
     let hairline = hex(style::HAIRLINE);
     draw_rectangle(line.x, line.y, pixel::hairline(), line.h, hairline);
 
-    let done = if held { 1.0 } else { t.progress as f32 };
-    let way = Rect::new(g.left, y + 34.0, g.right - g.left, 6.0);
-    let track = lerp(hex(style::BAR_TRACK), hex(style::BAR_TRACK_TINT), open);
-    ui::rounded_rect(way, 3.0, track);
-    if done > 0.0 {
-        let behind = Rect {
-            w: way.w * done,
-            ..way
-        };
-        ui::rounded_rect(behind, 3.0, hex(style::ACCENT));
-    }
-    let cy = way.center().y;
-    ui::goal_rings(vec2(g.right - 5.0, cy), [5.0, 5.0, 2.0], 1.0);
-    let (nearest, farthest) = (g.left + WAY_MARK, g.right - WAY_MARK);
-    let c = vec2((g.left + way.w * done).clamp(nearest, farthest), cy);
-    if !held {
-        draw_circle(c.x, c.y, WAY_MARK, hex(style::SURFACE));
-        face::draw(pose, c, 18.0, 1.0);
-    }
+    draw_way(l, g, t.way, held, (open, pose));
 
     // Draws `s` ending at `right`; returns where it starts.
     let ending = |s: &str, right: f32, line: f32, look: Look| {
@@ -594,10 +718,13 @@ fn draw_goal(
         ui::text_on(font, s, x, line, look);
         x
     };
-    let Some(name) = &t.goal else {
-        let text = no_goal(t.thinking, g.right - g.left, &font.measurer());
-        ui::text_on(font, text, g.left, first, ui::body(style::TEXT_MUTED));
-        return;
+    let name = match &t.goal {
+        Ok(name) => name,
+        Err(why) => {
+            let text = fitting(*why, g.right - g.left, &font.measurer());
+            ui::text_on(font, text, g.left, first, ui::body(style::TEXT_MUTED));
+            return;
+        }
     };
     let subtle = ui::body(style::TEXT_SUBTLE);
     ui::text_on(font, t.word, g.left, first, subtle);
@@ -612,7 +739,7 @@ fn draw_goal(
     if let Some(arrived) = arrived.filter(|_| reward > 0.0) {
         let c = vec2(g.left + 13.0, y + 57.0);
         let felt = match arrived {
-            Arrived::Goal { .. } => Emotion::Happy,
+            Arrived::Client { .. } => Emotion::Happy,
             Arrived::Shop { received: 0, .. } => Emotion::Calm,
             Arrived::Shop { .. } => Emotion::Proud,
         };
@@ -632,11 +759,14 @@ fn draw_goal(
         return;
     }
     let line = if l.two_rows { second } else { first };
-    if let Some((distance, time)) = &t.route {
-        let time_x = ending(time, g.right, line, subtle);
-        ending(distance, time_x, line, ui::strong(style::TEXT));
-    } else {
-        ending(FINDING, g.right, line, ui::body(style::TEXT_MUTED));
+    let mut right = g.right;
+    for (text, strong) in t.figures.texts().into_iter().rev() {
+        let look = match (strong, &t.figures) {
+            (true, _) => ui::strong(style::TEXT),
+            (_, Figures::Finding) => ui::body(style::TEXT_MUTED),
+            _ => subtle,
+        };
+        right = ending(text, right, line, look);
     }
 }
 
@@ -666,10 +796,11 @@ fn draw_button(r: Rect, icon: Icon, face: Face, mouse: Vec2) {
 mod tests {
     use super::*;
     use crate::ui::{corners, tests::noto_measure};
-    use osm_walker::cell::{Cell, RoadClass, Way, node_id};
+    use osm_walker::cell::{Cell, RoadClass, Way as Street, node_id};
     use osm_walker::graph::{StreetGraph, distance_m, node_world};
+    use osm_walker::orders::Order;
     use osm_walker::pathfind::CellState;
-    use osm_walker::walker::State;
+    use osm_walker::places::{PlaceId, Places};
 
     fn settings(show_path: bool, camera: Camera) -> Settings {
         Settings { show_path, camera }
@@ -725,10 +856,18 @@ mod tests {
     fn walking(word: &'static str, name: &str) -> PanelText {
         PanelText {
             word,
-            goal: Some(name.to_string()),
-            route: Some(("1.07 km".to_string(), " · 2 min".to_string())),
-            progress: 0.5,
-            thinking: false,
+            goal: Ok(name.to_string()),
+            figures: Figures::Route("1.07 km".to_string(), " · 2 min".to_string()),
+            way: Way::Order(0.25),
+        }
+    }
+
+    fn waiting() -> PanelText {
+        PanelText {
+            word: "",
+            goal: Err(WAITING),
+            figures: Figures::None,
+            way: Way::Empty,
         }
     }
 
@@ -807,7 +946,7 @@ mod tests {
                     assert!(!ui::inset(rect, -7.9).overlaps(&r), "{width}, {p}: {r:?}");
                 }
             }
-            let none = PanelText::default();
+            let none = waiting();
             for t in [walking("near", LONG), walking("", "ул. А"), none] {
                 for money in [0, 12345] {
                     for save_failed in [false, true] {
@@ -867,7 +1006,7 @@ mod tests {
         }
         // Longer figures than their slot take the name's room instead of running into it.
         let mut far = walking("near", LONG);
-        far.route = Some(("1234.56 km".to_string(), " · 2058 min".to_string()));
+        far.figures = Figures::Route("1234.56 km".to_string(), " · 2058 min".to_string());
         assert!(at(&far, on_name).0.name_w < at(&walking("near", LONG), on_name).0.name_w);
     }
 
@@ -925,7 +1064,7 @@ mod tests {
                     pill: pill(screen),
                     bar,
                     attribution: c.attribution,
-                    right: side_panel::layout(screen, 0.0).tab.x - 8.0,
+                    right: side_panel::layout(screen, 0.0).tabs[0].x - 8.0,
                 },
             );
             for debug in [pill(screen), window] {
@@ -991,7 +1130,7 @@ mod tests {
         assert!(!panel.is_mouse_over(follow) && !panel.is_on_menu_button(menu));
     }
 
-    const PAID: Arrived = Arrived::Goal {
+    const PAID: Arrived = Arrived::Client {
         earned: 10,
         multiplier: 1.0,
     };
@@ -1030,18 +1169,15 @@ mod tests {
     }
 
     #[test]
-    fn thinking_is_short_only_where_the_longer_text_does_not_fit() {
+    fn waiting_is_short_only_where_the_longer_text_does_not_fit() {
         let text = |width, money, save_failed| {
-            let (t, rect) = (PanelText::default(), place(vec2(width, 600.0)));
+            let (t, rect) = (waiting(), place(vec2(width, 600.0)));
             let l = layout(rect, money, save_failed, &t, 0.0, &noto_measure);
             let goal = l.goal.expect("a goal column");
-            no_goal(true, goal.right - goal.left, &noto_measure)
+            fitting(WAITING, goal.right - goal.left, &noto_measure)
         };
-        assert_eq!(text(800.0, 12345, true), THINKING);
-        for (money, save_failed) in [(12345, false), (40, true), (12345, true)] {
-            assert_eq!(text(480.0, money, save_failed), THINKING_SHORT);
-        }
-        assert_eq!(no_goal(false, 300.0, &noto_measure), NO_GOAL);
+        assert_eq!(text(800.0, 12345, true), WAITING[0]);
+        assert_eq!(text(480.0, 12345, true), WAITING[1]);
     }
 
     #[test]
@@ -1052,18 +1188,18 @@ mod tests {
         };
         let shop = |received| Arrived::Shop {
             received,
-            per_goal: 36,
+            per_km: 36,
         };
-        let goal = |multiplier| Arrived::Goal {
+        let goal = |multiplier| Arrived::Client {
             earned: 18,
             multiplier,
         };
-        assert_eq!(row(goal(1.5), 300.0), "Arrived|+18 €");
+        assert_eq!(row(goal(1.5), 300.0), "Delivered!|+18 €");
         let times = |multiplier, w| times(goal(multiplier), "+18 €", w, &noto_measure);
         assert_eq!(times(1.5, 300.0).as_deref(), Some("×1.5"));
-        assert_eq!((times(1.0, 300.0), times(1.5, 148.0)), (None, None));
-        assert_eq!(row(shop(2), 300.0), "2 items received|36 € per goal");
-        assert_eq!(row(shop(1), 300.0), "1 item received|36 € per goal");
+        assert_eq!((times(1.0, 300.0), times(1.5, 158.0)), (None, None));
+        assert_eq!(row(shop(2), 300.0), "2 items received|1 km pays 36 €");
+        assert_eq!(row(shop(1), 300.0), "1 item received|1 km pays 36 €");
         assert_eq!(row(shop(0), 300.0), "Nothing to pick up|");
         assert_eq!(row(shop(2), 200.0), "2 items received|36 €");
         // As narrow as the goal is at 480x360.
@@ -1084,7 +1220,7 @@ mod tests {
         assert_eq!(arrived, PAID);
         let shop = Arrived::Shop {
             received: 2,
-            per_goal: 36,
+            per_km: 36,
         };
         panel.arrive(9.0, t, shop);
         assert_eq!(rolls(&panel), 0);
@@ -1113,8 +1249,8 @@ mod tests {
     }
 
     #[test]
-    fn text_with_no_goal_while_searching_and_walking() {
-        // Outside Sofia municipality, where a goal can have no name.
+    fn the_text_says_what_he_does() {
+        // Outside Sofia municipality, so the client has no name.
         let tile = osm_walker::TileId {
             z: 14,
             x: 9353,
@@ -1122,69 +1258,77 @@ mod tests {
         };
         let at = |x: i64, y: i64| node_id(tile.x as i64 * 4096 + x, tile.y as i64 * 4096 + y);
         let (a, b, c) = (at(100, 100), at(4000, 100), at(4000, 2000));
+        let way = |name: &str, nodes| Street {
+            name: name.to_string(),
+            level: 0,
+            class: RoadClass::Minor,
+            nodes,
+        };
         let mut graph = StreetGraph::default();
         graph.add_cell(Cell {
             places: Vec::new(),
             tile,
-            ways: vec![
-                Way {
-                    name: "бул. Витоша".to_string(),
-                    level: 0,
-                    class: RoadClass::Major,
-                    nodes: vec![a, b],
-                },
-                Way {
-                    name: String::new(),
-                    level: 0,
-                    class: RoadClass::Minor,
-                    nodes: vec![b, c],
-                },
-            ],
+            ways: vec![way("бул. Витоша", vec![a, b]), way("", vec![b, c])],
         });
         let state = |_| CellState::InGraph;
+        let order = Order {
+            restaurant: PlaceId(1),
+            pickup: b,
+            client: c,
+            paid_m: 800.0,
+            to_pickup_m: 1700.0,
+        };
+        let shown = |stage: Stage, walker: &Walker| {
+            let mut orders = Orders::new(Some(stage), || 0);
+            let world = (&graph, walker, &Places::new());
+            orders.step(world, state, 0.0, |_| 1);
+            text(walker, &orders, true)
+        };
         let mut walker = Walker::new(a);
-        let mut want = PanelText::default();
-        assert_eq!(text(&walker, false), want);
-        want.thinking = true;
-        assert_eq!(text(&walker, true), want);
-        want.thinking = false;
+        let waits = Orders::new(None, || 0);
+        assert_eq!(text(&walker, &waits, true), waiting());
+        assert_eq!(text(&walker, &waits, false).goal, Err(NO_RESTAURANTS));
 
+        let choosing = Stage::Choosing {
+            offers: vec![order.clone(); 3],
+            left: 7.4,
+        };
+        let t = shown(choosing, &walker);
+        let left = Figures::Countdown("Auto-pick in ", "8 s".to_string());
+        assert_eq!((t.goal, t.figures), (Ok("Pick an order".to_string()), left));
+        assert_eq!(t.way, Way::Pick(7.4));
+
+        let mut want = PanelText {
+            word: "",
+            goal: Ok("бул. Витоша".to_string()),
+            figures: Figures::Finding,
+            way: Way::Order(0.0),
+        };
         walker.update(&graph, state, 0.0, |_, _| Some(b));
-        want.goal = Some("бул. Витоша".to_string());
-        assert_eq!(text(&walker, true), want);
-
+        assert_eq!(shown(Stage::Fetching(order.clone()), &walker), want);
         walker.update(&graph, state, 0.0, |_, _| None);
         let m = distance_m(node_world(a), node_world(b));
-        assert!((1500.0..2100.0).contains(&m), "{m}");
-        want.route = Some((distance_text(m), " · 4 min".to_string()));
-        assert_eq!(text(&walker, true), want);
+        want.figures = Figures::Route(distance_text(m), " · 4 min".to_string());
+        assert_eq!(shown(Stage::Fetching(order.clone()), &walker), want);
 
-        // The word says how the name relates to the goal; the name stays bare.
-        for (kind, word) in [
-            (GoalKind::At, ""),
-            (GoalKind::Near, "near"),
-            (GoalKind::In, "in"),
-        ] {
-            let State::Walking { goal, .. } = &mut walker.state else {
-                panic!("not walking");
-            };
-            goal.name.kind = kind;
-            want.word = word;
-            assert_eq!(text(&walker, true), want);
-        }
+        let cooking = Stage::Cooking {
+            order: order.clone(),
+            left: 12.0,
+            of: 20.0,
+        };
+        let t = shown(cooking, &walker);
+        assert_eq!(t.figures.texts(), [("Ready in ", false), ("12 s", true)]);
+        assert_eq!(t.way, Way::Order(0.5));
 
-        // A goal with no street, area or place name shows its coordinates.
+        // The client has no street, area or place name, so his coordinates show.
         let mut walker = Walker::new(b);
         walker.update(&graph, state, 0.0, |_, _| Some(c));
-        let PanelText { word, goal, .. } = text(&walker, true);
-        let goal = goal.unwrap();
-        assert_eq!(word, "");
+        let t = shown(Stage::Delivering(order), &walker);
+        assert_eq!((t.word, t.way), ("", Way::Order(0.5)));
+        let goal = t.goal.unwrap();
         assert!(
-            goal.contains(", ")
-                && goal
-                    .split(", ")
-                    .all(|n| n.split('.').nth(1).map(str::len) == Some(5)),
-            "{goal}"
+            goal.split(", ")
+                .all(|n| n.split('.').nth(1).unwrap().len() == 5)
         );
     }
 }

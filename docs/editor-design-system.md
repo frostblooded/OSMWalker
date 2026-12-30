@@ -27,7 +27,7 @@ The look and parts of the editor (`cargo run editor`, `src/editor.rs`; the panel
 | Nothing selected | "Click an area", Body `TEXT_SUBTLE` |
 | One selected | Its Name row in the title's place, 8 under it its properties: Unlock price, Multiplier, Conditions, Children |
 | Several selected | "3 areas" (Title SemiBold) and a close icon button "Clear selection", then the properties of all of them |
-| Mode Shops | The Shops and Items arrays, 12 apart |
+| Mode Shops | The Shops, Restaurants and Items arrays, 12 apart |
 | Mode OSM | The switches "POI Icons", "POI Names" and "POI Dots", 4 apart. Icons show from z16, dots from z17, names from z17 (z18 without an icon); hospitals, museums, places of worship and stations one zoom earlier for icons and names. Park names, which include some ruins and playgrounds, always show |
 | After a save | "Saved", Caption `TEXT_SUBTLE` |
 | Save failed | "Could not save", Body SemiBold, and a Secondary Retry button on the right |
@@ -59,11 +59,11 @@ The look and parts of the editor (`cargo run editor`, `src/editor.rs`; the panel
 
 **Condition** (an array element). The type's name (Body `TEXT`, cut with "…") and its values as number fields, 52 wide, right-aligned.
 
-**Shop** (an array element). The name of the area it stands in, "Outside the areas" or "No position", a pin icon button "Set position" and the close icon button. Pressed, the pin button is armed and the row says "Click on the map"; the next click there sets the position. Panning keeps it armed; Esc or the pin cancels. A new shop starts armed.
+**Shop** and **restaurant** (array elements). The name of the area it stands in, "Outside the areas" or "No position", a pin icon button "Set position" and the close icon button. Pressed, the pin button is armed and the row says "Click on the map"; the next click there sets the position. Panning keeps it armed; Esc or the pin cancels. A new one starts armed.
 
 **Item** (a folding array element). Its price or "Not sold" on its row; open, its Name, Price, "Sold in shops" switch and Modifiers.
 
-**Modifier** (an array element). A dropdown with its type, "+ per goal" or "× per goal", and its value as a number field.
+**Modifier** (an array element). A dropdown with its type, "+ pay" or "× pay", and its value as a number field.
 
 **Number field** (`Column::field`). The game's number field, with a text cursor:
 
@@ -84,7 +84,7 @@ Drawn by `src/area_map.rs`, in the editor and on the debug window's Areas page. 
 - **Tone:** each area has one of `AREA_COLORS`, never a neighbour's, over the map. A merged area is one area, in its parent's colour unless a neighbour has it; the others keep theirs. An area that is locked at the start is dark, an open one light. Every area has a thin border.
 - **Hovered and selected:** an `ACCENT` line on a white casing along the border; selected it is thicker, over an `ACCENT` tint. Several selected share one outline, and the borders between them stay thin.
 - **Name:** the largest that fits inside the area, on one line or two: Title Bold, Body SemiBold, then Caption SemiBold without its prefix ("ж.к.", "кв."). Open: `TEXT` on a white halo. Locked: white on a `TEXT` halo.
-- **Conditions under a locked area's name:** every one, never only the highest. With room: a heading "Unlock condition(s)" and a row each, "Goals completed 10". With less: a padlock and all numbers, "5 · 10 · 20", 6 to a line. With less still: the padlock alone. The padlock is the brass one of the signs, on the same halo as the text. The unlock price comes last, as a row "Unlock price 300 €" or as the last value, "5 · 10 · 180 €". The hover card always has the list; it also says "Goals pay ×1.5" when the area's multiplier is not 1; it is hidden while a shop is being placed.
+- **Conditions under a locked area's name:** every one, never only the highest. With room: a heading "Unlock condition(s)" and a row each, "Orders delivered 10". With less: a padlock and all numbers, "5 · 10 · 20", 6 to a line. With less still: the padlock alone. The padlock is the brass one of the signs, on the same halo as the text. The unlock price comes last, as a row "Unlock price 300 €" or as the last value, "5 · 10 · 180 €". The hover card always has the list; it also says "Orders pay ×1.5" when the area's multiplier is not 1; it is hidden while a shop or restaurant is being placed.
 - **No room for the name:** a padlock alone, inside its area, 2 px from locked labels and 16 px from open ones, or nothing.
 - Labels are placed once per zoom for the whole city, so panning never moves them.
 

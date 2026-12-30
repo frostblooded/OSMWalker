@@ -18,8 +18,8 @@ use osm_walker::graph::StreetGraph;
 use osm_walker::hover::hit_test;
 use osm_walker::items::{self, Item, Items, Modifier};
 use osm_walker::labels;
+use osm_walker::places::{self, Place, PlaceKind, Places};
 use osm_walker::pois;
-use osm_walker::shops::{self, Shop, Shops};
 use osm_walker::style::{self, hex};
 use osm_walker::{TileId, View, world_fraction};
 
@@ -61,16 +61,21 @@ pub fn is_wanted() -> bool {
     std::env::args().nth(1).is_some_and(|arg| arg == "editor")
 }
 
-/// The shops and items of a shot; the last shop has no position, one item is not sold, and the last
+/// The shops, restaurants and items of a shot; the last shop has no position, one item is not sold, and the last
 /// has a name too long for its row.
-fn samples() -> (Shops, Items) {
+fn samples() -> ([Places; 2], Items) {
     let positions = [
         Some((42.67482, 23.29933)),
         Some((42.66857, 23.28871)),
         Some((42.67482, 23.32209)),
         None,
     ];
-    let shops = positions.map(|position| Shop { position });
+    let restaurants = [Some((42.6700, 23.3014)), None];
+    let places = |positions: &[Option<(f64, f64)>]| -> Places {
+        let places = positions.iter().map(|&position| Place { position });
+        (0..).map(places::PlaceId).zip(places).collect()
+    };
+    let places = [places(&positions), places(&restaurants)];
     let items = [
         ("Walking shoes", 50, vec![Modifier::EarnMore(5)]),
         ("Thermos", 120, vec![Modifier::EarnMore(10)]),
@@ -95,10 +100,7 @@ fn samples() -> (Shops, Items) {
         sold: price != 5,
         modifiers,
     });
-    (
-        (0..).map(shops::ShopId).zip(shops).collect(),
-        (0..).map(items::ItemId).zip(items).collect(),
-    )
+    (places, (0..).map(items::ItemId).zip(items).collect())
 }
 
 /// A left press on the map that is still down.
@@ -176,20 +178,20 @@ pub async fn run() {
     }
     let paths = Paths {
         areas: conditions::path(),
-        shops: shops::path(),
+        places: PlaceKind::ALL.map(PlaceKind::path),
         items: items::path(),
         pois: pois::path(),
     };
     let properties = read(&paths.areas, conditions::load);
-    let mut shops = read(&paths.shops, shops::load);
+    let mut places = PlaceKind::ALL.map(|kind| read(&paths.places[kind as usize], places::load));
     let mut items = read(&paths.items, items::load);
     let pois = read(&paths.pois, pois::load);
     let smoke = std::env::var(SMOKE_ENV).ok();
     let shot = std::env::var(SHOT_ENV).ok().filter(|_| smoke.is_some());
     if shot.as_ref().is_some_and(|shot| shot.starts_with("shops")) {
-        (shops, items) = samples();
+        (places, items) = samples();
     }
-    let mut panel = Panel::new(properties, shops, items, pois, paths);
+    let mut panel = Panel::new(properties, places, items, pois, paths);
     let mut splitter = Splitter {
         panel_w: PANEL_W,
         grab: None,
@@ -222,7 +224,9 @@ pub async fn run() {
                 }
                 Some(("item", i)) => panel.fold(Fold::Item(items::ItemId(number(i) as u64))),
                 Some(("types", i)) => panel.list_types(items::ItemId(number(i) as u64), 0),
-                Some(("placing", i)) => panel.placing = Some(shops::ShopId(number(i) as u64)),
+                Some(("placing", i)) => {
+                    panel.placing = Some((PlaceKind::Shop, places::PlaceId(number(i) as u64)));
+                }
                 Some(("z", zoom)) => start_zoom = number(zoom) as f64,
                 Some((how @ ("type" | "select"), field)) => {
                     let field = match field {
@@ -277,7 +281,7 @@ pub async fn run() {
             ui.open_on(page);
             ui.settings.show_graph = page == debug_ui::Page::Graph;
         }
-        ui.settings.show_shops = panel.mode == Mode::Shops;
+        ui.settings.show_places = [panel.mode == Mode::Shops; 2];
         if pages {
             ui.list_pages();
         }
@@ -541,17 +545,16 @@ pub async fn run() {
             area_map.draw_labels(0, &drawn, screen, &font);
         }
         #[cfg(debug_assertions)]
-        let show_shops = debug_ui.settings.show_shops;
+        let show_places = debug_ui.settings.show_places;
         #[cfg(not(debug_assertions))]
-        let show_shops = panel.mode == Mode::Shops;
-        if show_shops {
+        let show_places = [panel.mode == Mode::Shops; 2];
+        for kind in PlaceKind::ALL
+            .into_iter()
+            .filter(|&kind| show_places[kind as usize])
+        {
             let to_screen = |world| drawn.pixel(world, screen);
-            ui::draw_all_shops(
-                panel.edits.shops(),
-                |shop| panel.lights(shop),
-                to_screen,
-                &font,
-            );
+            let lit = |id| panel.lights(kind, id);
+            ui::draw_all_places(kind, panel.edits.places(kind), lit, to_screen, &font);
         }
         #[cfg(debug_assertions)]
         {
@@ -582,7 +585,7 @@ pub async fn run() {
         {
             debug_ui.closed_areas = area_map::closed_count(properties);
             debug_ui.areas = properties.tops().len();
-            debug_ui.count_shops(panel.edits.shops());
+            debug_ui.count_places(PlaceKind::ALL.map(|kind| panel.edits.places(kind)));
             let counts = if debug_ui.wants_tile_counts() {
                 tile_overlay::counts(&tiles, &graph, &drawn, screen)
             } else {
@@ -618,7 +621,7 @@ pub async fn run() {
             Some(Mode::None) => debug_ui.hide_all(),
             Some(mode) => {
                 debug_ui.settings.show_areas = mode == Mode::Areas;
-                debug_ui.settings.show_shops = mode == Mode::Shops;
+                debug_ui.settings.show_places = [mode == Mode::Shops; 2];
             }
             None => {}
         }

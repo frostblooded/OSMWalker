@@ -11,7 +11,7 @@ This file holds only what the code can't tell you. The `//!` header of each file
 - **Labels are never hidden because chrome covers them**, or they flicker while the map pans.
 - **A missing connection never costs the player his place.** When a tile under his saved position fails to load, he does not spawn at all and the save stays as it is.
 - **Only normal mode writes `save.json`.** Smoke UI shots read it and start where he stands, plain smoke and bench mode do neither, so they spawn at random and no two runs give the same picture.
-- **The editor, and any test that drives it, changes the game's own data** (the `properties.json` files in `assets/data/`) unless `OSM_WALKER_CONDITIONS=<file>`, `OSM_WALKER_SHOPS=<file>`, `OSM_WALKER_ITEMS=<file>` and `OSM_WALKER_POIS=<file>` are set.
+- **The editor, and any test that drives it, changes the game's own data** (the `properties.json` files in `assets/data/`) unless `OSM_WALKER_CONDITIONS=<file>`, `OSM_WALKER_SHOPS=<file>`, `OSM_WALKER_RESTAURANTS=<file>`, `OSM_WALKER_ITEMS=<file>` and `OSM_WALKER_POIS=<file>` are set.
 - A running `osm_walker.exe` locks `target/debug/osm_walker.exe`, and the build fails. It may be the user's own window: ask before you stop one that you didn't start.
 - The old TypeScript game is on the `typescript-version` branch, for ideas.
 

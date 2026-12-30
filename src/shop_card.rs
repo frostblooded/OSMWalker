@@ -1,4 +1,4 @@
-//! The shop page of the side panel: the items he can buy, his cart, what a goal pays him, and the
+//! The shop page of the side panel: the items he can buy, his cart, what an order pays him, and the
 //! button that sends him to the nearest shop. The game goes on beside it.
 
 use macroquad::prelude::*;
@@ -20,7 +20,7 @@ const CART: usize = 1;
 const FLIGHT_S: f64 = 0.26;
 const PULSE_S: f64 = 0.22;
 const UNKNOWN: &str = "Unknown item";
-const A_GOAL: &str = "a goal";
+const AN_ORDER: &str = "an order";
 
 /// Where the page's fixed parts go.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -32,7 +32,7 @@ pub struct Layout {
     /// The showcase's height on the Items tab; None where there is no room for it.
     showcase: Option<f32>,
     divider: f32,
-    /// The top of the line that says what a goal pays.
+    /// The top of the line that says what an order pays.
     pay: f32,
     footer: Rect,
 }
@@ -97,7 +97,9 @@ pub struct Shop<'a> {
     pub trip: Trip,
     /// Whether an area open to him has a shop.
     pub has_shop: bool,
-    /// His face beside what a goal pays.
+    /// He has an order to deliver first.
+    pub has_order: bool,
+    /// His face beside what an order pays.
     pub pose: Pose,
 }
 
@@ -108,6 +110,7 @@ impl<'a> Shop<'a> {
             items,
             trip: walker.trip(),
             has_shop: walker.open_shops().next().is_some(),
+            has_order: walker.has_order,
             pose,
         }
     }
@@ -122,7 +125,7 @@ impl<'a> Shop<'a> {
         }
     }
 
-    /// What a goal will pay with the cart and `extra`.
+    /// What an order of 1 km will pay with the cart and `extra`.
     fn will_earn(&self, extra: Option<ItemId>) -> u64 {
         let cart = self.save.cart.iter().map(|entry| entry.item);
         self.save.earnings_with(self.items, cart.chain(extra))
@@ -261,7 +264,7 @@ impl ShopCard {
         shown.action
     }
 
-    /// How large his money and what a goal pays are drawn: they grow and shrink on a purchase.
+    /// How large his money and what an order pays are drawn: they grow and shrink on a purchase.
     pub fn pulse(&self, now: f64) -> f32 {
         pulse(
             self.flights.last().map_or(f64::NEG_INFINITY, |f| f.since),
@@ -362,7 +365,7 @@ impl ShopCard {
                     let w = measure(&label, ui::CAPTION, Weight::SemiBold) + 10.0;
                     let w = w.ceil().max(ui::BADGE_H);
                     let badge = Rect::new(r.x + 14.0, r.y - 1.0, w, ui::BADGE_H);
-                    ui::draw_badge(font, badge, &label);
+                    ui::draw_badge(font, badge, &label, style::TEXT);
                 }
                 let button = Rect::new(r.right() - 6.0 - price_w, r.y + 5.0, price_w, CONTROL_H);
                 row_text(&mut column, r, &shape, button.x - 8.0, Some(item));
@@ -411,7 +414,7 @@ impl ShopCard {
             }
         }
         Shown {
-            action: footer(&mut column, l.footer, shop.footer()).or(action),
+            action: footer(&mut column, l.footer, shop.footer(), shop.has_order).or(action),
             picked,
             tip: column.tooltip,
             controls: column.controls,
@@ -441,7 +444,7 @@ fn strong_width(measure: Measure, s: &str) -> f32 {
     measure(s, ui::BODY, Weight::SemiBold)
 }
 
-/// What `item` adds to a goal's pay; None when it adds nothing.
+/// What `item` adds to an order's pay; None when it adds nothing.
 fn effect(item: &Item) -> Option<String> {
     let modifiers = item.modifiers.iter().map(|modifier| match modifier {
         Modifier::EarnMore(euros) => format!("+{euros} €"),
@@ -526,9 +529,9 @@ fn row_text(column: &mut Column, r: Rect, shape: &Rows, right: f32, item: Option
         ui::text_on(font, &does_cut, x + effect_x, lower, look);
         let goal_x = effect_x + does_w(&does_cut) + 5.0;
         let subtle = ui::caption(style::TEXT_SUBTLE);
-        let goal_w = measure(A_GOAL, subtle.0, subtle.1);
+        let goal_w = measure(AN_ORDER, subtle.0, subtle.1);
         if matches!(effect, Some(Ok(_))) && goal_x + goal_w <= max {
-            ui::text_on(font, A_GOAL, x + goal_x, lower, subtle);
+            ui::text_on(font, AN_ORDER, x + goal_x, lower, subtle);
         }
     }
     let cut = first_cut != first || rest_cut != rest || does_cut != does;
@@ -625,33 +628,37 @@ fn draw_showcase(font: &LabelFont, wall: Rect, shop: &Shop, (id, item): (ItemId,
         let look = Look(size, Weight::Bold, hex(style::ACCENT_STRONG));
         text(&effect, 0.0, 5.0, look);
         let after = w(&effect) + 5.0;
-        if after + measure(A_GOAL, muted.0, muted.1) <= max {
-            text(A_GOAL, after, 5.0, muted);
+        if after + measure(AN_ORDER, muted.0, muted.1) <= max {
+            text(AN_ORDER, after, 5.0, muted);
         }
     } else {
         text("No effect", 0.0, 5.0, muted);
     }
 
     let (label, amount) = match shop.lacks(item) {
-        0 => ("Goals would pay", shop.will_earn(Some(id))),
+        0 => ("1 km would pay", shop.will_earn(Some(id))),
         lacks => ("Still to save", lacks),
     };
     text(label, 0.0, 25.0, ui::body(style::TEXT_MUTED));
     text(&price(amount), 0.0, 45.0, lead);
 }
 
-/// What a goal pays him, and with what is in the cart will pay, the amount drawn `pulse` times
+/// What an order of 1 km pays him, and with what is in the cart will pay, the amount drawn `pulse` times
 /// as large.
 fn draw_pay(font: &LabelFont, l: &Layout, shop: &Shop, pulse: f32) {
     let (x, right) = (l.panel.x, l.footer.right());
     face::draw(shop.pose, vec2(x + 25.0, l.pay + 13.0), 26.0, 1.0);
-    let (pays, will_pay) = (shop.save.earnings(shop.items), shop.will_earn(None));
-    let (label, baseline, look) = if pays == will_pay {
+    let (pays, will_pay) = (
+        shop.save.earnings_with(shop.items, []),
+        shop.will_earn(None),
+    );
+    let label = "1 km order pays";
+    let (baseline, look) = if pays == will_pay {
         let look = Look(ui::TITLE, Weight::Bold, hex(style::TEXT));
-        ("A goal pays", l.pay + 19.0, look)
+        (l.pay + 19.0, look)
     } else {
         let look = Look(ui::FIGURE, Weight::Bold, hex(style::ACCENT_STRONG));
-        ("A goal will pay", l.pay + 20.0, look)
+        (l.pay + 20.0, look)
     };
     let muted = ui::body(style::TEXT_MUTED);
     ui::text_on(font, label, x + 46.0, l.pay + 17.5, muted);
@@ -673,8 +680,12 @@ fn draw_pay(font: &LabelFont, l: &Layout, shop: &Shop, pulse: f32) {
 }
 
 /// The trip's state and its button, the same on both tabs.
-fn footer(column: &mut Column, r: Rect, state: Footer) -> Option<Action> {
-    const GO: &str = "Go to shop after this goal";
+fn footer(column: &mut Column, r: Rect, state: Footer, has_order: bool) -> Option<Action> {
+    let go = if has_order {
+        "Go to shop after this order"
+    } else {
+        "Go to shop now"
+    };
     let status = |column: &Column, s: &str, look| {
         if let Some(font) = column.font {
             ui::text_on(font, s, r.x, r.y + 20.0, look);
@@ -695,13 +706,13 @@ fn footer(column: &mut Column, r: Rect, state: Footer) -> Option<Action> {
             status(column, "No shop in the open areas yet", look);
         }
         Footer::EmptyCart => {
-            column.button(r, GO, ButtonKind::Disabled);
+            column.button(r, go, ButtonKind::Disabled);
             if column.hovered(r) {
                 column.tooltip = Some(Tip::under(r, "Add items first"));
             }
         }
         Footer::Ready => {
-            if column.button(r, GO, ButtonKind::Primary) {
+            if column.button(r, go, ButtonKind::Primary) {
                 return Some(Action::Queue);
             }
         }
@@ -713,8 +724,8 @@ fn footer(column: &mut Column, r: Rect, state: Footer) -> Option<Action> {
 mod tests {
     use super::*;
     use crate::{side_panel, ui::tests::noto_measure};
+    use osm_walker::places::{self, PlaceId, Places};
     use osm_walker::save::CartEntry;
-    use osm_walker::shops::{self, ShopId, Shops};
 
     const FOOTERS: [Footer; 5] = [
         Footer::Going,
@@ -765,10 +776,10 @@ mod tests {
     impl Game {
         fn new(money: u64, cart: usize, goods_n: u64) -> Game {
             let mut walker = Walker::new(0);
-            let shop = shops::Shop {
+            let shop = places::Place {
                 position: Some((42.69, 23.32)),
             };
-            walker.set_shops(&Shops::from([(ShopId(0), shop)]), Trip::None);
+            walker.set_shops(&Places::from([(PlaceId(0), shop)]), Trip::None);
             Game {
                 card: ShopCard::default(),
                 save: wallet(money, cart),
@@ -867,6 +878,7 @@ mod tests {
                             _ => Trip::None,
                         },
                         has_shop: state != Footer::NoShop,
+                        has_order: true,
                         pose: Pose::CALM,
                     };
                     assert_eq!(shop.footer(), state);
@@ -915,6 +927,7 @@ mod tests {
                         _ => Trip::None,
                     },
                     has_shop: state != Footer::NoShop,
+                    has_order: true,
                     pose: Pose::CALM,
                 };
                 let mut card = ShopCard {
@@ -1003,7 +1016,7 @@ mod tests {
             assert!(game.press(cancel));
             assert_eq!(game.walker.trip(), Trip::None);
 
-            game.walker.set_shops(&Shops::new(), Trip::None);
+            game.walker.set_shops(&Places::new(), Trip::None);
             assert_eq!(game.footer(), Footer::NoShop);
             assert!(!game.press(footer));
         }
@@ -1067,10 +1080,10 @@ mod tests {
     }
 
     #[test]
-    fn a_goal_pays_more_with_the_cart_and_the_item_in_the_showcase() {
+    fn an_order_pays_more_with_the_cart_and_the_item_in_the_showcase() {
         let game = Game::new(50, 2, 3);
         let shop = Shop::new(&game.save, &game.items, &game.walker, Pose::CALM);
-        let now = shop.save.earnings(shop.items);
+        let now = shop.save.earnings_with(shop.items, []);
         assert_eq!(shop.will_earn(None), now + 10);
         assert_eq!(shop.will_earn(Some(ItemId(2))), now + 15);
         let lacks = [0, 2].map(|i| shop.lacks(&game.items[&ItemId(i)]));

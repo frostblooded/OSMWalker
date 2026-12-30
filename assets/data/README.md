@@ -1,7 +1,7 @@
 # Game data files
 
 Everything the game is made of that is not code: places, rules, numbers, texts. It is the same for
-every player and committed to git. What belongs to one player (money, position, goals reached,
+every player and committed to git. What belongs to one player (money, position, orders delivered,
 areas bought) never goes here: it all goes in the one save file, `save.json`.
 
 ## Structure
@@ -41,10 +41,10 @@ Rules for every data file, old and new:
 By area: its name, with " (2)" on the second area of the same name.
 
 - `conditions`: the area is closed to the player until all of them are met. `goals_completed`: he
-  has reached at least `goals` goals.
+  has delivered at least `goals` orders.
 - `price`: in whole euros. The area is closed until he buys it too, which he can once all conditions
   are met. Left out when it is not for sale.
-- `multiplier`: the euros for each goal reached in the area times this, a number above 0, after what
+- `multiplier`: the euros for each order to a client in the area times this, a number above 0, after what
   his items change. Left out when it is 1.
 - `name`: shown in place of the built-in name. The id stays. Left out when it is not renamed.
 - `children`: the ids of the areas merged into this one. Together they are one area, with this one's
@@ -64,20 +64,22 @@ What shops sell, the same in every shop, by item: `{"1798387200000": {"modifiers
 - `price`: in whole euros.
 - `sold`: shops offer it. Turn it off, instead of deleting the item, for players to keep what they
   have: an item that is deleted stops working, and is refunded from a cart.
-- `modifiers`: what each one that he has does for him. `earn_more`: `euros` more for each goal.
-  `earn_times`: the euros for each goal times `by`, a number above 0. All additions count before the
+- `modifiers`: what each one that he has does for him. `earn_more`: `euros` more for each order.
+  `earn_times`: the euros for each order times `by`, a number above 0. All additions count before the
   multipliers.
 
 `src/items.rs` reads and writes it.
 
-## `shops/properties.json`
+## `shops/properties.json` and `restaurants/properties.json`
 
-By shop, with ids like those of the items: `{"1798387200000": {"position": [42.6977, 23.3219]}}`.
+By shop or restaurant, with ids like those of the items: `{"1798387200000": {"position": [42.6977, 23.3219]}}`.
 
-- `position`: latitude and longitude. Left out until the shop is placed on the map; it is kept, as
+- `position`: latitude and longitude. Left out until it is placed on the map; it is kept, as
   `{}`, but not in the game yet.
 
-`src/shops.rs` reads and writes it.
+Orders come from the restaurants in open areas; without one there are none.
+
+`src/places.rs` reads and writes it.
 
 ## `pois/properties.json`
 

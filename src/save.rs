@@ -11,14 +11,16 @@ use crate::areas::{AREAS, index_of};
 use crate::cell::NodeId;
 use crate::conditions::Locks;
 use crate::data_file;
-use crate::graph::node_world;
 use crate::items::{self, ItemId, Items, Modifier};
+use crate::orders::{self, Stage};
 use crate::walker::{Kept, Trip, Walker};
 use crate::{world_fraction, world_lat_lon};
 
 pub const SAVE_PATH: &str = "save.json";
-/// Euros earned for each goal reached, before what his items change.
-pub const EARN: u64 = 10;
+/// Euros for each metre from the restaurant to the client, before what his items change.
+const EARN_PER_M: f64 = 0.01;
+/// What every goal paid before there were orders.
+const OLD_EARN: u64 = 10;
 
 /// One item he has paid for and gets at the shop.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -37,7 +39,7 @@ pub struct Save {
     pub goal: Option<NodeId>,
     /// The share of the way to the goal behind him, 0 to 1.
     pub progress: f64,
-    /// Goals reached so far; they open areas.
+    /// Orders delivered so far, called goals in the files; they open areas.
     pub goals: u64,
     /// As they were at the last `store`; the walker's locks have the current ones. Indices into
     /// `AREAS`, keys in the file.
@@ -48,23 +50,28 @@ pub struct Save {
     pub owned: BTreeMap<ItemId, u64>,
     /// As it was at the last `store`; the walker has the current one.
     pub trip: Trip,
+    /// As it was at the last `store`; `Orders` has the current one. None before the first.
+    pub stage: Option<Stage>,
 }
 
 impl Save {
-    /// What a goal earns him now, before the multiplier of its area.
-    pub fn earnings(&self, items: &Items) -> u64 {
-        self.earnings_with(items, [])
-    }
-
-    /// What a goal would earn him with one more of each of `extra`.
+    /// What an order of 1 km would earn him with one more of each of `extra`, before the multiplier
+    /// of its area.
     pub fn earnings_with(&self, items: &Items, extra: impl IntoIterator<Item = ItemId>) -> u64 {
-        self.earnings_in(items, extra, 1.0)
+        self.earnings_in(items, extra, 1000.0, 1.0)
     }
 
+    /// What an order of `metres` pays him now, to a client in an area with this multiplier.
+    pub fn earnings(&self, items: &Items, metres: f64, area_multiplier: f64) -> u64 {
+        self.earnings_in(items, [], metres, area_multiplier)
+    }
+
+    /// At least 1 €, however short it is.
     fn earnings_in(
         &self,
         items: &Items,
         extra: impl IntoIterator<Item = ItemId>,
+        metres: f64,
         area_multiplier: f64,
     ) -> u64 {
         let owned = self.owned.iter().map(|(&id, &count)| (id, count));
@@ -74,12 +81,12 @@ impl Save {
             owned.flat_map(|(item, count)| item.modifiers.iter().map(move |&m| (m, count)));
         // One more factor, so the euros are rounded only once.
         let area = (Modifier::EarnTimes(area_multiplier), 1);
-        items::earnings(EARN, modifiers.chain([area]))
+        items::earnings(EARN_PER_M * metres, modifiers.chain([area])).max(1)
     }
 
-    /// Pays him for a goal in an area with this multiplier; returns how much.
-    pub fn earn(&mut self, items: &Items, area_multiplier: f64) -> u64 {
-        let earned = self.earnings_in(items, [], area_multiplier);
+    /// Pays him for an order (`earnings`); returns how much.
+    pub fn earn(&mut self, items: &Items, metres: f64, area_multiplier: f64) -> u64 {
+        let earned = self.earnings(items, metres, area_multiplier);
         self.money = self.money.saturating_add(earned);
         earned
     }
@@ -155,15 +162,11 @@ pub fn parse_save(text: &str) -> Save {
     Save {
         money,
         // Saves from before it was counted: every goal earned the same.
-        goals: json["goals"].as_u64().unwrap_or(money / EARN),
+        goals: json["goals"].as_u64().unwrap_or(money / OLD_EARN),
         bought_areas: parse_areas(&json["bought_areas"]),
         position: data_file::parse_lat_lon(&json["position"])
             .map(|(lat, lon)| world_fraction(lat, lon)),
-        goal: json["goal"].as_u64().filter(|&goal| {
-            // Off the map, the cells around it would be the whole world.
-            let (x, y) = node_world(goal);
-            x < 1.0 && y < 1.0
-        }),
+        goal: orders::parse_node(&json["goal"]),
         progress: json["progress"]
             .as_f64()
             .filter(|share| (0.0..=1.0).contains(share))
@@ -175,6 +178,7 @@ pub fn parse_save(text: &str) -> Save {
             Some("going") => Trip::Going,
             _ => Trip::None,
         },
+        stage: orders::parse_stage(&json["order"]),
     }
 }
 
@@ -213,6 +217,7 @@ fn save_json(save: &Save) -> Value {
         cart,
         owned,
         trip,
+        stage,
     } = save;
     let position = position.map(|at| {
         let (lat, lon) = world_lat_lon(at);
@@ -245,6 +250,7 @@ fn save_json(save: &Save) -> Value {
         "cart": cart,
         "owned": owned,
         "trip": trip,
+        "order": stage.as_ref().map(orders::stage_json),
     })
 }
 
@@ -295,11 +301,11 @@ impl SaveFile {
         }
     }
 
-    /// The only way to write the file: takes in where `walker` is, is going and how far he got, and
-    /// writes the whole save if it changed since it was last read or written. The file is replaced
+    /// The only way to write the file: takes in where `walker` is, is going and how far he got, and the
+    /// `stage` of his orders, and writes the whole save if it changed since it was last read or written. The file is replaced
     /// in one step, so a crash never leaves half of it; after a failed write the next call tries
     /// again. False only when the write failed.
-    pub fn store(&mut self, walker: &Walker) -> bool {
+    pub fn store(&mut self, walker: &Walker, stage: &Stage) -> bool {
         let Kept {
             position,
             goal,
@@ -315,6 +321,7 @@ impl SaveFile {
             goals,
             bought_areas,
             trip,
+            stage: Some(stage.clone()),
             // What only the save has.
             money: self.save.money,
             cart: std::mem::take(&mut self.save.cart),
@@ -370,17 +377,19 @@ mod tests {
     use crate::areas::NEIGHBOURS;
     use crate::cell::node_id;
     use crate::conditions::{AreaProperties, Condition};
-    use crate::graph::StreetGraph;
+    use crate::graph::{StreetGraph, node_world};
     use crate::items::Item;
     use crate::pathfind::CellState;
 
     /// 9253 * 4096 + 7, 6039 * 4096 + 9 on the node grid, in central Sofia.
     const GOAL: NodeId = 162_780_527_558_488_073;
 
+    const WAITS: Stage = Stage::Waiting { left: 20.0 };
+
     fn money(money: u64) -> Save {
         Save {
             money,
-            goals: money / EARN,
+            goals: money / OLD_EARN,
             ..Save::default()
         }
     }
@@ -428,8 +437,8 @@ mod tests {
         assert_eq!(got.progress, want.progress);
         assert_eq!((&got.cart, &got.owned), (&want.cart, &want.owned));
         assert_eq!(
-            (&got.bought_areas, got.trip),
-            (&want.bought_areas, want.trip)
+            (&got.bought_areas, got.trip, &got.stage),
+            (&want.bought_areas, want.trip, &want.stage)
         );
         assert_eq!(got.position.is_some(), want.position.is_some());
         if let (Some(got), Some(want)) = (got.position, want.position) {
@@ -441,7 +450,7 @@ mod tests {
     #[test]
     fn save_round_trips_with_every_key() {
         let empty = "{\n  \"bought_areas\": [],\n  \"cart\": [],\n  \"goal\": null,\n  \"goals\": 12,\n  \"money\": 120,\n  \
-                     \"owned\": {},\n  \"position\": null,\n  \"progress\": 0.0,\n  \"trip\": null\n}\n";
+                     \"order\": null,\n  \"owned\": {},\n  \"position\": null,\n  \"progress\": 0.0,\n  \"trip\": null\n}\n";
         assert_eq!(save_text(&money(120)), empty);
         assert_eq!(parse_save(empty), money(120));
 
@@ -460,6 +469,7 @@ mod tests {
                 owned: BTreeMap::from([(OLD, 2), (ItemId(1_735_689_600_000), 1)]),
                 bought_areas: BTreeSet::from([0, 7]),
                 trip,
+                stage: Some(Stage::Waiting { left: 7.25 }),
                 ..sofia()
             };
             assert_same(&parse_save(&save_text(&full)), &full);
@@ -523,6 +533,7 @@ mod tests {
             r#""owned":{"x":1}"#,
             r#""owned":{"1":-1}"#,
             r#""trip":"flying""#,
+            r#""order":{"stage":"waiting"}"#,
             r#""bought_areas":["Няма такъв"]"#,
             r#""bought_areas":[0]"#,
             r#""bought_areas":"Център""#,
@@ -535,16 +546,19 @@ mod tests {
     }
 
     #[test]
-    fn a_goal_earns_ten_and_what_his_items_add() {
+    fn an_order_earns_a_euro_per_100_m_and_what_his_items_add() {
         let items = stock();
         let mut save = money(120);
-        assert_eq!((save.earn(&items, 1.0), save.money), (10, 130));
+        for (metres, euros) in [(1000.0, 10), (2000.0, 20), (549.0, 5), (551.0, 6), (3.0, 1)] {
+            assert_eq!(save.earnings(&items, metres, 1.0), euros, "{metres} m");
+        }
+        assert_eq!((save.earn(&items, 1000.0, 1.0), save.money), (10, 130));
         // An owned item works after it is no longer sold, and one that is gone does nothing.
         save.owned = BTreeMap::from([(SHOES, 2), (MAP, 1), (OLD, 1), (ItemId(99), 7)]);
-        assert_eq!(save.earnings(&items), 32); // (10 + 2 * 5 + 1) * 1.5
-        assert_eq!((save.earn(&items, 1.0), save.money), (32, 162));
+        assert_eq!(save.earnings_with(&items, []), 32); // (10 + 2 * 5 + 1) * 1.5
+        assert_eq!((save.earn(&items, 1000.0, 1.0), save.money), (32, 162));
         save.money = u64::MAX - 3;
-        save.earn(&items, 1.0);
+        save.earn(&items, 1000.0, 1.0);
         assert_eq!(save.money, u64::MAX);
     }
 
@@ -552,12 +566,12 @@ mod tests {
     fn an_areas_multiplier_comes_after_his_items_and_is_rounded_once() {
         let items = stock();
         let mut save = money(120);
-        assert_eq!((save.earn(&items, 2.5), save.money), (25, 145));
-        assert_eq!(save.earn(&items, 0.01), 0);
+        assert_eq!((save.earn(&items, 1000.0, 2.5), save.money), (25, 145));
+        assert_eq!(save.earn(&items, 1000.0, 0.01), 1);
         save.owned = BTreeMap::from([(SHOES, 1), (MAP, 1)]);
         // (10 + 5) * 1.5 = 22.5; rounded before the area's 3 it would be 69.
-        assert_eq!(save.earn(&items, 3.0), 68);
-        assert_eq!(save.earnings(&items), 23);
+        assert_eq!(save.earn(&items, 1000.0, 3.0), 68);
+        assert_eq!(save.earnings_with(&items, []), 23);
     }
 
     #[test]
@@ -650,21 +664,22 @@ mod tests {
             money,
             position: Some(node_world(node)),
             goal,
+            stage: Some(WAITS),
             ..Save::default()
         };
 
         let mut file = SaveFile::load(&path, true);
-        file.save.earn(&Items::new(), 1.0);
-        assert!(file.store(&walker), "written");
+        file.save.earn(&Items::new(), 1000.0, 1.0);
+        assert!(file.store(&walker, &WAITS), "written");
         assert_eq!(read(), Some(save_text(&at(10, None))));
         // The goal alone changed: money and position are written with it.
         let state = |_| CellState::NotRequested;
         walker.update(&StreetGraph::default(), state, 0.0, |_, _| Some(GOAL));
-        file.store(&walker);
+        file.store(&walker, &WAITS);
         assert_eq!(read(), Some(save_text(&at(10, Some(GOAL)))));
         assert_same(&SaveFile::load(&path, true).save, &at(10, Some(GOAL)));
         std::fs::remove_file(&path).unwrap();
-        assert!(file.store(&walker), "unchanged");
+        assert!(file.store(&walker, &WAITS), "unchanged");
         assert_eq!(read(), None, "an unchanged save was written again");
         // The cart and the queued trip are written too, and the cart stays in the save.
         let (items, mut shopper) = (stock(), Walker::new(node));
@@ -673,7 +688,7 @@ mod tests {
         file.save.owned.insert(MAP, 1);
         shopper.queue_trip();
         for _ in 0..2 {
-            assert!(file.store(&shopper));
+            assert!(file.store(&shopper, &WAITS));
             let loaded = SaveFile::load(&path, true).save;
             assert_eq!((loaded.cart.len(), loaded.owned.len()), (1, 1));
             assert_eq!((loaded.money, loaded.trip), (0, Trip::Queued));
@@ -684,7 +699,7 @@ mod tests {
         let locks = Rc::new(Locks::new(&properties, 0, BTreeSet::new()));
         shopper.set_locks(&StreetGraph::default(), locks.clone());
         file.save.money = 50;
-        assert!(file.save.buy_area(&locks, 7) && file.store(&shopper));
+        assert!(file.save.buy_area(&locks, 7) && file.store(&shopper, &WAITS));
         let loaded = SaveFile::load(&path, true).save;
         assert_eq!(
             (loaded.money, &loaded.bought_areas),
@@ -696,16 +711,16 @@ mod tests {
         assert!(left.is_empty(), "files left behind: {left:?}");
 
         let mut file = SaveFile::load(&path, false);
-        file.save.earn(&Items::new(), 1.0);
-        assert!(file.store(&walker), "read-only");
+        file.save.earn(&Items::new(), 1000.0, 1.0);
+        assert!(file.store(&walker, &WAITS), "read-only");
         assert_eq!(read(), None, "a read-only save was written");
 
         // A write that fails (a folder is in the way) is tried again.
         let mut file = SaveFile::load(&path, true);
         std::fs::create_dir(&path).unwrap();
-        assert!(!file.store(&walker), "failed");
+        assert!(!file.store(&walker, &WAITS), "failed");
         std::fs::remove_dir(&path).unwrap();
-        assert!(file.store(&walker), "tried again");
+        assert!(file.store(&walker, &WAITS), "tried again");
         assert_eq!(read(), Some(save_text(&at(0, Some(GOAL)))));
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -725,14 +740,17 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             let path = dir.join(SAVE_PATH);
             std::fs::write(&path, broken).unwrap();
-            assert!(SaveFile::load(&path, false).store(&walker), "read-only");
+            assert!(
+                SaveFile::load(&path, false).store(&walker, &WAITS),
+                "read-only"
+            );
             assert_eq!(std::fs::read(&path).unwrap(), broken);
 
             let mut file = SaveFile::load(&path, true);
             assert_eq!(file.save, Save::default());
-            assert!(file.store(&walker));
+            assert!(file.store(&walker, &WAITS));
             file.save.money = 10;
-            assert!(file.store(&walker));
+            assert!(file.store(&walker, &WAITS));
             assert_eq!(SaveFile::load(&path, true).save.money, 10);
             let files = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().path());
             let kept: Vec<_> = files.filter(|file| *file != path).collect();

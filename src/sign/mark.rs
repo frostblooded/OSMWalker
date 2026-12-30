@@ -59,7 +59,7 @@ impl Size {
 enum State {
     /// It borders no open area.
     Far,
-    /// He needs more goals.
+    /// He needs to deliver more orders.
     Shut,
     /// He can't pay for it.
     Dear,

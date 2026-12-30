@@ -83,10 +83,11 @@ impl App {
             .env_remove("OSM_WALKER_SMOKE_SCREENSHOT")
             .env_remove("OSM_WALKER_BENCH")
             .env_remove("NO_PROXY")
-            // No such files, so every area is open and there are no shops, whatever the game's own
-            // data says.
+            // No such files, so every area is open and there are no shops and restaurants, whatever
+            // the game's own data says.
             .env("OSM_WALKER_CONDITIONS", dir.join("conditions.json"))
             .env("OSM_WALKER_SHOPS", dir.join("shops.json"))
+            .env("OSM_WALKER_RESTAURANTS", dir.join("restaurants.json"))
             .env("OSM_WALKER_ITEMS", dir.join("items.json"))
             .env("OSM_WALKER_POIS", dir.join("pois.json"))
             .envs(env.iter().copied())
@@ -275,10 +276,6 @@ fn app_renders_streets_in_a_window() {
     // The view is centred on the player, whose face wears an accent blue cap.
     let player = player_pixels(&image);
     assert!(player >= 60.0, "only {player} player pixels at the centre");
-    // The goal's ring or edge marker; nothing else in plain smoke has its
-    // colour. About 100 pixels, but the window edge can cut off most of a ring.
-    let goal = area(&image, |pixel| close(pixel, osm_walker::style::TEXT, 8));
-    assert!(goal >= 15.0, "only {goal} goal mark pixels");
 }
 
 /// Debug builds only: with `OSM_WALKER_SMOKE_UI` naming a page, the hand-drawn debug window is in
@@ -433,6 +430,7 @@ fn no_street_node_near_the_start_fails_smoke_and_bench() {
             .env_remove("OSM_WALKER_BENCH")
             .env("OSM_WALKER_CONDITIONS", dir.join("conditions.json"))
             .env("OSM_WALKER_SHOPS", dir.join("shops.json"))
+            .env("OSM_WALKER_RESTAURANTS", dir.join("restaurants.json"))
             .env("OSM_WALKER_ITEMS", dir.join("items.json"))
             .env("OSM_WALKER_POIS", dir.join("pois.json"))
             .env(env, &value)
@@ -578,6 +576,7 @@ fn whole_save(text: &str) -> Option<(u64, (f64, f64), Option<u64>)> {
             "goal",
             "goals",
             "money",
+            "order",
             "owned",
             "position",
             "progress",
@@ -694,22 +693,21 @@ fn smoke_ui_shows_the_bar_and_never_writes_the_save() {
     assert!(dimmed >= 0.95, "only {dimmed} of the bar's top is dimmed");
 }
 
-/// Normal mode reads the money in `save.json` and, when the player first reaches a goal, writes the
-/// whole save with exactly 10 € more.
+/// Normal mode reads the money in `save.json` and, when the player delivers his order of 1 km, writes
+/// the whole save with exactly 10 € more.
 #[test]
-fn normal_mode_saves_ten_euros_per_goal_reached() {
+fn normal_mode_saves_ten_euros_for_an_order_of_a_kilometre() {
     if !window_tests_enabled() {
         return;
     }
     let dir = seeded_dir("save_earn");
     let save = dir.join("save.json");
-    let seeded = "{\"money\":120}";
-    std::fs::write(&save, seeded).unwrap();
-    let mut app = App::start(&dir, &[("OSM_WALKER_NEAR_GOAL", "1")]);
-    // Spawn plus a walk to a goal at the next node of the street.
+    seed_order(&dir, 30.0);
+    let mut app = App::start(&dir, &[]);
+    // Spawn plus a walk of some seconds.
     let deadline = std::time::Instant::now() + Duration::from_secs(120);
     let money = |text: &str| whole_save(text).map(|(money, _, _)| money);
-    let mut text = seeded.to_string();
+    let mut text = String::new();
     // The spawn already writes the whole save, with the 120 € it had.
     while money(&text).is_none_or(|m| m == 120) && std::time::Instant::now() < deadline {
         poll_again();
@@ -718,12 +716,17 @@ fn normal_mode_saves_ten_euros_per_goal_reached() {
         text = std::fs::read_to_string(&save).unwrap_or(text);
     }
     drop(app);
-    assert_eq!(money(&text), Some(130), "no arrival saved in time? {text}");
+    assert_eq!(money(&text), Some(130), "no delivery saved in time? {text}");
 }
 
-/// Writes a save of 120 € to `dir` that starts him in central Sofia with a goal 500 m or more away:
-/// 70 s of walking at least, so no arrival in a short test. Returns his place and the goal.
+/// Writes a save of 120 € to `dir` that starts him in central Sofia with an order to deliver 500 m or
+/// more away: 70 s of walking at least, so no arrival in a short test. Returns his place and the goal.
 fn seed_far_goal(dir: &Path) -> ((f64, f64), u64) {
+    seed_order(dir, 500.0)
+}
+
+/// The same with the client `least_m` or more away. The order pays for 1 km.
+fn seed_order(dir: &Path, least_m: f64) -> ((f64, f64), u64) {
     use osm_walker::conditions::Locks;
     use osm_walker::graph::{StreetGraph, distance_m, node_world};
     use osm_walker::{route::snap_cells, walker, world_fraction, world_lat_lon};
@@ -751,13 +754,27 @@ fn seed_far_goal(dir: &Path) -> ((f64, f64), u64) {
     let at = node_world(part[0]);
     let goal = *part
         .iter()
-        .find(|&&n| distance_m(at, node_world(n)) >= 500.0)
-        .expect("a goal 500 m away");
+        .find(|&&n| distance_m(at, node_world(n)) >= least_m)
+        .expect("a goal that far");
 
     let at = world_lat_lon(at);
-    let seed = serde_json::json!({ "money": 120, "position": [at.0, at.1], "goal": goal });
+    let order = serde_json::json!({
+        "stage": "delivering",
+        "order": order_json(part[0], goal),
+    });
+    let seed = serde_json::json!({
+        "money": 120, "position": [at.0, at.1], "goal": goal, "order": order,
+    });
     std::fs::write(dir.join("save.json"), seed.to_string()).unwrap();
     (at, goal)
+}
+
+/// An order as a save has it.
+fn order_json(pickup: u64, client: u64) -> serde_json::Value {
+    serde_json::json!({
+        "restaurant": 1, "pickup": pickup, "client": client,
+        "paid_m": 1000.0, "to_pickup_m": 0.0,
+    })
 }
 
 /// Metres between two saved positions.
@@ -1145,7 +1162,7 @@ fn esc_menu_keeps_progress_without_a_reset_that_works() {
     assert_eq!(app.quit().code(), Some(0));
 }
 
-/// While the Esc menu is open he earns nothing and nothing is saved, though his goals are only
+/// While the Esc menu is open he earns nothing and nothing is saved, though his client is only
 /// seconds away; closing it lets him go on.
 #[test]
 fn esc_menu_pauses_earning_and_saving() {
@@ -1153,13 +1170,17 @@ fn esc_menu_pauses_earning_and_saving() {
         return;
     }
     let dir = seeded_dir("menu_pause");
-    let mut app = App::start(&dir, &[("OSM_WALKER_NEAR_GOAL", "1")]);
+    seed_order(&dir, 90.0);
+    let mut app = App::start(&dir, &[]);
     app.wait_opened();
     let read = || std::fs::read_to_string(dir.join("save.json")).ok();
-    let money = |text: Option<String>| Some(whole_save(&text?)?.0);
+    let money = |text: Option<String>| {
+        let json: serde_json::Value = serde_json::from_str(&text?).ok()?;
+        json["money"].as_u64()
+    };
     press_key(app.child.id(), Key::Esc);
     let paused = read();
-    let before = money(paused.clone()).expect("the spawn saves");
+    let before = money(paused.clone()).expect("a save");
     let_it_run(20);
     assert_eq!(read(), paused, "saved with the menu open");
 
@@ -1560,7 +1581,8 @@ fn serve_proxy(listener: std::net::TcpListener) {
     });
 }
 
-/// With the mouse on the Follow icon, its tooltip is drawn just under the bar. The same shot has Path off: no route, goal ring or edge marker.
+/// With the mouse on the Follow icon, its tooltip is drawn just under the bar. The same shot has
+/// Path off: no route to his client or edge marker.
 #[test]
 fn follow_tooltip_sits_under_the_bar_and_path_off_hides_the_guide() {
     if !window_tests_enabled() {
@@ -1568,7 +1590,11 @@ fn follow_tooltip_sits_under_the_bar_and_path_off_hides_the_guide() {
     }
     use osm_walker::style::{ACCENT, TEXT};
 
+    // Only the save: the tiles come late, so that the mouse is there in time.
+    let seeded = seeded_dir("follow_tooltip_order");
+    seed_far_goal(&seeded);
     let dir = fresh_dir("follow_tooltip");
+    std::fs::copy(seeded.join("save.json"), dir.join("save.json")).unwrap();
     std::fs::write(dir.join("settings.json"), "{\"show_path\":false}").unwrap();
     let screenshot = dir.join("screen.png");
     let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1576,7 +1602,7 @@ fn follow_tooltip_sits_under_the_bar_and_path_off_hides_the_guide() {
         .current_dir(&dir)
         .env("OSM_WALKER_SMOKE_SCREENSHOT", &screenshot)
         .env("OSM_WALKER_SMOKE_UI", "panel")
-        // No shops and no closed areas: their marks and signs have the colour of the goal's.
+        // No shops and no closed areas: their marks and signs have the colour of the route.
         .env("OSM_WALKER_SHOPS", dir.join("shops.json"))
         .env("OSM_WALKER_CONDITIONS", dir.join("conditions.json"))
         .env(
@@ -1610,24 +1636,22 @@ fn follow_tooltip_sits_under_the_bar_and_path_off_hides_the_guide() {
     assert!(gap < 0.1, "{gap} of the gap under the bar is tooltip");
 
     // The map clear of the chrome (bar and tooltip, shop tab, attribution) and of his face: the tab and
-    // the face have both colours.
+    // the face have the route's colour.
     let data = image.get_image_data();
     let scale = scale(&image);
     let logical = |real: usize| (real as f32 / scale) as i32;
-    let count = |rgb| {
+    let route = {
         let real = (0..data.len())
             .filter(|&i| {
                 let (x, y) = (logical(i % image.width()), logical(i / image.width()));
                 (90..580).contains(&y)
                     && !(x >= 750 && (100..152).contains(&y))
                     && (x - 400).pow(2) + (y - 300).pow(2) >= 24 * 24
-                    && close(&data[i], rgb, 8)
+                    && close(&data[i], ACCENT, 8)
             })
             .count();
         real as f32 / scale.powi(2)
     };
-    let (goal, route) = (count(TEXT), count(ACCENT));
-    assert!(goal < 10.0, "{goal} goal mark pixels with Path off");
     assert!(route < 20.0, "{route} route pixels with Path off");
 }
 
@@ -1736,10 +1760,8 @@ fn he_buys_an_item_and_fetches_it_at_the_shop() {
         r#"{"0":{"name":"Map","price":50,"sold":true,"modifiers":[]}}"#,
     );
     let save = || read_json(&dir.join("save.json"));
-    // Each goal on the way pays 10 €, as the item changes nothing.
-    let left = |save: &serde_json::Value| Some(70 + 10 * save["goals"].as_u64().unwrap());
 
-    let mut app = App::start(&dir, &[("OSM_WALKER_NEAR_GOAL", "1")]);
+    let mut app = App::start(&dir, &[]);
     app.wait_opened();
     let pid = app.child.id();
     // The shop's tab, then the first price, under the showcase.
@@ -1747,7 +1769,7 @@ fn he_buys_an_item_and_fetches_it_at_the_shop() {
     click_window(pid, (750, 257));
     let bought = save();
     assert_eq!(bought["cart"][0]["item"], 0, "{bought}");
-    assert_eq!(bought["money"].as_u64(), left(&bought), "{bought}");
+    assert_eq!(bought["money"], 70, "{bought}");
     assert!(bought["trip"].is_null(), "{bought}");
 
     click_window(pid, (662, 572));
@@ -1766,7 +1788,46 @@ fn he_buys_an_item_and_fetches_it_at_the_shop() {
     assert_eq!(now["owned"], serde_json::json!({"0": 1}), "{now}");
     assert_eq!(now["cart"], serde_json::json!([]), "{now}");
     assert!(now["trip"].is_null(), "{now}");
-    assert_eq!(now["money"].as_u64(), left(&now), "{now}");
+    assert_eq!(now["money"], 70, "{now}");
+}
+
+/// The orders page is open while he can pick one. Take on the second card takes that order, and he goes
+/// to its restaurant for it and on to the client.
+#[test]
+fn he_takes_an_order_and_fetches_it_at_the_restaurant() {
+    if !window_tests_enabled() {
+        return;
+    }
+    let dir = seeded_dir("order_pick");
+    let (_, client) = seed_order(&dir, 200.0);
+    let path = dir.join("save.json");
+    let mut seed = read_json(&path);
+    let pickup = seed["order"]["order"]["pickup"].as_u64().unwrap();
+    seed["goal"] = serde_json::Value::Null;
+    seed["order"] = serde_json::json!({
+        "stage": "choosing",
+        "left": 10.0,
+        "offers": [order_json(client, pickup), order_json(pickup, client), order_json(client, pickup)],
+    });
+    std::fs::write(&path, seed.to_string()).unwrap();
+
+    let mut app = App::start(&dir, &[]);
+    app.wait_opened();
+    click_window(app.child.id(), (748, 256));
+    let taken = read_json(&path)["order"].clone();
+    // The app may already have moved on, as the restaurant is where he stands.
+    assert_ne!(taken["stage"], "choosing");
+    assert_eq!(taken["order"]["client"], client, "{taken}");
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(120);
+    let mut now = taken;
+    while now["stage"] != "delivering" && std::time::Instant::now() < deadline {
+        poll_again();
+        app.assert_running();
+        now = read_json(&path)["order"].clone();
+    }
+    assert_eq!(now["stage"], "delivering", "{now}");
+    assert_eq!(now["order"]["client"], client, "{now}");
 }
 
 /// The middle of the price button of `sale_game`'s sign while the map stands where he starts.
@@ -1835,8 +1896,7 @@ fn he_buys_an_area_on_its_sign_and_keeps_it() {
     click_window(pid, (edge + 5, PRICE.1));
     let (names, money) = bought_and_money(&dir);
     assert_eq!(names, ["ж.к. Гоце Делчев"]);
-    // A goal on the way may have paid 10 €, but none of 60.
-    assert!(money < 60, "{money} € left");
+    assert_eq!(money, 0);
     assert_eq!(app.close().code(), Some(0));
 
     let app = App::start(&dir, &[]);
@@ -1846,7 +1906,7 @@ fn he_buys_an_area_on_its_sign_and_keeps_it() {
     assert_eq!(app.close().code(), Some(0));
     let after = bought_and_money(&dir);
     assert_eq!(after.0, ["ж.к. Гоце Делчев"]);
-    assert!(after.1 >= before.1, "paid twice: {before:?}, {after:?}");
+    assert_eq!(after.1, before.1, "paid twice");
 }
 
 /// Above the bar a sign has room only over it: the bar must not take the mouse on its way to the price.

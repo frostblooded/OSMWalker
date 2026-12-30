@@ -41,9 +41,9 @@ impl Default for Item {
 /// in `TYPES`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Modifier {
-    /// This many more euros for each goal.
+    /// This many more euros for each order.
     EarnMore(u64),
-    /// The euros for each goal times this: finite and above 0.
+    /// The euros for each order times this: finite and above 0.
     EarnTimes(f64),
 }
 
@@ -62,8 +62,8 @@ impl Modifier {
     /// What it changes, short enough for the editor's dropdown.
     pub fn name(self) -> &'static str {
         match self {
-            Modifier::EarnMore(_) => "+ per goal",
-            Modifier::EarnTimes(_) => "× per goal",
+            Modifier::EarnMore(_) => "+ pay",
+            Modifier::EarnTimes(_) => "× pay",
         }
     }
 
@@ -90,7 +90,7 @@ impl Modifier {
     }
 }
 
-/// `by` if it can multiply what a goal pays: finite and above 0.
+/// `by` if it can multiply what an order pays: finite and above 0.
 pub(crate) fn multiplier(by: f64) -> Option<f64> {
     (by.is_finite() && by > 0.0).then_some(by)
 }
@@ -100,20 +100,20 @@ pub fn parse_multiplier(text: &str) -> Option<f64> {
     text.parse().ok().and_then(multiplier)
 }
 
-/// What a goal pays: `base` and every addition, then times every multiplier, to the nearest euro.
+/// What an order pays: `base` euros and every addition, then times every multiplier, to the nearest euro.
 /// Each modifier comes with how many of it there are; their order changes nothing.
-pub fn earnings(base: u64, modifiers: impl IntoIterator<Item = (Modifier, u64)>) -> u64 {
+pub fn earnings(base: f64, modifiers: impl IntoIterator<Item = (Modifier, u64)>) -> u64 {
     let mut sum = base;
     let mut factors = Vec::new();
     for (modifier, count) in modifiers {
         match modifier {
-            Modifier::EarnMore(euros) => sum = sum.saturating_add(euros.saturating_mul(count)),
+            Modifier::EarnMore(euros) => sum += euros as f64 * count as f64,
             Modifier::EarnTimes(by) => factors.push(by.powf(count as f64)),
         }
     }
     // The last bits of a product depend on the order of its factors.
     factors.sort_by(f64::total_cmp);
-    (sum as f64 * factors.iter().product::<f64>()).round() as u64
+    (sum * factors.iter().product::<f64>()).round() as u64
 }
 
 /// `OSM_WALKER_ITEMS` names another file, for tests and screenshots.
@@ -244,27 +244,27 @@ mod tests {
         }
         for kind in Modifier::TYPES {
             assert_eq!(kind.with_value(&kind.value()), Some(kind));
-            assert_eq!(earnings(10, [(kind, 3)]), 10, "a new one has an effect");
+            assert_eq!(earnings(10.0, [(kind, 3)]), 10, "a new one has an effect");
         }
     }
 
     #[test]
     fn earnings_add_first_then_multiply_in_any_order() {
-        assert_eq!(earnings(10, []), 10);
-        assert_eq!(earnings(10, [(EarnMore(5), 1), (EarnTimes(1.5), 1)]), 23);
-        assert_eq!(earnings(10, [(EarnTimes(1.5), 1), (EarnMore(5), 1)]), 23);
-        assert_eq!(earnings(10, [(EarnMore(5), 2), (EarnTimes(2.0), 3)]), 160);
-        assert_eq!(earnings(10, [(EarnTimes(0.01), 1)]), 0);
+        assert_eq!(earnings(10.0, []), 10);
+        assert_eq!(earnings(10.0, [(EarnMore(5), 1), (EarnTimes(1.5), 1)]), 23);
+        assert_eq!(earnings(10.0, [(EarnTimes(1.5), 1), (EarnMore(5), 1)]), 23);
+        assert_eq!(earnings(10.0, [(EarnMore(5), 2), (EarnTimes(2.0), 3)]), 160);
+        assert_eq!(earnings(10.0, [(EarnTimes(0.01), 1)]), 0);
 
         let mut list = [1.1, 0.7, 1.3, 2.9, 0.3].map(|by| (EarnTimes(by), 1));
-        let want = earnings(u64::MAX / 4, list);
+        let want = earnings(u64::MAX as f64 / 4.0, list);
         for _ in 0..list.len() {
             list.rotate_left(1);
-            assert_eq!(earnings(u64::MAX / 4, list), want);
+            assert_eq!(earnings(u64::MAX as f64 / 4.0, list), want);
         }
 
         for huge in [(EarnMore(u64::MAX), 2), (EarnTimes(1e300), u64::MAX)] {
-            assert_eq!(earnings(10, [huge]), u64::MAX);
+            assert_eq!(earnings(10.0, [huge]), u64::MAX);
         }
     }
 }

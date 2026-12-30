@@ -7,8 +7,8 @@ use std::mem::{Discriminant, discriminant};
 use osm_walker::areas::AREAS;
 use osm_walker::conditions::{AreaProperties, Condition};
 use osm_walker::items::{self, Item, ItemId, Items};
+use osm_walker::places::{PlaceKind, Places};
 use osm_walker::pois::Pois;
-use osm_walker::shops::Shops;
 
 /// Up to this many different values of a row all show; of more, the first `MANY_VALUES - 1`.
 const MANY_VALUES: usize = 5;
@@ -17,7 +17,8 @@ const MANY_VALUES: usize = 5;
 #[derive(Clone, Debug, Default, PartialEq)]
 struct State {
     properties: AreaProperties,
-    shops: Shops,
+    /// In the order of `PlaceKind::ALL`.
+    places: [Places; 2],
     items: Items,
     pois: Pois,
     /// Top areas, in the order they were selected.
@@ -147,17 +148,17 @@ pub struct AreaEdits {
 }
 
 impl AreaEdits {
-    pub fn new(properties: AreaProperties, shops: Shops, items: Items, pois: Pois) -> Self {
+    pub fn new(properties: AreaProperties, places: [Places; 2], items: Items, pois: Pois) -> Self {
         let mut edits = AreaEdits::default();
         edits.state.properties = properties;
-        edits.state.shops = shops;
+        edits.state.places = places;
         edits.state.items = items;
         edits.state.pois = pois;
         edits
     }
 
-    pub fn shops(&self) -> &Shops {
-        &self.state.shops
+    pub fn places(&self, kind: PlaceKind) -> &Places {
+        &self.state.places[kind as usize]
     }
 
     pub fn items(&self) -> &Items {
@@ -168,8 +169,8 @@ impl AreaEdits {
         self.state.pois
     }
 
-    pub fn edit_shops(&mut self, change: impl FnOnce(&mut Shops)) -> bool {
-        self.edit(|state| change(&mut state.shops))
+    pub fn edit_places(&mut self, kind: PlaceKind, change: impl FnOnce(&mut Places)) -> bool {
+        self.edit(|state| change(&mut state.places[kind as usize]))
     }
 
     pub fn edit_items(&mut self, change: impl FnOnce(&mut Items)) -> bool {
@@ -326,7 +327,7 @@ impl AreaEdits {
         let data = |state: &State| {
             (
                 state.properties.clone(),
-                state.shops.clone(),
+                state.places.clone(),
                 state.items.clone(),
                 state.pois,
             )
@@ -547,7 +548,12 @@ pub mod tests {
             let conditions = goals.iter().map(|&g| GoalsCompleted(g)).collect();
             properties.set_conditions(area, conditions);
         }
-        let mut edits = AreaEdits::new(properties, Shops::new(), Items::new(), Pois::default());
+        let mut edits = AreaEdits::new(
+            properties,
+            Default::default(),
+            Items::new(),
+            Pois::default(),
+        );
         (0..goals.len()).for_each(|area| edits.toggle(area));
         edits
     }
@@ -801,7 +807,7 @@ pub mod tests {
         let far = (0..AREAS.len()).find(|&a| AREAS[a].min.0 > area.max.0);
         let mut merged = AreaProperties::default();
         merged.merge(4, &[far.unwrap()]);
-        let edits = AreaEdits::new(merged, Shops::new(), Items::new(), Pois::default());
+        let edits = AreaEdits::new(merged, Default::default(), Items::new(), Pois::default());
         assert!(!edits.inside(area.min, area.max).contains(&4));
     }
 

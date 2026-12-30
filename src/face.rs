@@ -14,7 +14,7 @@ use crate::{art, pixel};
 pub enum Emotion {
     #[default]
     Calm,
-    /// He reached a goal.
+    /// He delivered an order.
     Happy,
     /// He picked up what he bought.
     Proud,
@@ -95,7 +95,7 @@ pub struct Mood {
     felt: (Emotion, f64),
     /// The emotion on screen, for the pop when it changes.
     shown: (Emotion, f64),
-    /// What the last goal paid him, over his head for as long as he is happy about it.
+    /// What the last order paid him, over his head for as long as he is happy about it.
     gain: Option<(u64, f64)>,
 }
 
@@ -119,7 +119,7 @@ impl Mood {
         }
     }
 
-    /// He reached a goal that paid `earned`.
+    /// He delivered an order that paid `earned`.
     pub fn earn(&mut self, earned: u64, now: f64) {
         self.feel(Emotion::Happy, now);
         self.gain = Some((earned, now));
@@ -150,7 +150,7 @@ impl Mood {
         }
     }
 
-    /// What the last goal paid, how far above him it is and its opacity.
+    /// What the last order paid, how far above him it is and its opacity.
     pub fn gain(&self, now: f64) -> Option<(u64, f32, f32)> {
         let (earned, since) = self.gain?;
         let left = since + Emotion::Happy.seconds() - now;
@@ -202,7 +202,7 @@ pub fn draw_mark(c: Vec2, pose: Pose, alpha: f32) {
     }
 }
 
-/// What a goal paid him, on a baseline `rise` above him at `c`.
+/// What an order paid him, on a baseline `rise` above him at `c`.
 pub fn draw_gain(font: &LabelFont, c: Vec2, (earned, rise, alpha): (u64, f32, f32)) {
     let label = format!("+{earned} €");
     let look = |rgb| Look(ui::TITLE, Weight::Bold, rgba(rgb, alpha));

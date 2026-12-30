@@ -1,5 +1,5 @@
-//! The game's colour pictures: the player's faces, the shop's items, and the coins, padlocks and
-//! shops (`assets/faces`, `assets/items`, `assets/ui`), and which picture an item gets.
+//! The game's colour pictures: the player's faces, the shop's items, and the coins, padlocks,
+//! shops, restaurants, clients and orders (`assets/faces`, `assets/items`, `assets/ui`), and which picture an item gets.
 
 use std::sync::LazyLock;
 
@@ -80,6 +80,11 @@ pictures! {
     CoinMini: "coin_mini",
     Shop: "shop",
     ShopTab: "shop_tab",
+    Restaurant: "restaurant",
+    RestaurantMini: "restaurant_mini",
+    Client: "client",
+    ClientMini: "client_mini",
+    Bag: "bag",
 }
 
 struct Art {

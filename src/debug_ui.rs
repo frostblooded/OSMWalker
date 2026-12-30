@@ -19,8 +19,8 @@ use osm_walker::mesh::{BRIDGE, GROUND, GraphFilter, JUNCTION_RADIUS, NODE_RADIUS
 use osm_walker::pathfind::{
     CellState, LOADING, Loader, PathSettings, Run, Step, partial, run_pathfind,
 };
+use osm_walker::places::Places;
 use osm_walker::route::Stop;
-use osm_walker::shops::Shops;
 use osm_walker::style::{self, hex};
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
@@ -98,8 +98,9 @@ pub struct Settings {
     pub show_tiles: bool,
     /// Whether the areas are shown in place of the map's labels.
     pub show_areas: bool,
-    /// Whether every shop is on the map with its number, not only those the player can walk to.
-    pub show_shops: bool,
+    /// Whether every shop and every restaurant (in the order of `PlaceKind::ALL`) is on the map with its
+    /// number, not only those the player can walk to.
+    pub show_places: [bool; 2],
     /// Whether the Filters row is open (on both pages).
     pub filters_open: bool,
 }
@@ -138,13 +139,18 @@ fn read_filter(json: &Value, filter: &mut GraphFilter) {
     }
 }
 
+/// The keys of `Settings::show_places`.
+const SHOW_PLACES: [&str; 2] = ["show_shops", "show_restaurants"];
+
 pub fn config_json(settings: &Settings) -> String {
     let mut json = filter_json(&settings.filter);
     json["page"] = settings.page.label().into();
     json["show_graph"] = settings.show_graph.into();
     json["show_tiles"] = settings.show_tiles.into();
     json["show_areas"] = settings.show_areas.into();
-    json["show_shops"] = settings.show_shops.into();
+    for (key, shown) in SHOW_PLACES.into_iter().zip(settings.show_places) {
+        json[key] = shown.into();
+    }
     json["filters_open"] = settings.filters_open.into();
     json["pathfind"] = filter_json(&settings.pathfind.filter);
     json["pathfind"]["snap_m"] = settings.pathfind.snap_m.into();
@@ -172,7 +178,9 @@ pub fn parse_config(text: &str) -> Settings {
     settings.show_graph = flag(&json["show_graph"], settings.show_graph);
     settings.show_tiles = flag(&json["show_tiles"], settings.show_tiles);
     settings.show_areas = flag(&json["show_areas"], settings.show_areas);
-    settings.show_shops = flag(&json["show_shops"], settings.show_shops);
+    for (key, shown) in SHOW_PLACES.into_iter().zip(&mut settings.show_places) {
+        *shown = flag(&json[key], *shown);
+    }
     settings.filters_open = flag(&json["filters_open"], settings.filters_open);
     read_filter(&json, &mut settings.filter);
     let pathfind = &json["pathfind"];
@@ -377,8 +385,8 @@ pub struct DebugUi {
     pub closed_areas: usize,
     /// How many areas there are, merged ones as one.
     pub areas: usize,
-    /// How many shops have a position and how many have none.
-    pub shops: [usize; 2],
+    /// How many shops, and how many restaurants, have a position and how many have none.
+    pub places: [[usize; 2]; 2],
     /// Start and end as clicked, and the last pathfind result, for drawing on the map.
     pub pathfind: Pathfind,
     /// "Load visible z14" was pressed and not yet taken.
@@ -410,7 +418,7 @@ impl DebugUi {
             saves: true,
             closed_areas: 0,
             areas: 0,
-            shops: [0, 0],
+            places: [[0, 0]; 2],
             pathfind: Pathfind::default(),
             load_visible: false,
             scroll: 0.0,
@@ -435,7 +443,9 @@ impl DebugUi {
         self.open = true;
         self.settings.page = page;
         self.settings.show_areas |= page == Page::Areas;
-        self.settings.show_shops |= page == Page::Shops;
+        if page == Page::Shops {
+            self.settings.show_places = [true; 2];
+        }
         self.saved = self.settings;
     }
 
@@ -444,9 +454,12 @@ impl DebugUi {
         self.listing = true;
     }
 
-    pub fn count_shops(&mut self, shops: &Shops) {
-        let placed = shops.values().filter(|s| s.position.is_some()).count();
-        self.shops = [placed, shops.len() - placed];
+    /// Takes the shops and the restaurants.
+    pub fn count_places(&mut self, places: [&Places; 2]) {
+        self.places = places.map(|places| {
+            let placed = places.values().filter(|p| p.position.is_some()).count();
+            [placed, places.len() - placed]
+        });
     }
 
     /// Whether its open list keeps the mouse and the wheel from everything else.
@@ -459,7 +472,7 @@ impl DebugUi {
         self.settings.show_graph = false;
         self.settings.show_tiles = false;
         self.settings.show_areas = false;
-        self.settings.show_shops = false;
+        self.settings.show_places = [false; 2];
         self.pathfind.clear_all();
     }
 
@@ -666,7 +679,7 @@ impl DebugUi {
                 self.load_visible |= tiles_page(&mut col, settings, tiles, by_pathfind);
             }
             Page::Areas => areas_page(&mut col, settings, self.areas, self.closed_areas),
-            Page::Shops => shops_page(&mut col, settings, self.shops),
+            Page::Shops => shops_page(&mut col, settings, self.places),
         }
         self.content_h = col.y - start.y + (body_top - rect.y) + PAD;
 
@@ -983,19 +996,21 @@ fn tiles_page(
     }
 }
 
-/// The Shops page: the switch, and how many shops are on the map and not (`shops`).
-fn shops_page(col: &mut Column, settings: &mut Settings, shops: [usize; 2]) {
-    col.switch_row("Show shops", &mut settings.show_shops);
-    col.gap(12.0);
-    let [placed, unplaced] = shops.map(|n| n.to_string());
-    dot_line(col, style::TEXT, false, "On the map", &placed);
-    dot_line(
-        col,
-        style::TEXT_SUBTLE,
-        true,
-        "Without a position",
-        &unplaced,
-    );
+/// The Shops page: for the shops and the restaurants the switch, and how many are on the map and not
+/// (`counts`).
+fn shops_page(col: &mut Column, settings: &mut Settings, counts: [[usize; 2]; 2]) {
+    let labels = ["Show shops", "Show restaurants"];
+    for (i, shown) in settings.show_places.iter_mut().enumerate() {
+        if i > 0 {
+            col.gap(12.0);
+        }
+        col.switch_row(labels[i], shown);
+        col.gap(12.0);
+        let [placed, unplaced] = counts[i].map(|n| n.to_string());
+        dot_line(col, style::TEXT, false, "On the map", &placed);
+        let none = "Without a position";
+        dot_line(col, style::TEXT_SUBTLE, true, none, &unplaced);
+    }
 }
 
 fn areas_page(col: &mut Column, settings: &mut Settings, areas: usize, closed: usize) {
@@ -1027,7 +1042,7 @@ mod tests {
             pill: corners.debug,
             bar: crate::game_panel::bar_rect(screen, Some(corners.debug)),
             attribution: corners.attribution,
-            right: crate::side_panel::layout(screen, 0.0).tab.x - 8.0,
+            right: crate::side_panel::layout(screen, 0.0).tabs[0].x - 8.0,
         }
     }
 
@@ -1275,7 +1290,7 @@ mod tests {
         ] {
             let side = crate::side_panel::layout(screen, p);
             let mut chrome = chrome_at(screen);
-            chrome.right = side.tab.x - 8.0;
+            chrome.right = side.tabs[0].x - 8.0;
             let r = window_rect(screen, f32::MAX, &chrome);
             assert!(r.x >= 0.0, "{screen}, {p}: {r:?}");
             assert!(
@@ -1357,7 +1372,7 @@ mod tests {
         settings.page = Page::Tiles;
         settings.show_tiles = true;
         settings.show_areas = true;
-        settings.show_shops = true;
+        settings.show_places = [true; 2];
         let text = config_json(&settings);
         assert!(text.contains("\"page\": \"Tiles\""), "{text}");
         assert!(text.contains("\"show_tiles\": true"), "{text}");
@@ -1800,20 +1815,20 @@ mod tests {
 
     #[test]
     fn shops_are_counted_and_shown() {
-        let mut shops = Shops::new();
-        let first = osm_walker::shops::add(&mut shops);
-        osm_walker::shops::add(&mut shops);
+        let mut shops = Places::new();
+        let first = osm_walker::places::add(&mut shops);
+        osm_walker::places::add(&mut shops);
         shops.get_mut(&first).unwrap().place((0.5, 0.4));
         let mut ui = open_on(Page::Shops, false);
-        ui.count_shops(&shops);
-        assert_eq!(ui.shops, [1, 1]);
-        let switch = frame(&mut ui, vec2(-1.0, -1.0), false, 0.0)[2];
-        frame(&mut ui, switch.center(), true, 0.0);
-        assert!(ui.settings.show_shops);
+        ui.count_places([&shops, &Places::new()]);
+        assert_eq!(ui.places, [[1, 1], [0, 0]]);
+        let controls = frame(&mut ui, vec2(-1.0, -1.0), false, 0.0);
+        frame(&mut ui, controls[3].center(), true, 0.0);
+        assert_eq!(ui.settings.show_places, [false, true]);
         ui.hide_all();
-        assert!(!ui.settings.show_shops);
+        assert_eq!(ui.settings.show_places, [false; 2]);
         ui.open_on(Page::Shops);
-        assert!(ui.settings.show_shops);
+        assert_eq!(ui.settings.show_places, [true; 2]);
     }
 
     #[test]

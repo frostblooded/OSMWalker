@@ -1,0 +1,820 @@
+//! The orders he delivers. When he is free, `OFFERS` of them come at once after a random wait; he
+//! picks one within `CHOOSE_S`, or the best one is taken for him. Then he walks to its restaurant,
+//! waits there for it, and carries it to the client. `Scout` makes the next offers up during the
+//! wait: a random restaurant and client each, and the real route between them, which is what he is
+//! paid for. `walker` does the walking.
+
+use std::collections::{HashMap, HashSet};
+
+use serde_json::{Value, json};
+
+use crate::TileId;
+use crate::cell::NodeId;
+use crate::conditions::Locks;
+use crate::graph::{StreetGraph, distance_m, node_world};
+use crate::pathfind::{CellState, Loader, PathSettings, Run, Step, TILE_LIMIT};
+use crate::places::{PlaceId, Places};
+use crate::route::{Path, Stop, snap_cells};
+use crate::walker::{
+    GoalName, NAME_RADIUS_M, SNAP_M, SPEED_MPS, Search, Walker, cells_load, filter, goal_text,
+    node_at, open_nodes,
+};
+
+/// How many orders come at once.
+pub const OFFERS: usize = 3;
+/// Seconds he has to pick one of them.
+pub const CHOOSE_S: f64 = 10.0;
+/// Seconds without orders, from the least to the most.
+const WAIT_S: (f64, f64) = (10.0, 60.0);
+/// Seconds an order takes at the restaurant.
+const COOK_S: (f64, f64) = (0.0, 30.0);
+/// How far from its restaurant a client may be, in a straight line.
+const CLIENT_RADIUS_M: f64 = 2000.0;
+/// Orders come from this many of the restaurants nearest to him.
+const NEAREST: usize = 5;
+/// How many nodes the search for a client follows in a frame, about 5 ms in debug builds.
+const SEARCH_NODES: usize = 2000;
+/// Clients with no route from a restaurant before it is given up.
+const MAX_MISSES: usize = 5;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Order {
+    pub restaurant: PlaceId,
+    /// The node he picks it up at, and the client's.
+    pub pickup: NodeId,
+    pub client: NodeId,
+    /// The way from the restaurant to the client, which he is paid for.
+    pub paid_m: f64,
+    /// The way to the restaurant from where he was when it was offered.
+    pub to_pickup_m: f64,
+}
+
+impl Order {
+    /// How long all of it takes him, with the usual wait at the restaurant.
+    pub fn seconds(&self) -> f64 {
+        (self.to_pickup_m + self.paid_m) / SPEED_MPS + (COOK_S.0 + COOK_S.1) / 2.0
+    }
+}
+
+/// What a save keeps. The times left are in seconds.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Stage {
+    /// No orders yet.
+    Waiting {
+        left: f64,
+    },
+    Choosing {
+        offers: Vec<Order>,
+        left: f64,
+    },
+    /// On the way to the restaurant, or first to a shop when he was going there.
+    Fetching(Order),
+    /// At the restaurant, where it takes `of` seconds in all.
+    Cooking {
+        order: Order,
+        left: f64,
+        of: f64,
+    },
+    Delivering(Order),
+}
+
+/// The routes of an offer: him to the restaurant, and from there to the client.
+pub type Routes = [Vec<(f64, f64)>; 2];
+
+pub struct Orders {
+    pub stage: Stage,
+    /// The routes of the offers. None after a reload, which only leaves them off the map.
+    /// shortcut: not saved, for at most `CHOOSE_S`; search them again if that time grows.
+    pub routes: Vec<Routes>,
+    scout: Scout,
+    /// The nodes of the orders in `stage`, and whether every cell that could name them was loaded.
+    names: HashMap<NodeId, (GoalName, bool)>,
+    /// Random numbers.
+    random: fn() -> u32,
+}
+
+/// Something between `least` and `most`.
+fn between(random: fn() -> u32, (least, most): (f64, f64)) -> f64 {
+    least + (most - least) * f64::from(random()) / f64::from(u32::MAX)
+}
+
+impl Orders {
+    /// Goes on from a saved `stage`; without one the first orders are still to come.
+    pub fn new(stage: Option<Stage>, random: fn() -> u32) -> Self {
+        let left = between(random, WAIT_S);
+        Orders {
+            stage: stage.unwrap_or(Stage::Waiting { left }),
+            routes: Vec::new(),
+            scout: Scout::default(),
+            names: HashMap::new(),
+            random,
+        }
+    }
+
+    /// The order he has taken.
+    pub fn taken(&self) -> Option<&Order> {
+        match &self.stage {
+            Stage::Waiting { .. } | Stage::Choosing { .. } => None,
+            Stage::Fetching(order) | Stage::Delivering(order) => Some(order),
+            Stage::Cooking { order, .. } => Some(order),
+        }
+    }
+
+    pub fn offers(&self) -> &[Order] {
+        match &self.stage {
+            Stage::Choosing { offers, .. } => offers,
+            _ => &[],
+        }
+    }
+
+    /// Where the order he has taken sends him now.
+    pub fn target(&self) -> Option<NodeId> {
+        target(&self.stage)
+    }
+
+    /// The offer that brings the most euros for its time, which is the one taken for him.
+    pub fn best(&self, pay: impl Fn(&Order) -> u64) -> usize {
+        let rate = |order: &Order| pay(order) as f64 / order.seconds();
+        let rates: Vec<f64> = self.offers().iter().map(rate).collect();
+        // The first of equal ones.
+        (0..rates.len())
+            .rev()
+            .fold(0, |best, i| if rates[i] >= rates[best] { i } else { best })
+    }
+
+    /// He takes offer `index`; the others are gone.
+    pub fn take(&mut self, index: usize) {
+        if let Stage::Choosing { offers, .. } = &mut self.stage {
+            self.stage = Stage::Fetching(offers.swap_remove(index));
+            self.routes.clear();
+        }
+    }
+
+    /// How `walker` calls a node of the orders in `stage`.
+    pub fn name(&self, node: NodeId) -> Option<&GoalName> {
+        self.names.get(&node).map(|(name, _)| name)
+    }
+
+    /// One frame `dt` seconds long, before the walker's. `pay` is what an order would bring him now;
+    /// `state` gives any z14 tile's state. Returns the tiles to request now.
+    pub fn step(
+        &mut self,
+        (graph, walker, restaurants): (&StreetGraph, &Walker, &Places),
+        state: impl Fn(TileId) -> CellState,
+        dt: f64,
+        pay: impl Fn(&Order) -> u64,
+    ) -> Vec<TileId> {
+        let mut fetch = Vec::new();
+        match &mut self.stage {
+            Stage::Waiting { left } => {
+                *left = (*left - dt).max(0.0);
+                let ready = self.scout.step(
+                    (graph, walker, restaurants),
+                    &state,
+                    self.random,
+                    &mut fetch,
+                );
+                if *left == 0.0 && self.scout.stuck {
+                    // Tiles that failed may load now.
+                    self.scout = Scout::default();
+                    *left = between(self.random, WAIT_S);
+                } else if *left == 0.0 && ready {
+                    let (offers, routes) =
+                        std::mem::take(&mut self.scout).found.into_iter().unzip();
+                    self.routes = routes;
+                    let left = CHOOSE_S;
+                    self.stage = Stage::Choosing { offers, left };
+                }
+            }
+            Stage::Choosing { left, .. } => {
+                *left -= dt;
+                if *left <= 0.0 {
+                    self.take(self.best(pay));
+                }
+            }
+            Stage::Cooking { order, left, .. } => {
+                *left -= dt;
+                if *left <= 0.0 {
+                    self.stage = Stage::Delivering(order.clone());
+                }
+            }
+            Stage::Fetching(_) | Stage::Delivering(_) => {}
+        }
+        self.name_nodes(graph, &walker.locks);
+        fetch
+    }
+
+    fn name_nodes(&mut self, graph: &StreetGraph, locks: &Locks) {
+        let nodes = nodes(&self.stage);
+        self.names.retain(|node, _| nodes.contains(node));
+        for node in nodes {
+            let old = self.names.get(&node);
+            if old.is_some_and(|(_, whole)| *whole) {
+                continue;
+            }
+            let mut cells = snap_cells(node_world(node), NAME_RADIUS_M).into_iter();
+            let whole = cells.all(|tile| graph.has_cell(tile));
+            if whole || old.is_none() {
+                self.names
+                    .insert(node, (goal_text(graph, node, locks), whole));
+            }
+        }
+    }
+
+    /// The walker asks for his next goal, standing at node `at`; `goal` is the one he had. Moves on
+    /// to the next stage when he reached the one of his order, and returns the order when he has
+    /// delivered it. One with no route any more is dropped.
+    pub fn next_goal(
+        &mut self,
+        at: NodeId,
+        goal: Option<NodeId>,
+    ) -> (Option<NodeId>, Option<Order>) {
+        let target = self.target();
+        if target.is_none() || goal != target {
+            return (target, None);
+        }
+        let free = Stage::Waiting {
+            left: between(self.random, WAIT_S),
+        };
+        if goal != Some(at) {
+            self.stage = free;
+            return (None, None);
+        }
+        let delivered = match std::mem::replace(&mut self.stage, free) {
+            Stage::Fetching(order) => {
+                let of = between(self.random, COOK_S);
+                self.stage = Stage::Cooking {
+                    order,
+                    left: of,
+                    of,
+                };
+                None
+            }
+            Stage::Delivering(order) => Some(order),
+            _ => unreachable!("only these have a target"),
+        };
+        (None, delivered)
+    }
+}
+
+/// Where `stage` sends him.
+pub fn target(stage: &Stage) -> Option<NodeId> {
+    match stage {
+        Stage::Fetching(order) => Some(order.pickup),
+        Stage::Delivering(order) => Some(order.client),
+        _ => None,
+    }
+}
+
+/// The nodes of every order in `stage`.
+pub fn nodes(stage: &Stage) -> Vec<NodeId> {
+    let orders = match stage {
+        Stage::Waiting { .. } => &[],
+        Stage::Choosing { offers, .. } => offers.as_slice(),
+        Stage::Fetching(order) | Stage::Delivering(order) => std::slice::from_ref(order),
+        Stage::Cooking { order, .. } => std::slice::from_ref(order),
+    };
+    let ends = orders.iter().flat_map(|order| [order.pickup, order.client]);
+    ends.collect()
+}
+
+/// The restaurants outside closed areas, as world fractions.
+pub fn open_restaurants<'a>(
+    restaurants: &'a Places,
+    locks: &'a Locks,
+) -> impl Iterator<Item = (PlaceId, (f64, f64))> + 'a {
+    let placed = restaurants
+        .iter()
+        .filter_map(|(&id, place)| Some((id, place.world()?)));
+    placed.filter(|&(_, world)| !locks.is_closed_at(world))
+}
+
+/// Makes up the next offers over many frames, as it may have to load tiles.
+#[derive(Default)]
+struct Scout {
+    /// Where he will be when he takes one. A change starts it over.
+    from: Option<(f64, f64)>,
+    found: Vec<(Order, Routes)>,
+    task: Option<Task>,
+    /// The tiles requested to find the streets near a restaurant.
+    asked: HashSet<TileId>,
+    /// The restaurants with no way there, or with no client to go to.
+    useless: HashSet<PlaceId>,
+    /// No open restaurant is left to try.
+    stuck: bool,
+}
+
+/// One offer in the making.
+struct Task {
+    restaurant: (PlaceId, (f64, f64)),
+    /// Its node and the route there, once found.
+    pickup: Option<(NodeId, Path)>,
+    /// The nodes a client may live at, once found.
+    clients: Vec<NodeId>,
+    search: Option<Search>,
+    /// The client being tried.
+    client: NodeId,
+    leg: Option<(Loader, Run)>,
+    misses: usize,
+}
+
+/// What a step of a `Task` came to.
+enum Tried {
+    Busy,
+    Found(Order, Routes),
+    Useless,
+}
+
+/// The search for the way from `from` to `to`, exactly as the walker does it.
+fn leg(from: (f64, f64), to: NodeId) -> Option<(Loader, Run)> {
+    let settings = PathSettings {
+        snap_m: SNAP_M,
+        filter: filter(),
+        tile_limit: TILE_LIMIT,
+    };
+    Some((
+        Loader::new(settings, [from, node_world(to)]),
+        Run::default(),
+    ))
+}
+
+impl Scout {
+    /// True once all offers are found.
+    fn step(
+        &mut self,
+        (graph, walker, restaurants): (&StreetGraph, &Walker, &Places),
+        state: &impl Fn(TileId) -> CellState,
+        random: fn() -> u32,
+        fetch: &mut Vec<TileId>,
+    ) -> bool {
+        // On a trip to a shop he starts from there.
+        let from = walker.goal().map_or_else(|| walker.position(), node_world);
+        if self.from != Some(from) {
+            *self = Scout {
+                from: Some(from),
+                ..Scout::default()
+            };
+        }
+        if self.found.len() == OFFERS {
+            return true;
+        }
+        let Some(task) = &mut self.task else {
+            let mut near: Vec<_> = open_restaurants(restaurants, &walker.locks).collect();
+            if near.iter().all(|(id, _)| self.useless.contains(id)) {
+                self.stuck = true;
+                return false;
+            }
+            self.stuck = false;
+            near.retain(|(id, _)| !self.useless.contains(id));
+            let away = |world| distance_m(from, world);
+            near.sort_by(|a, b| away(a.1).total_cmp(&away(b.1)));
+            near.truncate(NEAREST);
+            self.task = Some(Task {
+                restaurant: near[random() as usize % near.len()],
+                pickup: None,
+                clients: Vec::new(),
+                search: None,
+                client: 0,
+                leg: None,
+                misses: 0,
+            });
+            return false;
+        };
+        let place = (graph, &*walker.locks, from);
+        match task.step(place, state, random, (&mut self.asked, fetch)) {
+            Tried::Busy => return false,
+            Tried::Found(order, routes) => self.found.push((order, routes)),
+            Tried::Useless => drop(self.useless.insert(task.restaurant.0)),
+        }
+        self.task = None;
+        self.found.len() == OFFERS
+    }
+}
+
+impl Task {
+    fn step(
+        &mut self,
+        (graph, locks, from): (&StreetGraph, &Locks, (f64, f64)),
+        state: &impl Fn(TileId) -> CellState,
+        random: fn() -> u32,
+        (asked, fetch): (&mut HashSet<TileId>, &mut Vec<TileId>),
+    ) -> Tried {
+        // A route being searched, to the restaurant or from there to the client.
+        if let Some((loader, run)) = &mut self.leg {
+            let closed = |n| locks.is_closed(n);
+            match loader.step_avoiding(graph, state, run, &closed) {
+                Step::Wait => return Tried::Busy,
+                Step::Fetch(tiles) => {
+                    fetch.extend(tiles);
+                    return Tried::Busy;
+                }
+                Step::Done => {}
+            }
+            let path = run.path.take().filter(|path| path.stop == Stop::Arrived);
+            self.leg = None;
+            match (&mut self.pickup, path) {
+                (Some((pickup, way)), Some(path)) => {
+                    let order = Order {
+                        restaurant: self.restaurant.0,
+                        pickup: *pickup,
+                        client: self.client,
+                        paid_m: path.length_m,
+                        to_pickup_m: way.length_m,
+                    };
+                    return Tried::Found(order, [std::mem::take(&mut way.points), path.points]);
+                }
+                (Some(_), None) => {
+                    self.misses += 1;
+                    if self.misses == MAX_MISSES {
+                        return Tried::Useless;
+                    }
+                }
+                (none, Some(path)) => *none = Some((self.client, path)),
+                (None, None) => return Tried::Useless,
+            }
+        }
+        let world = self.restaurant.1;
+        let Some((pickup, _)) = self.pickup else {
+            if cells_load(world, CLIENT_RADIUS_M, state, asked, fetch) {
+                return Tried::Busy;
+            }
+            let Some(node) = node_at(graph, world, locks) else {
+                return Tried::Useless;
+            };
+            self.client = node;
+            self.leg = leg(from, node);
+            return Tried::Busy;
+        };
+        if self.clients.is_empty() {
+            let Some(mut nodes) = open_nodes(graph, pickup, locks, &mut self.search, SEARCH_NODES)
+            else {
+                return Tried::Busy;
+            };
+            let near = |n| distance_m(node_world(n), world) <= CLIENT_RADIUS_M;
+            nodes.retain(|&n| n != pickup && near(n));
+            if nodes.is_empty() {
+                return Tried::Useless;
+            }
+            self.clients = nodes;
+        }
+        self.client = self.clients[random() as usize % self.clients.len()];
+        self.leg = leg(node_world(pickup), self.client);
+        Tried::Busy
+    }
+}
+
+pub fn stage_json(stage: &Stage) -> Value {
+    let order = |order: &Order| {
+        let Order {
+            restaurant,
+            pickup,
+            client,
+            paid_m,
+            to_pickup_m,
+        } = order;
+        json!({
+            "restaurant": restaurant.0,
+            "pickup": pickup,
+            "client": client,
+            "paid_m": paid_m,
+            "to_pickup_m": to_pickup_m,
+        })
+    };
+    match stage {
+        Stage::Waiting { left } => json!({ "stage": "waiting", "left": left }),
+        Stage::Choosing { offers, left } => {
+            let offers: Vec<Value> = offers.iter().map(order).collect();
+            json!({ "stage": "choosing", "offers": offers, "left": left })
+        }
+        Stage::Fetching(taken) => json!({ "stage": "fetching", "order": order(taken) }),
+        Stage::Cooking {
+            order: taken,
+            left,
+            of,
+        } => json!({ "stage": "cooking", "order": order(taken), "left": left, "of": of }),
+        Stage::Delivering(taken) => json!({ "stage": "delivering", "order": order(taken) }),
+    }
+}
+
+/// None when anything in it is missing or can't be.
+pub fn parse_stage(json: &Value) -> Option<Stage> {
+    let number = |json: &Value| json.as_f64().filter(|n| (0.0..1e7).contains(n));
+    let seconds = |key: &str, most| number(&json[key]).filter(|&s| s <= most);
+    let order = |json: &Value| {
+        Some(Order {
+            restaurant: PlaceId(json["restaurant"].as_u64()?),
+            pickup: parse_node(&json["pickup"])?,
+            client: parse_node(&json["client"])?,
+            paid_m: number(&json["paid_m"])?,
+            to_pickup_m: number(&json["to_pickup_m"])?,
+        })
+    };
+    Some(match json["stage"].as_str()? {
+        "waiting" => Stage::Waiting {
+            left: seconds("left", WAIT_S.1)?,
+        },
+        "choosing" => {
+            let offers = json["offers"].as_array()?.iter().map(order);
+            let offers: Vec<Order> = offers.collect::<Option<_>>()?;
+            Stage::Choosing {
+                offers: Some(offers).filter(|offers| offers.len() == OFFERS)?,
+                left: seconds("left", CHOOSE_S)?,
+            }
+        }
+        "fetching" => Stage::Fetching(order(&json["order"])?),
+        "cooking" => {
+            let of = seconds("of", COOK_S.1)?;
+            Stage::Cooking {
+                order: order(&json["order"])?,
+                left: seconds("left", of)?,
+                of,
+            }
+        }
+        "delivering" => Stage::Delivering(order(&json["order"])?),
+        _ => return None,
+    })
+}
+
+/// A node on the map: off it, the cells around it would be the whole world.
+pub fn parse_node(json: &Value) -> Option<NodeId> {
+    json.as_u64().filter(|&node| {
+        let (x, y) = node_world(node);
+        x < 1.0 && y < 1.0
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell as StdCell;
+    use std::collections::BTreeSet;
+    use std::rc::Rc;
+
+    use super::*;
+    use crate::cell::{Cell, RoadClass, Way, node_id};
+    use crate::conditions::{AreaProperties, Condition};
+    use crate::places::Place;
+    use crate::walker::State;
+    use crate::world_lat_lon;
+
+    const CELL: TileId = TileId {
+        z: 14,
+        x: 9253,
+        y: 6039,
+    };
+
+    fn random() -> u32 {
+        thread_local!(static SEED: StdCell<u32> = const { StdCell::new(1) });
+        SEED.with(|seed| {
+            seed.set(
+                seed.get()
+                    .wrapping_mul(1_664_525)
+                    .wrapping_add(1_013_904_223),
+            );
+            seed.get()
+        })
+    }
+
+    fn at(i: i64) -> NodeId {
+        node_id(9253 * 4096 + 100 * i, 6039 * 4096 + 3000)
+    }
+
+    /// A street of nodes `at(1)` to `at(39)`, some 45 m apart, and one cut off from it.
+    fn street() -> StreetGraph {
+        let way = |nodes: Vec<NodeId>| Way {
+            class: RoadClass::Minor,
+            name: "ул. А".into(),
+            level: 0,
+            nodes,
+        };
+        let island = [3000, 3010].map(|y| node_id(9253 * 4096 + 2000, 6039 * 4096 + y + 750));
+        let mut graph = StreetGraph::default();
+        graph.add_cell(Cell {
+            places: Vec::new(),
+            tile: CELL,
+            ways: vec![way((1..40).map(at).collect()), way(island.into())],
+        });
+        graph
+    }
+
+    fn restaurants(nodes: &[NodeId]) -> Places {
+        let place = |&node: &NodeId| Place {
+            position: Some(world_lat_lon(node_world(node))),
+        };
+        (0..).map(PlaceId).zip(nodes.iter().map(place)).collect()
+    }
+
+    /// Every cell loaded.
+    fn loaded(_: TileId) -> CellState {
+        CellState::InGraph
+    }
+
+    fn pay(order: &Order) -> u64 {
+        order.paid_m as u64
+    }
+
+    struct Game {
+        graph: StreetGraph,
+        walker: Walker,
+        orders: Orders,
+        restaurants: Places,
+        delivered: Vec<Order>,
+    }
+
+    impl Game {
+        fn new(restaurants: Places) -> Self {
+            Game {
+                graph: street(),
+                walker: Walker::new(at(5)),
+                orders: Orders::new(None, random),
+                restaurants,
+                delivered: Vec::new(),
+            }
+        }
+
+        fn frame(&mut self, dt: f64) {
+            let world = (&self.graph, &self.walker, &self.restaurants);
+            self.orders.step(world, loaded, dt, pay);
+            self.walker.has_order = self.orders.taken().is_some();
+            let goal = self.walker.goal();
+            self.walker.update(&self.graph, loaded, dt, |_, at| {
+                let (next, delivered) = self.orders.next_goal(at, goal);
+                self.delivered.extend(delivered);
+                next
+            });
+        }
+
+        /// Frames of `dt` until `done`; returns the seconds.
+        fn until(&mut self, dt: f64, done: impl Fn(&Game) -> bool) -> f64 {
+            for i in 0..5000 {
+                if done(self) {
+                    return f64::from(i) * dt;
+                }
+                self.frame(dt);
+            }
+            panic!("still {:?}", self.orders.stage);
+        }
+    }
+
+    #[test]
+    fn three_orders_come_at_once_and_the_best_is_taken_after_ten_seconds() {
+        let mut game = Game::new(restaurants(&[at(10), at(30)]));
+        for _ in 0..10 {
+            let waited = game.until(0.1, |game| !game.orders.offers().is_empty());
+            assert!((9.9..61.0).contains(&waited), "{waited} s");
+            let offers = game.orders.offers().to_vec();
+            assert_eq!((offers.len(), game.orders.routes.len()), (OFFERS, OFFERS));
+            for (order, [to, on]) in offers.iter().zip(&game.orders.routes) {
+                // Along this street the way is the distance.
+                let far = |a, b| distance_m(node_world(a), node_world(b));
+                assert!((order.paid_m - far(order.pickup, order.client)).abs() < 0.1);
+                assert!((order.to_pickup_m - far(game.walker.at, order.pickup)).abs() < 0.1);
+                assert_eq!(on.first(), Some(&node_world(order.pickup)));
+                assert_eq!(on.last(), Some(&node_world(order.client)));
+                assert_eq!(to.last(), Some(&node_world(order.pickup)));
+                assert_eq!(game.orders.name(order.client).unwrap().name, "ул. А");
+            }
+            let rate = |order: &Order| pay(order) as f64 / order.seconds();
+            let best = offers.iter().map(rate).fold(0.0, f64::max);
+            let chose = game.until(0.1, |game| game.orders.taken().is_some());
+            assert!((chose - CHOOSE_S).abs() < 0.2, "{chose} s");
+            let taken = game.orders.taken().unwrap().clone();
+            assert_eq!(rate(&taken), best);
+
+            let is_cooking = |game: &Game| matches!(game.orders.stage, Stage::Cooking { .. });
+            game.until(0.1, is_cooking);
+            assert_eq!(game.walker.position(), node_world(taken.pickup));
+            let Stage::Cooking { of, .. } = game.orders.stage else {
+                unreachable!()
+            };
+            let cooked = game.until(0.1, |game| !is_cooking(game));
+            assert!(
+                (cooked - of).abs() < 0.2 && of <= 30.0,
+                "{cooked} of {of} s"
+            );
+            assert_eq!(game.orders.target(), Some(taken.client));
+            game.until(0.1, |game| !game.delivered.is_empty());
+            assert_eq!(game.walker.position(), node_world(taken.client));
+            assert_eq!(std::mem::take(&mut game.delivered), [taken]);
+            assert!(matches!(game.orders.stage, Stage::Waiting { .. }));
+            assert!(matches!(game.walker.state, State::Idle));
+        }
+    }
+
+    #[test]
+    fn he_takes_the_one_he_picks_and_a_trip_to_a_shop_comes_between_orders() {
+        let mut game = Game::new(restaurants(&[at(10)]));
+        game.walker
+            .set_shops(&restaurants(&[at(39)]), Default::default());
+        game.until(1.0, |game| !game.orders.offers().is_empty());
+        let picked = game.orders.offers()[2].clone();
+        // He sets off to the shop, and takes an order on the way.
+        game.walker.queue_trip();
+        game.frame(0.1);
+        assert_eq!(game.walker.goal(), Some(at(39)));
+        game.orders.take(2);
+        assert_eq!(game.orders.taken(), Some(&picked));
+        game.until(1.0, |game| game.walker.position() == node_world(at(39)));
+        // Asked for on the way to the restaurant, the next trip waits for the delivery.
+        game.until(1.0, |game| game.walker.goal() == Some(picked.pickup));
+        game.walker.queue_trip();
+        game.until(1.0, |game| {
+            assert_ne!(game.walker.goal(), Some(at(39)));
+            !game.delivered.is_empty()
+        });
+        game.frame(0.1);
+        assert_eq!(game.walker.goal(), Some(at(39)));
+    }
+
+    #[test]
+    fn only_restaurants_he_can_get_to_have_orders() {
+        let cut_off = node_id(9253 * 4096 + 2000, 6039 * 4096 + 3750);
+        let mut game = Game::new(restaurants(&[cut_off, at(20)]));
+        game.until(1.0, |game| !game.orders.offers().is_empty());
+        assert!(
+            game.orders
+                .offers()
+                .iter()
+                .all(|order| order.pickup == at(20))
+        );
+
+        // The end of the street is closed: no client lives there and its restaurant has no orders.
+        let mut properties = AreaProperties::default();
+        let end = properties.area_at(node_world(at(39))).unwrap();
+        properties.set_conditions(end, vec![Condition::GoalsCompleted(1)]);
+        let locks = Rc::new(Locks::new(&properties, 0, BTreeSet::new()));
+        let mut game = Game::new(restaurants(&[at(2), at(39)]));
+        game.walker.set_locks(&game.graph, locks.clone());
+        for _ in 0..10 {
+            game.until(1.0, |game| !game.orders.offers().is_empty());
+            for order in game.orders.offers() {
+                assert!(order.pickup == at(2) && !locks.is_closed(order.client));
+            }
+            game.orders = Orders::new(None, random);
+        }
+
+        // With none in reach he waits, and tries again.
+        let mut game = Game::new(restaurants(&[cut_off]));
+        for _ in 0..500 {
+            game.frame(1.0);
+            assert!(matches!(game.orders.stage, Stage::Waiting { .. }));
+        }
+        game.restaurants = restaurants(&[at(20)]);
+        game.until(1.0, |game| !game.orders.offers().is_empty());
+    }
+
+    #[test]
+    fn an_order_with_no_route_any_more_is_dropped() {
+        let mut game = Game::new(restaurants(&[at(20)]));
+        game.until(1.0, |game| !game.orders.offers().is_empty());
+        game.orders.take(0);
+        let Stage::Fetching(order) = &mut game.orders.stage else {
+            unreachable!()
+        };
+        order.pickup = node_id(9253 * 4096 + 2000, 6039 * 4096 + 3750);
+        game.until(0.0, |game| game.orders.taken().is_none());
+        assert!(game.delivered.is_empty());
+    }
+
+    #[test]
+    fn every_stage_survives_a_save() {
+        let order = |i: u64| Order {
+            restaurant: PlaceId(7 + i),
+            pickup: at(3),
+            client: at(9),
+            paid_m: 321.5,
+            to_pickup_m: 0.0,
+        };
+        let stages = [
+            Stage::Waiting { left: 12.5 },
+            Stage::Choosing {
+                offers: vec![order(0), order(1), order(2)],
+                left: 0.0,
+            },
+            Stage::Fetching(order(0)),
+            Stage::Cooking {
+                order: order(0),
+                left: 3.0,
+                of: 9.0,
+            },
+            Stage::Delivering(order(0)),
+        ];
+        for stage in stages {
+            assert_eq!(parse_stage(&stage_json(&stage)), Some(stage));
+        }
+        for bad in [
+            "null",
+            r#"{"stage": "waiting"}"#,
+            r#"{"stage": "waiting", "left": -1}"#,
+            r#"{"stage": "waiting", "left": 61}"#,
+            r#"{"stage": "choosing", "left": 5, "offers": []}"#,
+            r#"{"stage": "delivering", "order": {"restaurant": 1, "pickup": 5}}"#,
+            r#"{"stage": "sleeping"}"#,
+        ] {
+            assert_eq!(
+                parse_stage(&serde_json::from_str(bad).unwrap()),
+                None,
+                "{bad}"
+            );
+        }
+    }
+}

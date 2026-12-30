@@ -8,7 +8,7 @@ use osm_walker::style;
 
 const DOCS: [&str; 4] = ["CLAUDE.md", "docs", ".claude", "assets"];
 /// The files that draw chrome.
-const CHROME: [&str; 19] = [
+const CHROME: [&str; 20] = [
     "area_map",
     "art",
     "debug_ui",
@@ -22,6 +22,7 @@ const CHROME: [&str; 19] = [
     "locked",
     "main",
     "menu",
+    "order_card",
     "shop_card",
     "side_panel",
     "sign",

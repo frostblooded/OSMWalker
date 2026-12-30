@@ -68,7 +68,7 @@ Tools for the maintainer. They stay dense and plain, and follow the picked look 
 3. One system: the same button, corner, edge, depth and type everywhere.
 4. Read order: the goal and the main action first, quiet things quiet.
 5. Spacing: one scale, shared edges and baselines, inner gaps smaller than outer. A theme may tilt or overlap on purpose; it must look meant.
-6. Every state: loading, loading failed, searching, walking, no goal, a very long goal name, a coordinate goal, path off, follow off, arrival (also a second during the first), save failed. Shop: nothing affordable, empty and full cart, trip queued, walking there, items received, no shop in the open areas. Menu: saved, save failed, settings, reset question, reset failed. Hover, pressed and disabled on every control.
+6. Every state: loading, loading failed, waiting for orders, no restaurant, picking one, searching, walking, at the restaurant, a very long goal name, a coordinate goal, path off, follow off, arrival (also a second during the first), save failed. Orders: none, three to pick from, one taken, one that comes while the shop is open. Shop: nothing affordable, empty and full cart, trip queued, walking there, items received, no shop in the open areas. Menu: saved, save failed, settings, reset question, reset failed. Hover, pressed and disabled on every control.
 7. 480x360, five-digit money and the longest street name.
 8. Contrast, computed.
 

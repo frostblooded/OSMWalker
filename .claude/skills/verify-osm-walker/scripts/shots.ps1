@@ -1,7 +1,6 @@
 # Takes several smoke screenshots at once.
-# Usage: shots.ps1 -Out <dir> -Shots "<name>[:<ui page>[:earn|thinking|failed]],..." [-Jobs 4] [-Exe <path>] [-Cwd <dir>]
+# Usage: shots.ps1 -Out <dir> -Shots "<name>[:<ui page>[:earn|failed]],..." [-Jobs 4] [-Exe <path>] [-Cwd <dir>]
 # "plain" is a bare map shot, "p1:panel" shows the chrome, "e:panel:earn" the arrival feedback,
-# "t:panel:thinking" the bar while he chooses a goal,
 # "f:panel:failed" (or menu) a failed save, "r:menu_confirm:failed" a failed reset.
 # Prints each shot's exit code; the app's output is in <name>.log and <name>.out. Exits 1 if any failed.
 param([Parameter(Mandatory)][string]$Out, [Parameter(Mandatory)][string]$Shots, [int]$Jobs = 4,
@@ -18,7 +17,6 @@ $all = foreach ($shot in $Shots -split ",") {
   $env:OSM_WALKER_SMOKE_SCREENSHOT = "$Out\$name.png"
   $env:OSM_WALKER_SMOKE_UI = $page
   $env:OSM_WALKER_SMOKE_EARN = if ($state -eq "earn") { "1" } else { "" }
-  $env:OSM_WALKER_SMOKE_THINKING = if ($state -eq "thinking") { "1" } else { "" }
   $env:OSM_WALKER_SMOKE_SAVE_FAILED = if ($state -eq "failed") { "1" } else { "" }
   $app = Start-Process $Exe -WorkingDirectory $Cwd -PassThru -NoNewWindow `
     -RedirectStandardError "$Out\$name.log" -RedirectStandardOutput "$Out\$name.out"

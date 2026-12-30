@@ -5,7 +5,7 @@
 
 use macroquad::models::{Mesh, Vertex, draw_mesh};
 use macroquad::prelude::*;
-use osm_walker::shops::{ShopId, Shops};
+use osm_walker::places::{PlaceId, PlaceKind, Places};
 use osm_walker::style::{self, hex, rgba};
 
 use crate::area_map::HALO;
@@ -343,11 +343,12 @@ pub const BADGE_H: f32 = 18.0;
 /// The white ring around a badge's dark fill.
 const BADGE_RING: f32 = 1.5;
 
-pub fn draw_badge(font: &LabelFont, r: Rect, label: &str) {
+/// `rgb` fills it.
+pub fn draw_badge(font: &LabelFont, r: Rect, label: &str, rgb: u32) {
     let radius = r.h / 2.0;
     rounded_rect(r, radius, hex(style::SURFACE));
     let fill = inset(r, BADGE_RING);
-    rounded_rect(fill, radius - BADGE_RING, hex(style::TEXT));
+    rounded_rect(fill, radius - BADGE_RING, hex(rgb));
     let look = Look(CAPTION, Weight::SemiBold, hex(style::SURFACE));
     text_centred(font, label, r, look);
 }
@@ -1212,6 +1213,42 @@ pub fn round_line(pixels: &[Vec2], screen: Vec2, width: f32, color: Color) {
     }
 }
 
+/// As `round_line`, in dashes `dash` long with `gap` between them, which run on through the corners.
+pub fn dashed_line(
+    pixels: &[Vec2],
+    screen: Vec2,
+    width: f32,
+    color: Color,
+    (dash, gap): (f32, f32),
+) {
+    let window = inset(Rect::new(0.0, 0.0, screen.x, screen.y), -width - dash);
+    let mut at = 0.0;
+    for s in pixels.windows(2) {
+        let (a, b) = (s[0], s[1]);
+        let length = a.distance(b);
+        let bounds = Rect::new(
+            a.x.min(b.x),
+            a.y.min(b.y),
+            (a.x - b.x).abs(),
+            (a.y - b.y).abs(),
+        );
+        if length > 0.0 && inset(bounds, -1.0).overlaps(&window) {
+            let mut from = -(at % (dash + gap));
+            while from < length {
+                let ends = [from.max(0.0), (from + dash).min(length)];
+                if ends[0] < ends[1] {
+                    let [p, q] = ends.map(|t| a.lerp(b, t / length));
+                    if window.contains(p) || window.contains(q) {
+                        round_line(&[p, q], screen, width, color);
+                    }
+                }
+                from += dash + gap;
+            }
+        }
+        at += length;
+    }
+}
+
 /// The goal ring's circles, outside in.
 pub const GOAL_RADII: [f32; 3] = [9.0, 6.0, 2.5];
 
@@ -1224,32 +1261,40 @@ pub fn goal_rings(c: Vec2, radii: [f32; 3], alpha: f32) {
 }
 
 /// Half a shop mark's side.
-pub const SHOP_MARK: f32 = 14.0;
+pub const PLACE_MARK: f32 = 14.0;
 
-/// A shop's mark at a screen pixel, the same size at every zoom; `lit` while the editor points it
-/// out.
-pub fn draw_shop(Vec2 { x, y }: Vec2, lit: bool) {
+/// The mark of a shop, restaurant or client at a screen pixel, the same size at every zoom; `lit`
+/// while the editor or an order points it out.
+pub fn draw_place(picture: Picture, Vec2 { x, y }: Vec2, lit: bool) {
     if lit {
         draw_circle(x, y, 18.0, hex(style::SURFACE));
         draw_circle(x, y, 16.5, hex(style::ACCENT));
     }
-    let side = 2.0 * SHOP_MARK;
-    let r = Rect::new(x - SHOP_MARK, y - SHOP_MARK, side, side);
-    art::draw_picture(Picture::Shop, r);
+    let side = 2.0 * PLACE_MARK;
+    let r = Rect::new(x - PLACE_MARK, y - PLACE_MARK, side, side);
+    art::draw_picture(picture, r);
 }
 
-/// Every placed shop with its number; `to_screen` gives the pixel of a world fraction.
-pub fn draw_all_shops(
-    shops: &Shops,
-    lit: impl Fn(ShopId) -> bool,
+pub fn place_picture(kind: PlaceKind) -> Picture {
+    match kind {
+        PlaceKind::Shop => Picture::Shop,
+        PlaceKind::Restaurant => Picture::Restaurant,
+    }
+}
+
+/// Every placed shop or restaurant with its number; `to_screen` gives the pixel of a world fraction.
+pub fn draw_all_places(
+    kind: PlaceKind,
+    places: &Places,
+    lit: impl Fn(PlaceId) -> bool,
     to_screen: impl Fn((f64, f64)) -> Vec2,
     font: &LabelFont,
 ) {
-    for (i, (&id, shop)) in shops.iter().enumerate() {
-        let Some(c) = shop.world().map(&to_screen) else {
+    for (i, (&id, place)) in places.iter().enumerate() {
+        let Some(c) = place.world().map(&to_screen) else {
             continue;
         };
-        draw_shop(c, lit(id));
+        draw_place(place_picture(kind), c, lit(id));
         let look = |rgb| Look(CAPTION, Weight::SemiBold, hex(rgb));
         let (x, y) = (c.x + 19.0, baseline(c.y, CAPTION));
         for by in HALO {
@@ -1692,10 +1737,25 @@ pub mod tests {
             "Finding route…",
             "near",
             "in",
-            "No goal",
-            "Thinking about next goal…",
-            "Thinking…",
-            "Arrived",
+            "No orders yet",
+            "Waiting for orders…",
+            "Waiting…",
+            "No restaurants here yet",
+            "Pick an order",
+            "Auto-pick in",
+            "Making the order",
+            "Ready in",
+            "Picking up",
+            "After the shop",
+            "Delivering",
+            "Best",
+            "Take",
+            "No restaurant in the open areas yet",
+            "With the way to the restaurant and the wait",
+            "Orders · 0123456789 to pick from",
+            "0123456789 orders",
+            "Go to shop now",
+            "Delivered!",
             "0123456789 <· min km",
             "Levels · Classes · Paths",
             "1 · Points",
@@ -1726,30 +1786,31 @@ pub mod tests {
             "Sold in shops",
             "Not sold",
             "New item",
-            "+ per goal",
-            "× per goal",
+            "+ pay",
+            "× pay",
+            "× per order",
             "Shop · 0123456789 in the cart",
             "Items",
             "Cart · 0123456789",
             "Close",
             "Add to cart",
             "0123456789 € more needed",
-            "a goal",
-            "Goals would pay",
+            "an order",
+            "1 km would pay",
             "Still to save",
-            "A goal pays",
-            "A goal will pay",
+            "1 km order pays",
+            "1 km pays",
             "Buy this area",
-            "0123456789 more goals needed",
-            "1 more goal needed",
-            "Goals pay ×1.5",
+            "0123456789 more orders needed",
+            "1 more order needed",
+            "Orders pay ×1.5",
             "Unlock price",
             "Multiplier",
             "No effect",
             "Nothing for sale",
             "Remove, get 0123456789 € back",
             "Your cart is empty",
-            "Go to shop after this goal",
+            "Go to shop after this order",
             "Add items first",
             "Shop is next",
             "On the way to the shop",

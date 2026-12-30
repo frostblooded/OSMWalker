@@ -14,10 +14,10 @@ How UI is placed and styled in OSM Walker today. The maintainer asked for a rede
 
 The app is one 800x600 (logical pixels) macroquad window (resizable). Everything that is not the map is chrome:
 
-- **The bar**: top left. The money, the goal with its distance, time and progress, the game's only view controls (Follow and Path), and the button that opens the Esc menu.
+- **The bar**: top left. The money, what he does or where he goes with the distance, time and progress, the game's only view controls (Follow and Path), and the button that opens the Esc menu.
 - **Corner chrome**: one line bottom left with the attribution, FPS and zoom. Quiet, never competing with the bar.
-- **Side panel**: docked right, opened by an always-white tab on the right edge. It holds the shop. The map's centre moves into what it leaves free, and the game goes on beside it.
-- **Map marks**: the player marker, the walk route, the goal ring or its edge marker, the shops in open areas, the gray over closed ones with its line, the marks in them and the open sign. They sit on the map and must read on every Carto colour (roads, parks, water, buildings) at every zoom.
+- **Side panel**: docked right, with two pages, the shop and the orders, each opened by an always-white tab on the right edge. The orders page is the one thing that comes by itself, as he has 10 seconds to pick; it goes back to what was there once an order is taken. After it changed by itself it takes no press until the mouse moves, so a press meant for something else never takes an order. The map's centre moves into what it leaves free, and the game goes on beside it.
+- **Map marks**: the player marker, the walk route, the client or the edge marker, the shops and restaurants in open areas, the gray over closed ones with its line, the marks in them and the open sign. They sit on the map and must read on every Carto colour (roads, parks, water, buildings) at every zoom.
 - **Debug window**: debug builds only, top right, behind the "Debug" button. A tool for the maintainer; dense is fine, but it follows the same system.
 - **Esc menu**: window centre, only while open. The one surface that may dim the map, because the game is paused. Only it, the loading screen, the open sign of an area and, in a small window, the side panel may cover the player.
 - **Loading screen**: the whole window at startup, until the player has spawned and the map around him is ready. No other chrome shows with it. It is opaque except in its 200 ms fade.
@@ -29,14 +29,14 @@ Map labels slide under the chrome, like roads and buildings; never hide a label 
 
 - The map is the main task. Chrome takes the least room that still reads at a glance.
 - Three type sizes across all chrome, plus two larger ones for the shop's figures. Rank with colour and weight, not more sizes.
-- At most one prominent (filled) control in view. Everything else is quiet. In the game it is the shop's "Go to shop after this goal", beside the prices, in the shop and on the open sign of an area for sale, which are all filled because buying is what they are for; the tab that opens the shop stays white. The Esc menu dims it.
+- At most one prominent (filled) control in view. Everything else is quiet. In the game it is the shop's "Go to shop after this order" or Take on the best order, beside the prices, in the shop and on the open sign of an area for sale, which are all filled because buying is what they are for; the tabs stay white. The Esc menu dims it.
 - Status (goal, distance, searching) is a compact line or chip next to what it describes, never a full-width block.
 
 ## Grouping and placement
 
 - Put a control next to the thing it acts on. Walk status (money, goal, distance) and the controls that change the map view (Follow, Path) share the bar: the status first, the view controls right, and the menu button last; debug controls go in the debug window (never loose on the map).
 - Group with space first. Use a surface (card) only when space cannot separate a group from the map, which over a busy map is usually needed for text: a solid surface keeps text legible.
-- Places have fixed jobs: top left the bar, top right Debug, the right edge the side panel and its tab, bottom left attribution, FPS and zoom. The rest belongs to the map. Keep each element in the same place whatever state the game is in, so the eye learns it. One exception: the goal's left edge shifts when the money gains a digit or the save warning shows.
+- Places have fixed jobs: top left the bar, top right Debug, the right edge the side panel and its tabs, bottom left attribution, FPS and zoom. The rest belongs to the map. Keep each element in the same place whatever state the game is in, so the eye learns it. One exception: the goal's left edge shifts when the money gains a digit or the save warning shows.
 - Within a row, the primary group starts at the left, utilities end at the right.
 
 ## Icons and labels
@@ -51,7 +51,7 @@ Map labels slide under the chrome, like roads and buildings; never hide a label 
 
 - Chrome fits on one row per place. Only the bar may take a second row: for a moment on arrival, and always while it is under 500 wide.
 - Never give a single control its own row or box when it can join a neighbour.
-- Show a control only when it applies. The bar's Follow, Path and menu button and the shop's tab are the exception: they stay, so they never move under the mouse. So is the shop's trip button, which is disabled while the cart is empty.
+- Show a control only when it applies. The bar's Follow, Path and menu button and the panel's tabs are the exception: they stay, so they never move under the mouse. So is the shop's trip button, which is disabled while the cart is empty.
 - Shorten text: drop words the context gives.
 
 ## Spacing and size

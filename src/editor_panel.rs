@@ -9,8 +9,8 @@ use macroquad::prelude::*;
 use osm_walker::areas::AREAS;
 use osm_walker::conditions::{self, AreaProperties};
 use osm_walker::items::{self, Item, ItemId, Items, Modifier};
+use osm_walker::places::{self, Place, PlaceId, PlaceKind, Places};
 use osm_walker::pois::{self, Pois};
-use osm_walker::shops::{self, Shop, ShopId, Shops};
 use osm_walker::style::{self, hex};
 
 use crate::area_edits::{AreaEdits, Kind, Line, Number, objects};
@@ -77,7 +77,7 @@ pub enum Field {
 pub enum Fold {
     Conditions,
     Children,
-    Shops,
+    Places(PlaceKind),
     Items,
     Item(ItemId),
     Modifiers(ItemId),
@@ -123,10 +123,10 @@ enum Action {
     Merge,
     SplitAll,
     SplitOff(usize),
-    AddShop,
-    RemoveShop(ShopId),
-    /// Starts or stops waiting for the click that places the shop.
-    Place(ShopId),
+    AddPlace(PlaceKind),
+    RemovePlace(PlaceKind, PlaceId),
+    /// Starts or stops waiting for the click that places the shop or restaurant.
+    Place(PlaceKind, PlaceId),
     AddItem,
     RemoveItem(ItemId),
     /// Whether shops sell it.
@@ -143,9 +143,9 @@ struct Shown {
     action: Option<Action>,
     /// The areas that what is under the mouse stands for.
     hovered: Vec<usize>,
-    /// The shop whose pin is under the mouse.
-    pinned: Option<ShopId>,
-    /// What a new element scrolls to: the row being typed in or the shop being placed.
+    /// The shop or restaurant whose pin is under the mouse.
+    pinned: Option<(PlaceKind, PlaceId)>,
+    /// What a new element scrolls to: the row being typed in or the place that waits.
     active: Option<Rect>,
     /// The value that the open list is for.
     anchor: Option<Rect>,
@@ -170,7 +170,7 @@ enum Owner {
     Field,
     /// The selection box being dragged.
     Box,
-    /// A shop that waits for the click that places it.
+    /// A shop or restaurant that waits for the click that places it.
     Placing,
     /// A mode in which the map selects no areas.
     NoAreas,
@@ -215,10 +215,19 @@ fn key_action(key: Key, owner: Owner) -> KeyAction {
     }
 }
 
+/// What an array of them is called.
+fn places_name(kind: PlaceKind) -> &'static str {
+    match kind {
+        PlaceKind::Shop => "Shops",
+        PlaceKind::Restaurant => "Restaurants",
+    }
+}
+
 /// The files that hold what the panel edits.
 pub struct Paths {
     pub areas: PathBuf,
-    pub shops: PathBuf,
+    /// In the order of `PlaceKind::ALL`.
+    pub places: [PathBuf; 2],
     pub items: PathBuf,
     pub pois: PathBuf,
 }
@@ -230,10 +239,10 @@ pub struct Panel {
     pub picked: Option<Mode>,
     /// The areas that what is under the mouse stands for, to outline on the map.
     pub hovered: Vec<usize>,
-    /// The shop that the next click on the map places.
-    pub placing: Option<ShopId>,
+    /// The shop or restaurant that the next click on the map places.
+    pub placing: Option<(PlaceKind, PlaceId)>,
     pub scroll: f32,
-    pinned: Option<ShopId>,
+    pinned: Option<(PlaceKind, PlaceId)>,
     /// What is not as it started.
     turned: Vec<Fold>,
     list: Option<List>,
@@ -246,7 +255,7 @@ pub struct Panel {
     shown: Vec<usize>,
     paths: Paths,
     /// What the files hold.
-    written: (AreaProperties, Shops, Items, Pois),
+    written: (AreaProperties, [Places; 2], Items, Pois),
     /// Whether the last save worked; None before the first edit.
     saved: Option<bool>,
 }
@@ -255,14 +264,14 @@ impl Panel {
     /// `paths` hold the data already; edits are saved there.
     pub fn new(
         properties: AreaProperties,
-        shops: Shops,
+        places: [Places; 2],
         items: Items,
         pois: Pois,
         paths: Paths,
     ) -> Self {
         Panel {
-            written: (properties.clone(), shops.clone(), items.clone(), pois),
-            edits: AreaEdits::new(properties, shops, items, pois),
+            written: (properties.clone(), places.clone(), items.clone(), pois),
+            edits: AreaEdits::new(properties, places, items, pois),
             mode: Mode::None,
             picked: None,
             hovered: Vec::new(),
@@ -299,9 +308,12 @@ impl Panel {
         if written.0 != *areas && wrote("areas", conditions::save(&self.paths.areas, areas)) {
             written.0 = areas.clone();
         }
-        let shops = edits.shops();
-        if written.1 != *shops && wrote("shops", shops::save(&self.paths.shops, shops)) {
-            written.1 = shops.clone();
+        for kind in PlaceKind::ALL {
+            let (places, i) = (edits.places(kind), kind as usize);
+            let path = &self.paths.places[i];
+            if written.1[i] != *places && wrote(places_name(kind), places::save(path, places)) {
+                written.1[i] = places.clone();
+            }
         }
         let items = edits.items();
         if written.2 != *items && wrote("items", items::save(&self.paths.items, items)) {
@@ -317,23 +329,24 @@ impl Panel {
     /// Follows an edit: saves when it `changed` something.
     fn edited(&mut self, changed: bool) {
         if changed {
-            let shops = self.edits.shops();
-            self.placing = self.placing.filter(|id| shops.contains_key(id));
+            let edits = &self.edits;
+            let exists = |&(kind, id): &(PlaceKind, PlaceId)| edits.places(kind).contains_key(&id);
+            self.placing = self.placing.filter(exists);
             self.save();
         }
     }
 
-    /// Whether the map points this shop out.
-    pub fn lights(&self, shop: ShopId) -> bool {
-        [self.placing, self.pinned].contains(&Some(shop))
+    /// Whether the map points this shop or restaurant out.
+    pub fn lights(&self, kind: PlaceKind, id: PlaceId) -> bool {
+        [self.placing, self.pinned].contains(&Some((kind, id)))
     }
 
-    /// Puts the shop that waits for a click there.
+    /// Puts the shop or restaurant that waits for a click there.
     pub fn place(&mut self, world: (f64, f64)) {
-        if let Some(id) = self.placing.take() {
-            let changed = self.edits.edit_shops(|shops| {
-                if let Some(shop) = shops.get_mut(&id) {
-                    shop.place(world);
+        if let Some((kind, id)) = self.placing.take() {
+            let changed = self.edits.edit_places(kind, |places| {
+                if let Some(place) = places.get_mut(&id) {
+                    place.place(world);
                 }
             });
             self.edited(changed);
@@ -600,20 +613,20 @@ impl Panel {
                 let changed = self.edits.split_off(child);
                 self.edited(changed);
             }
-            Action::AddShop => {
-                self.edits
-                    .edit_shops(|shops| self.placing = Some(shops::add(shops)));
+            Action::AddPlace(kind) => {
+                let add = |places: &mut Places| self.placing = Some((kind, places::add(places)));
+                self.edits.edit_places(kind, add);
                 self.save();
                 self.reveal = true;
             }
-            Action::RemoveShop(id) => {
-                let changed = self.edits.edit_shops(|shops| {
-                    shops.remove(&id);
+            Action::RemovePlace(kind, id) => {
+                let changed = self.edits.edit_places(kind, |places| {
+                    places.remove(&id);
                 });
                 self.edited(changed);
             }
-            Action::Place(id) => {
-                self.placing = (self.placing != Some(id)).then_some(id);
+            Action::Place(kind, id) => {
+                self.placing = (self.placing != Some((kind, id))).then_some((kind, id));
             }
             Action::AddItem => {
                 let mut added = None;
@@ -868,8 +881,10 @@ impl Panel {
             Mode::None => {}
             Mode::Areas => self.areas(column, &mut shown, now),
             Mode::Shops => {
-                self.shops(column, &mut shown);
-                column.gap(12.0);
+                for kind in PlaceKind::ALL {
+                    self.places(column, &mut shown, kind);
+                    column.gap(12.0);
+                }
                 self.items(column, &mut shown, now);
             }
             Mode::Osm => self.pois(column, &mut shown),
@@ -932,15 +947,16 @@ impl Panel {
         !folded
     }
 
-    fn shops(&self, column: &mut Column, shown: &mut Shown) {
-        let shops = self.edits.shops();
-        if !self.array(column, shown, "Shops", shops.len(), Fold::Shops) {
+    fn places(&self, column: &mut Column, shown: &mut Shown, kind: PlaceKind) {
+        let places = self.edits.places(kind);
+        let fold = Fold::Places(kind);
+        if !self.array(column, shown, places_name(kind), places.len(), fold) {
             return;
         }
-        let r = frame(column, array_h(shops.len()));
-        for (i, (&id, shop)) in shops.iter().enumerate() {
+        let r = frame(column, array_h(places.len()));
+        for (i, (&id, place)) in places.iter().enumerate() {
             let line = Rect::new(r.x, r.y + i as f32 * PITCH, r.w, ui::CONTROL_H);
-            let placing = self.placing == Some(id);
+            let placing = self.placing == Some((kind, id));
             if placing {
                 shown.active = Some(line);
             }
@@ -952,29 +968,29 @@ impl Panel {
             let (text, rgb) = if placing {
                 ("Click on the map", style::TEXT)
             } else {
-                self.whereabouts(shop)
+                self.whereabouts(place)
             };
             let x = line.x + INDENT;
             cut_text(column, text, x, line, pin.x - 8.0 - x, ui::body(rgb));
             let tip = if placing { "Cancel" } else { "Set position" };
             if column.hovered(pin) {
-                shown.pinned = Some(id);
+                shown.pinned = Some((kind, id));
             }
             if column.armed_icon_button(pin, Icon::Pin, tip, placing) {
-                shown.action = Some(Action::Place(id));
+                shown.action = Some(Action::Place(kind, id));
             }
             if remove_button(column, line) {
-                shown.action = Some(Action::RemoveShop(id));
+                shown.action = Some(Action::RemovePlace(kind, id));
             }
         }
         if add_button(column, r) {
-            shown.action = Some(Action::AddShop);
+            shown.action = Some(Action::AddPlace(kind));
         }
     }
 
-    /// Where a shop stands, and the colour of that text.
-    fn whereabouts(&self, shop: &Shop) -> (&str, u32) {
-        let Some(world) = shop.world() else {
+    /// Where a shop or restaurant stands, and the colour of that text.
+    fn whereabouts(&self, place: &Place) -> (&str, u32) {
+        let Some(world) = place.world() else {
             return ("No position", style::TEXT_SUBTLE);
         };
         let properties = self.edits.properties();
@@ -1151,7 +1167,7 @@ impl Panel {
     fn number(&self, column: &mut Column, shown: &mut Shown, number: Number, now: f64) {
         let (name, unit, tip) = match number {
             Number::Price => ("Unlock price", "€", "Reset to 0 €"),
-            Number::Multiplier => ("Multiplier", "× per goal", "Reset to 1"),
+            Number::Multiplier => ("Multiplier", "× per order", "Reset to 1"),
         };
         let mut r = property_row(column, name);
         let reset = Rect::new(r.right() - 28.0, r.y, 28.0, r.h);
@@ -1586,13 +1602,19 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             let paths = Paths {
                 areas: dir.join("areas.json"),
-                shops: dir.join("shops.json"),
+                places: [dir.join("shops.json"), dir.join("restaurants.json")],
                 items: dir.join("items.json"),
                 pois: dir.join("pois.json"),
             };
             let edits = selected(goals);
             let areas = edits.properties().clone();
-            let mut panel = Panel::new(areas, Shops::new(), Items::new(), Pois::default(), paths);
+            let mut panel = Panel::new(
+                areas,
+                Default::default(),
+                Items::new(),
+                Pois::default(),
+                paths,
+            );
             panel.mode = Mode::Areas;
             panel.edits = edits;
             panel.selection_changed();
@@ -1617,8 +1639,8 @@ mod tests {
         }
 
         /// The ids of the shops and which of them are placed.
-        fn placed(&self) -> Vec<(ShopId, bool)> {
-            let shops = self.panel.edits.shops().iter();
+        fn placed(&self) -> Vec<(PlaceId, bool)> {
+            let shops = self.panel.edits.places(PlaceKind::Shop).iter();
             shops
                 .map(|(&id, shop)| (id, shop.position.is_some()))
                 .collect()
@@ -1637,8 +1659,8 @@ mod tests {
             self.key(KeyCode::Enter, false);
         }
 
-        fn saved_shops(&self) -> Shops {
-            shops::load(&self.panel.paths.shops).unwrap()
+        fn saved_shops(&self) -> Places {
+            places::load(&self.panel.paths.places[0]).unwrap()
         }
 
         fn saved_items(&self) -> Items {
@@ -2106,21 +2128,21 @@ mod tests {
         let (id, _) = test.placed()[0];
         assert_eq!(
             (test.placed(), test.panel.placing),
-            (vec![(id, false)], Some(id))
+            (vec![(id, false)], Some((PlaceKind::Shop, id)))
         );
-        assert!(test.panel.lights(id));
+        assert!(test.panel.lights(PlaceKind::Shop, id));
         assert_eq!(test.tip(234.0, 118.0), "Cancel");
         test.panel.place((0.5, 0.4));
         assert_eq!(
             (test.placed(), test.panel.placing),
             (vec![(id, true)], None)
         );
-        assert!(test.saved_shops() == *test.panel.edits.shops());
+        assert!(test.saved_shops() == *test.panel.edits.places(PlaceKind::Shop));
         // Nothing waits now, so a click changes nothing.
         test.panel.place((0.6, 0.4));
-        assert!(test.saved_shops() == *test.panel.edits.shops());
+        assert!(test.saved_shops() == *test.panel.edits.places(PlaceKind::Shop));
         assert_eq!(test.tip(234.0, 118.0), "Set position");
-        assert!(test.panel.lights(id));
+        assert!(test.panel.lights(PlaceKind::Shop, id));
         // Only what changed is written.
         assert!(!test.panel.paths.areas.exists() && !test.panel.paths.items.exists());
 
@@ -2139,16 +2161,16 @@ mod tests {
         assert_eq!((test.placed().len(), test.panel.placing), (1, None));
         test.press(150.0, 154.0);
         let ids: Vec<_> = test.placed().iter().map(|(id, _)| *id).collect();
-        assert_eq!(test.panel.placing, Some(ids[1]));
+        assert_eq!(test.panel.placing, Some((PlaceKind::Shop, ids[1])));
         // The pins of the rows at y 104 and 136.
         test.press(234.0, 118.0);
-        assert_eq!(test.panel.placing, Some(ids[0]));
+        assert_eq!(test.panel.placing, Some((PlaceKind::Shop, ids[0])));
         test.press(234.0, 118.0);
         assert_eq!(test.panel.placing, None);
         // Removing another shop goes on, removing this one ends it.
         test.press(234.0, 118.0);
         test.press(266.0, 150.0);
-        assert_eq!(test.panel.placing, Some(ids[0]));
+        assert_eq!(test.panel.placing, Some((PlaceKind::Shop, ids[0])));
         test.press(266.0, 118.0);
         assert!(test.panel.placing.is_none() && test.placed().is_empty());
         // A removed shop comes back with its id.
@@ -2215,7 +2237,7 @@ mod tests {
         test.press(150.0, 78.0);
         expected.icons = false;
         assert_eq!(pois::load(&test.panel.paths.pois), Ok(expected));
-        assert!(!test.panel.paths.areas.exists() && !test.panel.paths.shops.exists());
+        assert!(!test.panel.paths.areas.exists() && !test.panel.paths.places[0].exists());
 
         // Neither selects an area here.
         test.key(KeyCode::A, true);
@@ -2252,11 +2274,11 @@ mod tests {
         assert!(pois::load(&file).unwrap().icons);
     }
 
-    /// Mode Shops with one new item, open: its rows are at y 192, 224, 256, 288 and 320, the frame
-    /// of its modifiers starts at 352.
+    /// Mode Shops with one new item, open: its rows are at y 280, 312, 344, 376 and 408, the frame
+    /// of its modifiers starts at 440.
     fn with_item(name: &str) -> Test {
         let mut test = Test::shops(name);
-        test.press(150.0, 206.0);
+        test.press(150.0, 294.0);
         test
     }
 
@@ -2269,27 +2291,27 @@ mod tests {
         test.press(20.0, 600.0);
         assert_eq!(test.item().name, "Обувки");
         // At most 40 characters, and an empty name keeps the old one.
-        test.fill(200.0, 238.0, &"a".repeat(50));
+        test.fill(200.0, 326.0, &"a".repeat(50));
         assert_eq!(test.item().name.len(), 40);
-        test.fill(200.0, 238.0, " ");
+        test.fill(200.0, 326.0, " ");
         assert_eq!(test.item().name.len(), 40);
 
-        test.fill(130.0, 270.0, "1.234567");
+        test.fill(130.0, 358.0, "1.234567");
         assert_eq!(test.item().price, 12345);
-        test.fill(130.0, 270.0, "");
+        test.fill(130.0, 358.0, "");
         assert_eq!(test.item().price, 12345);
-        test.press(260.0, 302.0);
+        test.press(260.0, 390.0);
         assert!(test.item().sold);
         assert!(test.saved_items() == *test.panel.edits.items());
         test.key(KeyCode::Z, true);
         assert!(!test.item().sold);
 
         // Its row folds it, and the cross removes it.
-        test.press(100.0, 206.0);
-        test.press(130.0, 270.0);
+        test.press(100.0, 294.0);
+        test.press(130.0, 358.0);
         assert_eq!(test.typed(), None);
         let id = *test.panel.edits.items().keys().next().unwrap();
-        test.press(266.0, 206.0);
+        test.press(266.0, 294.0);
         assert!(test.saved_items().is_empty());
         test.key(KeyCode::Z, true);
         assert!(test.saved_items().contains_key(&id));
@@ -2299,30 +2321,30 @@ mod tests {
     fn modifiers_are_added_switched_and_removed() {
         let mut test = with_item("modifiers");
         let modifiers = |test: &Test| test.item().modifiers.clone();
-        test.press(150.0, 374.0);
+        test.press(150.0, 462.0);
         assert_eq!(modifiers(&test), [Modifier::EarnMore(0)]);
         assert_eq!(test.typed().as_deref(), Some("0"));
         test.type_in("1.23456");
         test.key(KeyCode::Enter, false);
         assert_eq!(modifiers(&test), [Modifier::EarnMore(1234)]);
 
-        // The second type is at y 424 in the list, from y 392 on.
-        test.press(100.0, 374.0);
+        // The second type is at y 512 in the list, from y 480 on.
+        test.press(100.0, 462.0);
         assert!(test.panel.covers());
-        test.press(100.0, 438.0);
+        test.press(100.0, 526.0);
         assert_eq!(modifiers(&test), [Modifier::EarnTimes(1.0)]);
         // The same type again keeps the value.
-        test.fill(220.0, 374.0, "2.5.5x");
+        test.fill(220.0, 462.0, "2.5.5x");
         assert_eq!(modifiers(&test), [Modifier::EarnTimes(2.55)]);
-        test.press(100.0, 374.0);
-        test.press(100.0, 438.0);
+        test.press(100.0, 462.0);
+        test.press(100.0, 526.0);
         for bad in ["0", ".", ""] {
-            test.fill(220.0, 374.0, bad);
+            test.fill(220.0, 462.0, bad);
             assert_eq!(modifiers(&test), [Modifier::EarnTimes(2.55)], "{bad:?}");
         }
         assert!(test.saved_items() == *test.panel.edits.items());
 
-        test.press(258.0, 374.0);
+        test.press(258.0, 462.0);
         assert!(modifiers(&test).is_empty());
         test.key(KeyCode::Z, true);
         assert_eq!(modifiers(&test), [Modifier::EarnTimes(2.55)]);
@@ -2340,8 +2362,8 @@ mod tests {
             test.panel.mode = Mode::Shops;
             let edits = &mut test.panel.edits;
             for _ in 0..11 {
-                edits.edit_shops(|shops| {
-                    let id = shops::add(shops);
+                edits.edit_places(PlaceKind::Shop, |shops| {
+                    let id = places::add(shops);
                     shops.get_mut(&id).unwrap().place((0.5, 0.4));
                 });
                 let item = Item {
@@ -2363,8 +2385,8 @@ mod tests {
             let clip = Rect::new(test.r.x, 0.0, w, 10_000.0);
             let mut column = Column::new(content, clip, NO_INPUT, None, &noto_measure);
             test.panel.properties(&mut column, 0.0);
-            // Folds, shops, items with what is in them, and the buttons that add one.
-            assert_eq!(column.controls.len(), 2 + 11 * 2 + 11 * 2 + 2 * 11 + 2);
+            // Folds, shops, no restaurants, items with what is in them, and the buttons that add one.
+            assert_eq!(column.controls.len(), 3 + 11 * 2 + 11 * 2 + 2 * 11 + 3);
             for (i, (a, _)) in column.controls.iter().enumerate() {
                 assert!(a.x >= content.x && a.right() <= content.right() + 0.01);
                 assert!(a.bottom() <= column.y);

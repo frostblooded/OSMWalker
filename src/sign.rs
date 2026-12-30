@@ -1,5 +1,5 @@
 //! The marks and the sign of closed areas. Every closed area has a mark (`mark`); pointing at one
-//! opens its sign: a board on two legs with the area's name, what its goals pay,
+//! opens its sign: a board on two legs with the area's name, what orders to it pay,
 //! what is left to open it, and its price, which is the button that buys it. A mark is part of the
 //! map: it stands still in its area.
 
@@ -167,7 +167,7 @@ pub struct Board {
     top: usize,
     /// The board without its legs.
     rect: Rect,
-    /// The goals he needs, when he has fewer.
+    /// The orders he still has to deliver, when he has fewer.
     needed: Option<u64>,
     price: Option<u64>,
     /// He can't buy it yet, because it borders no open area.
@@ -411,7 +411,7 @@ impl Signs {
             }
         }
         if area.multiplier != 1.0 {
-            let label = format!("Goals pay ×{}", area.multiplier);
+            let label = format!("Orders pay ×{}", area.multiplier);
             let pays = ui::strong(if board.far {
                 style::TEXT_MUTED
             } else {
@@ -428,7 +428,7 @@ impl Signs {
             at
         };
         let goals_label = board.needed.map(|needed| {
-            let unit = if needed == 1 { "goal" } else { "goals" };
+            let unit = if needed == 1 { "order" } else { "orders" };
             format!("{goals} / {needed} {unit}")
         });
         if board.far {
@@ -462,8 +462,8 @@ impl Signs {
         let hovered = at.contains(mouse);
         let label = shop_card::price(price);
         let says = match board.needed.map(|needed| needed - goals) {
-            Some(1) => "1 more goal needed".to_string(),
-            Some(more) => format!("{more} more goals needed"),
+            Some(1) => "1 more order needed".to_string(),
+            Some(more) => format!("{more} more orders needed"),
             None if money < price => {
                 format!("{} more needed", shop_card::price(price - money))
             }

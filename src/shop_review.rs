@@ -1,26 +1,29 @@
-//! The shop and sign pages of a smoke UI shot: a fixed player, items, shops and areas, so a shot
-//! never depends on or touches the user's own.
+//! The shop, order and sign pages of a smoke UI shot: a fixed player, items, shops, restaurants and
+//! areas, so a shot never depends on or touches the user's own.
 
 use macroquad::prelude::*;
 use osm_walker::areas;
 use osm_walker::conditions::{AreaProperties, Condition};
+use osm_walker::graph::StreetGraph;
 use osm_walker::items::{Item, ItemId, Items, Modifier};
+use osm_walker::orders::{Order, Orders, Stage};
+use osm_walker::places::{Place, PlaceId, Places};
 use osm_walker::save::{CartEntry, Save};
-use osm_walker::shops::{Shop, ShopId, Shops};
-use osm_walker::walker::Trip;
+use osm_walker::walker::{Trip, Walker};
 use osm_walker::world_fraction;
 
 use crate::art;
 use crate::face::Emotion;
 use crate::shop_card::ShopCard;
-use crate::side_panel::SidePanel;
+use crate::side_panel::{Page, SidePanel};
 
 /// Where he stands (latitude, longitude), in Strelbishte. It must be exactly on a street, or he spawns
 /// anywhere near it.
 const PLAYER: (f64, f64) = (42.6724338669399, 23.296380043029785);
 const SHOPS: [(f64, f64); 2] = [(42.6694, 23.2923), (42.6700, 23.3034)];
+const RESTAURANTS: [(f64, f64); 2] = [(42.67196, 23.2994), (42.6763, 23.3007)];
 
-pub const PAGES: [&str; 40] = [
+pub const PAGES: [&str; 51] = [
     "shop",
     "shop_tip",
     "shop_cart",
@@ -43,6 +46,17 @@ pub const PAGES: [&str; 40] = [
     "shop_tab_down",
     "shop_faces",
     "shop_locked",
+    "orders",
+    "orders_hover",
+    "orders_closed",
+    "orders_shop",
+    "orders_none",
+    "orders_no_restaurant",
+    "orders_tab_tip",
+    "order_pickup",
+    "order_waiting",
+    "order_deliver",
+    "order_card",
     "sign",
     "sign_hover",
     "sign_down",
@@ -63,17 +77,78 @@ pub const PAGES: [&str; 40] = [
     "sign_on_bar",
 ];
 
+/// What he does with an order, once the first ones have come.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Job {
+    /// None have come.
+    Waits,
+    Chooses,
+    Fetches,
+    Cooks,
+    Delivers,
+}
+
+impl Job {
+    pub fn is_posed(self, orders: &Orders) -> bool {
+        match orders.stage {
+            Stage::Waiting { left } => self == Job::Waits && left > 0.0,
+            Stage::Choosing { .. } => self == Job::Chooses,
+            Stage::Fetching(_) => self == Job::Fetches,
+            Stage::Cooking { .. } => self == Job::Cooks,
+            Stage::Delivering(_) => self == Job::Delivers,
+        }
+    }
+
+    /// Once the first orders are there, goes on to the page's own moment.
+    pub fn pose(
+        self,
+        orders: &mut Orders,
+        walker: &mut Walker,
+        (graph, shops): (&StreetGraph, &Places),
+    ) {
+        let Stage::Choosing { offers, left } = &mut orders.stage else {
+            return;
+        };
+        *left = 8.0;
+        let order = offers[0].clone();
+        let mut at_pickup = |order: &Order| {
+            let mut there = Walker::new(order.pickup);
+            there.set_locks(graph, walker.locks.clone());
+            there.set_shops(shops, Trip::None);
+            *walker = there;
+        };
+        match self {
+            Job::Waits | Job::Chooses => {}
+            Job::Fetches => orders.take(0),
+            Job::Cooks => {
+                at_pickup(&order);
+                orders.stage = Stage::Cooking {
+                    order,
+                    left: 12.0,
+                    of: 20.0,
+                };
+            }
+            Job::Delivers => {
+                at_pickup(&order);
+                orders.stage = Stage::Delivering(order);
+            }
+        }
+    }
+}
+
 /// What a page shows.
 pub struct Review {
     pub save: Save,
     pub items: Items,
-    pub shops: Shops,
+    /// The shops and the restaurants.
+    pub places: [Places; 2],
     pub areas: AreaProperties,
     pub zoom: f64,
     pub panel: SidePanel,
     pub card: ShopCard,
     /// The trip the shot waits for.
     pub trip: Trip,
+    pub job: Job,
     /// He has just reached the shop.
     pub received: bool,
     pub mouse: Vec2,
@@ -143,14 +218,42 @@ impl Review {
             // With no other goal he sets off at once.
             save.trip = Trip::Queued;
         }
-        let shops = SHOPS.iter().zip(0..).map(|(&at, id)| {
-            let position = (name != "shop_none").then_some(at);
-            (ShopId(id), Shop { position })
+        let places = |all: [(f64, f64); 2], placed: bool| {
+            let position = |at| placed.then_some(at);
+            let place = |(at, id)| {
+                let position = position(at);
+                (PlaceId(id), Place { position })
+            };
+            all.into_iter().zip(0..).map(place).collect::<Places>()
+        };
+        let job = match name {
+            "orders" | "orders_hover" | "orders_closed" | "orders_shop" | "orders_tab_tip" => {
+                Job::Chooses
+            }
+            "shop_queued" | "shop_queued_items" | "order_pickup" => Job::Fetches,
+            "order_waiting" => Job::Cooks,
+            "order_deliver" | "order_card" => Job::Delivers,
+            _ => Job::Waits,
+        };
+        save.stage = Some(Stage::Waiting {
+            left: if job == Job::Waits { 30.0 } else { 0.0 },
         });
+        let orders = name.starts_with("order");
+        let p = match name {
+            _ if signs => 0.0,
+            "shop_bar" | "shop_bar_poor" | "shop_bar_tip" | "shop_received" | "shop_tab_tip"
+            | "shop_tab_down" | "shop_faces" | "shop_locked" | "orders_closed"
+            | "orders_tab_tip" | "order_pickup" | "order_waiting" | "order_deliver" => 0.0,
+            "shop_slide" => 0.5,
+            _ => 1.0,
+        };
         Some(Review {
             save,
             items,
-            shops: shops.collect(),
+            places: [
+                places(SHOPS, name != "shop_none"),
+                places(RESTAURANTS, name != "orders_no_restaurant"),
+            ],
             areas: if signs {
                 signed_areas()
             } else {
@@ -164,13 +267,14 @@ impl Review {
                 "sign_z17" | "sign_on_bar" => 17.0,
                 _ => crate::START_ZOOM,
             },
-            panel: SidePanel::held_at(match name {
-                _ if signs => 0.0,
-                "shop_bar" | "shop_bar_poor" | "shop_bar_tip" | "shop_received"
-                | "shop_tab_tip" | "shop_tab_down" | "shop_faces" | "shop_locked" => 0.0,
-                "shop_slide" => 0.5,
-                _ => 1.0,
-            }),
+            panel: SidePanel::held_at(
+                p,
+                if orders && name != "orders_shop" {
+                    Page::Orders
+                } else {
+                    Page::Shop
+                },
+            ),
             card: match name {
                 "shop_cart" | "shop_empty" | "shop_queued" | "shop_walking" | "shop_full_cart" => {
                     ShopCard::on_cart()
@@ -178,8 +282,12 @@ impl Review {
                 _ => ShopCard::default(),
             },
             trip,
+            job,
             received,
             mouse: match name {
+                // On the third order, at 800x600.
+                "orders_hover" => vec2(600.0, 320.0),
+                "orders_tab_tip" => vec2(778.0, 182.0),
                 // On the first price he can't afford, at 800x600.
                 "shop_tip" => vec2(750.0, 348.0),
                 // On the bar's menu button, at 800x600.
