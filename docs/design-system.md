@@ -8,10 +8,10 @@ All values are in logical pixels at the 800x600 window; Windows' display scale m
 
 | Token | Value | Use |
 |---|---|---|
-| `SURFACE` | `#ffffff` | Cards, the bar, debug window, hover card, buttons, Debug pill, attribution strip, loading screen |
-| `TEXT` | `#1f2933` | Main text, values, tab badges, shops on the map |
+| `SURFACE` | `#ffffff` | The line around closed areas, cards, the bar, debug window, hover card, buttons, Debug pill, attribution strip, loading screen |
+| `TEXT` | `#1f2933` | Main text, values, tab badges, shops on the map, the edge of the line around closed areas, the legs of a sign |
 | `TEXT_MUTED` | `#44505c` | Secondary values, FPS, unselected tabs |
-| `TEXT_SUBTLE` | `#5f6b77` | Section headings, units, time left, labels of disabled buttons, edge of a closed tab, the line around closed areas, "near" and "in" before a goal name, the loading screen's tile count, the legs of a sign and the filled part of its bar (4.5:1 on white) |
+| `TEXT_SUBTLE` | `#5f6b77` | Section headings, units, time left, labels of disabled buttons, edge of a closed tab, "near" and "in" before a goal name, the loading screen's tile count, the filled part of a sign's bar (4.5:1 on white) |
 | `HAIRLINE` | `#e4e7eb` | Dividers, the debug window's progress track, the way left on the loading screen |
 | `CONTROL_BORDER` | `#cfd5dc` | Field borders |
 | `CONTROL_EDGE` | `#7f8b98` | Border and lower edge of Secondary buttons (3:1 on white) |
@@ -26,8 +26,8 @@ All values are in logical pixels at the 800x600 window; Windows' display scale m
 | `WALL_SHADE` | `#a8bfdf` | Shadow of the showcase's stand |
 | `ROW` | `#f3f6fa` | Shop and cart rows |
 | `ROW_EDGE` | `#d5dde6` | Their lower edge |
-| `SAVINGS_TRACK` | `#cdd5de` | The part of a price he still lacks |
-| `SWITCH_OFF` | `#8a96a3` | Switch track when off (3:1 on white), the scrollbar of a shop list |
+| `SAVINGS_TRACK` | `#cdd5de` | The part of a price he still lacks, the board of a far sign |
+| `SWITCH_OFF` | `#8a96a3` | Switch track when off (3:1 on white), the scrollbar of a shop list, the lower edge of a far sign |
 | `TRACK` | `#eef1f4` | Segmented control track, hovered buttons, tabs and rows |
 | `ACCENT` | `#1a73e8` | Walk route, edge goal marker wedge, the player's halo, switch on, primary button, the awning, progress fill, a shop being placed in the editor, the way walked on the loading screen |
 | `ACCENT_STRONG` | `#0b57d0` | Text and icons on `ACCENT_TINT` (armed state, icon toggles that are on, arrival), item effects, what a goal will pay, what goals pay in an area, "+18 €" over the player, the shop front on the tab and in the panel's title |
@@ -186,8 +186,8 @@ The player's face shows what happens to him, on the map and in "A goal pays". Th
 
 All marks but area names keep their pixel size at every zoom. The loading screen draws the player, route and goal on `SURFACE` in the same sizes, without the casing; there `ACCENT` is the way walked and `HAIRLINE` the way left.
 
-- **Closed areas:** the map inside them, street names included, goes 72% of the way to its own gray and keeps 92% of its light, with a line 2 wide in `TEXT_SUBTLE` around them, none between two of them. Point labels that stand in one are muted as a whole, halo and icon too. The route, marks and chrome keep their colours, and so does the ground outside all areas. When an area opens or is bought its colours return at once. The debug window's area tones and the editor show closed areas their own way instead.
-- **Sign** (`src/sign.rs`): from z14, one in each closed area where it fits: a Card 152 wide on two legs (5 wide, 12 showing, `TEXT_SUBTLE`), with the area's name (Lead, centred, up to two lines), "Goals pay ×1.5" when its multiplier is not 1 (Body SemiBold, `ACCENT_STRONG`), a padlock and "12 / 25 goals" over a progress bar (6 high, `BAR_TRACK`, filled with `TEXT_SUBTLE`) until the conditions are met, and its price. The price is a Disabled button until then, a savings bar while he can't pay, and a Primary button that buys the area on release. A small one, 104 wide with the short name and no bar, goes where the full one doesn't fit; where neither does the map's own name stays. Signs are placed once per zoom, wholly inside their area. The map leaves out its own name of that area and every label a sign would touch.
+- **Closed areas:** the map inside them, street names included, goes 85% of the way to its own gray and is then tinted so that white becomes `#8f98a4`, with a `SURFACE` line 3 wide on a `TEXT` line 5 wide around them, none between two of them. Point labels that stand in one are muted as a whole, halo and icon too. The route, marks and chrome keep their colours, and so does the ground outside all areas. When an area opens or is bought its colours return at once. The debug window's area tones and the editor show closed areas their own way instead.
+- **Sign** (`src/sign.rs`): from z14, one in each closed area where it fits: a Card 152 wide on two legs (5 wide, 12 showing, `TEXT`), with the area's name (Lead, centred, up to two lines), "Goals pay ×1.5" when its multiplier is not 1 (Body SemiBold, `ACCENT_STRONG`), a padlock and "12 / 25 goals" over a progress bar (6 high, `BAR_TRACK`, filled with `TEXT_SUBTLE`) until the conditions are met, and its price. The price is a Disabled button until then, a savings bar while he can't pay, and a Primary button that buys the area on release. A small one, 104 wide with the short name and no bar, goes where the full one doesn't fit; where neither does the map's own name stays. **Far**, when the area is for sale but borders no open one: the board is `SAVINGS_TRACK` with a `SWITCH_OFF` lower edge, the multiplier `TEXT_MUTED`, a padlock and "No open neighbour" ("Too far" on a small one) take the place of the goals and their bar, and the price is plain text (Body SemiBold, `TEXT_MUTED`). Its tooltip says "Open an area next to it first", or "Needs an open area next to it and 6 more goals". Signs are placed once per zoom, wholly inside their area. The map leaves out its own name of that area and every label a sign would touch.
 - **Player:** halo circle r 21 `ACCENT` at 28%, white circle r 15, his face 26 wide. All of it 1.35 times larger while he is happy, proud or amazed. On a goal "+18 €" (Title Bold, `ACCENT_STRONG`, white outline) stands over his head. The halo means "you".
 - **Walk route:** white casing 9 wide under an `ACCENT` line 5 wide, round joins and caps.
 - **Goal:** white circle r 9, `TEXT` circle r 6, white centre r 2.5.

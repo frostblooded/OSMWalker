@@ -655,7 +655,7 @@ async fn play() {
                 mood.feel(Emotion::Wow, now);
                 #[cfg(debug_assertions)]
                 his_areas.set_price(area, 0);
-            } else if locks.conditions_met(area) {
+            } else if locks.conditions_met(area) && locks.borders_open(area) {
                 mood.feel(Emotion::Worried, now);
             }
         }

@@ -1764,7 +1764,7 @@ fn he_buys_an_item_and_fetches_it_at_the_shop() {
 }
 
 /// The middle of the price button of `sale_game`'s sign while the map stands where he starts.
-const PRICE: (i32, i32) = (378, 536);
+const PRICE: (i32, i32) = (378, 546);
 /// Half the width of the button.
 const PRICE_HALF: i32 = 66;
 

@@ -101,10 +101,12 @@ impl Save {
     }
 
     /// Pays for top area `area`, which opens it. False, with nothing changed, when it is not for
-    /// sale, already his or too expensive, or not all its conditions are met.
+    /// sale, already his or too expensive, when not all its conditions are met, or when it borders no
+    /// open area.
     pub fn buy_area(&mut self, locks: &Locks, area: usize) -> bool {
         let price = locks.price(area).filter(|&price| price <= self.money);
-        let Some(price) = price.filter(|_| locks.conditions_met(area)) else {
+        let Some(price) = price.filter(|_| locks.conditions_met(area) && locks.borders_open(area))
+        else {
             return false;
         };
         self.money -= price;
@@ -337,6 +339,7 @@ mod tests {
     use std::rc::Rc;
 
     use super::*;
+    use crate::areas::NEIGHBOURS;
     use crate::cell::node_id;
     use crate::conditions::{AreaProperties, Condition};
     use crate::graph::StreetGraph;
@@ -551,6 +554,13 @@ mod tests {
         assert_eq!((save.money, locks.any_closed()), (49, false));
         save.money = 99;
         refused(&mut save, 0);
+
+        // Nor when every area around it is closed.
+        for &near in &NEIGHBOURS[0] {
+            properties.set_price(near, 999);
+        }
+        let locks = Locks::new(&properties, 1, BTreeSet::new());
+        assert!(!save.buy_area(&locks, 0) && save.money == 99);
     }
 
     #[test]

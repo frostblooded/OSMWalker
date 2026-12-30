@@ -29,17 +29,24 @@ pub fn level_rgb(level: i64) -> u32 {
     }
 }
 
-/// Closed areas: how far their colours go towards their own gray, then how much light is left.
-pub const LOCKED_GRAY: f32 = 0.72;
-pub const LOCKED_LIGHT: f32 = 0.92;
+/// Closed areas: how far their colours go towards their own gray, then what white becomes. Any
+/// darker, and the small labels there drop under 3:1.
+pub const LOCKED_GRAY: f32 = 0.85;
+pub const LOCKED_WHITE: u32 = 0x8f98a4;
 /// How much red, green and blue count in a colour's gray.
 pub const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
 
 /// `color` as it looks in a closed area. `locked.rs` does the same to the map.
 pub fn muted(color: Color) -> Color {
     let gray = LUMA[0] * color.r + LUMA[1] * color.g + LUMA[2] * color.b;
-    let mix = |c: f32| (c + (gray - c) * LOCKED_GRAY) * LOCKED_LIGHT;
-    Color::new(mix(color.r), mix(color.g), mix(color.b), color.a)
+    let white = hex(LOCKED_WHITE);
+    let mix = |c: f32, white: f32| (c + (gray - c) * LOCKED_GRAY) * white;
+    Color::new(
+        mix(color.r, white.r),
+        mix(color.g, white.g),
+        mix(color.b, white.b),
+        color.a,
+    )
 }
 
 /// Hex colour with `alpha` (0..1).
@@ -357,7 +364,11 @@ mod tests {
 
     #[test]
     fn muted_colours_are_grayer_and_darker() {
-        for (rgb, expected) in [(0xffffff, 0xebebeb), (WATER, 0xb2bdc0), (HEALTH, 0x4c1b1b)] {
+        for (rgb, expected) in [
+            (0xffffff, LOCKED_WHITE),
+            (WATER, 0x6f7a85),
+            (HEALTH, 0x231516),
+        ] {
             let (muted, expected) = (muted(hex(rgb)), hex(expected));
             let off = (muted.to_vec() - expected.to_vec()).abs().max_element();
             assert!(off <= 0.5 / 255.0 + 1e-6, "{rgb:06x}: {muted:?}");

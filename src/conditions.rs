@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use crate::areas::{AREAS, Area, index_of};
+use crate::areas::{AREAS, Area, NEIGHBOURS, index_of};
 use crate::cell::NodeId;
 use crate::data_file;
 use crate::graph::{closest_point, distance_m, node_world};
@@ -357,6 +357,16 @@ impl Locks {
         self.properties.conditions_met(top, self.goals())
     }
 
+    /// Whether top area `top` borders an open one; until then he can't buy it.
+    pub fn borders_open(&self, top: usize) -> bool {
+        let members = self.properties.members(top).into_iter();
+        let mut near = members.flat_map(|area| &NEIGHBOURS[area]);
+        near.any(|&area| {
+            let near = self.properties.top(area);
+            near != top && !self.is_top_closed(near)
+        })
+    }
+
     /// Whether top area `top` is closed to him.
     pub fn is_top_closed(&self, top: usize) -> bool {
         self.price(top).is_some() || !self.conditions_met(top)
@@ -537,6 +547,46 @@ mod tests {
         assert!(!locks.any_closed() && !locks.is_closed_at(at(child)));
         let outside = crate::world_fraction(42.1438, 24.7496);
         assert_eq!(locks.multiplier_at(outside), 1.0);
+    }
+
+    #[test]
+    fn an_area_borders_an_open_one_through_any_of_its_members() {
+        let mut all = AreaProperties::default();
+        for area in 0..AREAS.len() {
+            all.set_price(area, 5);
+        }
+        let start = area("Център");
+        let next = *NEIGHBOURS[start].iter().min().unwrap();
+        let far = area("гр. Банкя");
+        let borders = |all: &AreaProperties, bought: &[usize]| {
+            let locks = Locks::new(all, 0, bought.iter().copied().collect());
+            [next, far].map(|area| locks.borders_open(area))
+        };
+        assert_eq!(borders(&all, &[]), [false, false]);
+        assert_eq!(borders(&all, &[start]), [true, false]);
+        // An area is no neighbour of itself, also when it is merged.
+        assert_eq!(borders(&all, &[next]), [false, false]);
+        all.merge(far, &[*NEIGHBOURS[start].iter().max().unwrap()]);
+        assert_eq!(borders(&all, &[start]), [true, true]);
+    }
+
+    #[test]
+    fn every_area_of_the_games_file_can_be_reached_from_the_open_ones() {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/data/areas/properties.json");
+        let locks = Locks::new(&load(&file).unwrap(), u64::MAX, BTreeSet::new());
+        loop {
+            let mut closed = locks.closed_areas();
+            if closed.is_empty() {
+                break;
+            }
+            closed.retain(|&area| locks.borders_open(area));
+            assert!(
+                !closed.is_empty(),
+                "never for sale: {:?}",
+                locks.closed_areas()
+            );
+            closed.into_iter().for_each(|area| locks.buy(area));
+        }
     }
 
     fn area(key: &str) -> usize {

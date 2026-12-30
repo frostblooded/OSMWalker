@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use macroquad::prelude::*;
 use osm_walker::View;
-use osm_walker::areas::{self, AREAS, Outline, Ring};
+use osm_walker::areas::{self, AREAS, NEIGHBOURS, Outline, Ring};
 use osm_walker::conditions::{AreaProperties, Properties};
 use osm_walker::style::{self, hex, rgba};
 
@@ -89,7 +89,6 @@ pub struct AreaMap {
     singles: Vec<Rc<Geometry>>,
     triangles: Vec<Vec<[(f64, f64); 3]>>,
     colors: Vec<u32>,
-    neighbours: Vec<HashSet<usize>>,
     selected: Marked,
     hovered: Marked,
 }
@@ -128,7 +127,6 @@ pub fn closed_count(properties: &AreaProperties) -> usize {
 
 impl AreaMap {
     pub fn new(properties: &AreaProperties) -> Self {
-        let neighbours = neighbours();
         let mut map = AreaMap {
             properties: AreaProperties::default(),
             shapes: Vec::new(),
@@ -137,8 +135,7 @@ impl AreaMap {
                 .map(|area| Rc::new(geometry(&[area])))
                 .collect(),
             triangles: AREAS.iter().map(areas::triangles).collect(),
-            colors: area_colors(&neighbours),
-            neighbours,
+            colors: area_colors(&NEIGHBOURS),
             selected: Marked::default(),
             hovered: Marked::default(),
         };
@@ -160,7 +157,7 @@ impl AreaMap {
             .into_iter()
             .map(|shape| (shape.members, shape.geometry))
             .collect();
-        let colors = shown_colors(&self.colors, &self.neighbours, properties);
+        let colors = shown_colors(&self.colors, &NEIGHBOURS, properties);
         let tops = properties.tops();
         let mut names: HashMap<&str, usize> = HashMap::new();
         for &top in &tops {
@@ -864,26 +861,6 @@ fn shown_colors(
     colors
 }
 
-/// For each of `AREAS`, the areas it shares a border line with.
-fn neighbours() -> Vec<HashSet<usize>> {
-    let mut lines: HashMap<_, usize> = HashMap::new();
-    let mut neighbours = vec![HashSet::new(); AREAS.len()];
-    for (i, area) in AREAS.iter().enumerate() {
-        for w in area.rings().flat_map(|ring| ring.windows(2)) {
-            let line = areas::line(w[0], w[1]);
-            if let Some(&other) = lines.get(&line) {
-                if other != i {
-                    neighbours[i].insert(other);
-                    neighbours[other].insert(i);
-                }
-            } else {
-                lines.insert(line, i);
-            }
-        }
-    }
-    neighbours
-}
-
 /// A colour for each of `AREAS`, never the same as a neighbour's: the areas with the fewest
 /// neighbours go last, each to the least used colour still free there.
 fn area_colors(neighbours: &[HashSet<usize>]) -> Vec<u32> {
@@ -922,8 +899,8 @@ mod tests {
 
     #[test]
     fn neighbours_never_share_a_colour() {
-        let neighbours = neighbours();
-        let colors = area_colors(&neighbours);
+        let neighbours = &NEIGHBOURS;
+        let colors = area_colors(neighbours);
         assert!(neighbours.iter().all(|n| !n.is_empty()));
         for (i, near) in neighbours.iter().enumerate() {
             assert!(near.iter().all(|&n| colors[n] != colors[i]), "{i}");
@@ -1094,14 +1071,14 @@ mod tests {
 
     #[test]
     fn a_merge_changes_no_other_colour_and_avoids_its_neighbours() {
-        let neighbours = neighbours();
-        let base = area_colors(&neighbours);
+        let neighbours = &NEIGHBOURS;
+        let base = area_colors(neighbours);
         let mut changed = 0;
         for a in 0..AREAS.len() {
             for &b in &neighbours[a] {
                 let mut properties = AreaProperties::default();
                 properties.merge(a, &[b]);
-                let colors = shown_colors(&base, &neighbours, &properties);
+                let colors = shown_colors(&base, neighbours, &properties);
                 let mut near = &neighbours[a] | &neighbours[b];
                 near.retain(|&i| i != a && i != b);
                 for i in (0..AREAS.len()).filter(|&i| i != a) {

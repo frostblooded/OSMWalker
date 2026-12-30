@@ -20,7 +20,7 @@ use crate::side_panel::SidePanel;
 const PLAYER: (f64, f64) = (42.6724338669399, 23.296380043029785);
 const SHOPS: [(f64, f64); 2] = [(42.6694, 23.2923), (42.6700, 23.3034)];
 
-pub const PAGES: [&str; 30] = [
+pub const PAGES: [&str; 31] = [
     "shop",
     "shop_tip",
     "shop_cart",
@@ -48,6 +48,7 @@ pub const PAGES: [&str; 30] = [
     "sign_down",
     "sign_dear",
     "sign_shut",
+    "sign_far",
     "sign_bought",
     "sign_z14",
     "sign_z16",
@@ -177,6 +178,7 @@ impl Review {
             sign: match name {
                 "sign_hover" | "sign_down" => Some(area(FOR_SALE)),
                 "sign_dear" => Some(area("Южен парк")),
+                "sign_far" => Some(area(FAR)),
                 "sign_shut" => Some(area("ж.к. Лозенец")),
                 _ => None,
             },
@@ -189,6 +191,8 @@ impl Review {
 const HIS: &str = "ж.к. Стрелбище";
 /// The one that he can buy on the sign pages.
 const FOR_SALE: &str = "ж.к. Гоце Делчев";
+/// One that borders no open area until he has bought `FOR_SALE`.
+const FAR: &str = "ж.к. Борово";
 
 fn area(key: &str) -> usize {
     areas::index_of(key).expect("an area's key")
@@ -211,7 +215,9 @@ fn signed_areas() -> AreaProperties {
         (HIS, 0, 0, 1.5),
         (FOR_SALE, 0, 180, 1.5),
         ("Южен парк", 0, 500, 1.0),
-        ("ж.к. Борово", 15, 0, 1.0),
+        ("ж.к. Белите брези", 15, 0, 1.0),
+        ("ж.к. Иван Вазов", 40, 1200, 1.0),
+        (FAR, 10, 100, 1.1),
         ("кв. Манастирски ливади", 30, 0, 1.0),
         ("кв. Кръстова вада", 20, 700, 1.0),
         ("ж.к. Лозенец", 40, 1200, 1.0),

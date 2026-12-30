@@ -11,8 +11,10 @@ use osm_walker::style::{self, hex};
 
 use crate::area_map;
 use crate::render::{self, GpuMesh};
+use crate::ui;
 
-const LINE_WIDTH: f32 = 2.0;
+/// The line around closed areas, the lower part first: its width and colour.
+const LINES: [(f32, u32); 2] = [(5.0, style::TEXT), (3.0, style::SURFACE)];
 
 pub struct Locked {
     pipeline: Pipeline,
@@ -27,7 +29,9 @@ pub struct Locked {
 impl Locked {
     pub fn new() -> Self {
         let [r, g, b] = style::LUMA;
-        let (gray, light) = (style::LOCKED_GRAY, style::LOCKED_LIGHT);
+        let gray = style::LOCKED_GRAY;
+        let white = hex(style::LOCKED_WHITE);
+        let (wr, wg, wb) = (white.r, white.g, white.b);
         // `style::muted`, for the map.
         let fragment = format!(
             r#"#version 100
@@ -38,7 +42,7 @@ uniform sampler2D map;
 void main() {{
     vec3 c = texture2D(map, uv).rgb;
     float l = dot(c, vec3({r:?}, {g:?}, {b:?}));
-    gl_FragColor = vec4(mix(c, vec3(l), {gray:?}) * {light:?}, 1.0);
+    gl_FragColor = vec4(mix(c, vec3(l), {gray:?}) * vec3({wr:?}, {wg:?}, {wb:?}), 1.0);
 }}"#
         );
         Locked {
@@ -77,14 +81,12 @@ void main() {{
         let mesh = &self.mesh;
         render::mesh_pass(&self.pipeline, |draw| draw(mesh, 0, origin, scale));
 
-        let window = Rect::new(0.0, 0.0, screen.0 as f32, screen.1 as f32);
-        for ring in &outline.rings {
-            for w in area_map::pixels(ring, view, screen).windows(2) {
-                let (min, max) = (w[0].min(w[1]) - LINE_WIDTH, w[0].max(w[1]) + LINE_WIDTH);
-                if window.overlaps(&Rect::new(min.x, min.y, max.x - min.x, max.y - min.y)) {
-                    let color = hex(style::TEXT_SUBTLE);
-                    draw_line(w[0].x, w[0].y, w[1].x, w[1].y, LINE_WIDTH, color);
-                }
+        let pixels = |ring| area_map::pixels(ring, view, screen);
+        let rings: Vec<Vec<Vec2>> = outline.rings.iter().map(pixels).collect();
+        let window = vec2(screen.0 as f32, screen.1 as f32);
+        for (width, color) in LINES {
+            for ring in &rings {
+                ui::round_line(ring, window, width, hex(color));
             }
         }
     }

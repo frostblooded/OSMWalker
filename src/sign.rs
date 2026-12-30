@@ -74,14 +74,15 @@ const FORMS: [Form; 2] = [
 ];
 
 impl Form {
-    /// The height of a board without its legs.
-    fn height(&self, names: f32, multiplier: bool, condition: bool, price: bool) -> f32 {
+    /// The height of a board without its legs. A far one has a row without a bar in place of the
+    /// condition.
+    fn height(&self, names: f32, multiplier: bool, condition: bool, price: bool, far: bool) -> f32 {
         let part = |on: bool, h: f32| if on { h } else { 0.0 };
-        let bar = part(self.full, BAR_GAP + BAR_H);
+        let bar = part(self.full && !far, BAR_GAP + BAR_H);
         self.top
             + names
             + part(multiplier, ROW_H)
-            + part(condition, ROW_H + bar)
+            + part(condition || far, ROW_H + bar)
             + part(price, self.gap + SLOT_H)
             + self.bottom
     }
@@ -160,6 +161,8 @@ pub struct Board {
     /// The goals he needs, when he has fewer.
     needed: Option<u64>,
     price: Option<u64>,
+    /// He can't buy it yet, because it borders no open area.
+    far: bool,
 }
 
 impl Board {
@@ -240,7 +243,8 @@ impl Signs {
             let price = locks.price(area.top);
             let (w, names) = (sign.form.w, sign.look.2 * sign.name.len() as f32);
             let (pays, shut) = (area.multiplier != 1.0, needed.is_some());
-            let h = sign.form.height(names, pays, shut, price.is_some());
+            let far = price.is_some() && !locks.borders_open(area.top);
+            let h = sign.form.height(names, pays, shut, price.is_some(), far);
             let above = |foot: Vec2, h: f32| Rect::new(foot.x - w / 2.0, foot.y - h, w, h);
             let rounded = round(foot, offset) - vec2(0.0, LEGS);
             Some(Board {
@@ -250,6 +254,7 @@ impl Signs {
                 covers: above(at, h + LEGS),
                 needed,
                 price,
+                far,
             })
         };
         signs.iter().enumerate().filter_map(board).collect()
@@ -314,9 +319,13 @@ impl Signs {
         let (form, r) = (sign.form, board.rect);
         for x in [r.x + form.leg, r.right() - form.leg - LEG_W] {
             let leg = Rect::new(x, r.bottom() - 4.0, LEG_W, LEGS + 4.0);
-            ui::rounded_rect(leg, 0.0, hex(style::TEXT_SUBTLE));
+            ui::rounded_rect(leg, 0.0, hex(style::TEXT));
         }
-        ui::card(r);
+        if board.far {
+            ui::filled_card(r, hex(style::SAVINGS_TRACK), hex(style::SWITCH_OFF));
+        } else {
+            ui::card(r);
+        }
 
         let mut y = r.y + form.top;
         let mut row = |h: f32| {
@@ -335,21 +344,36 @@ impl Signs {
         if area.multiplier != 1.0 {
             let goals = if form.full { "Goals pay" } else { "Goals" };
             let label = format!("{goals} ×{}", area.multiplier);
-            let look = ui::strong(style::ACCENT_STRONG);
+            let look = ui::strong(if board.far {
+                style::TEXT_MUTED
+            } else {
+                style::ACCENT_STRONG
+            });
             ui::text_centred(font, &label, row(ROW_H), look);
         }
-        if let Some(needed) = board.needed {
+        let mut locked = |label: &str, color: u32| {
+            let at = row(ROW_H);
+            let w = 15.0 + font.measure(label, ui::BODY, Weight::Regular);
+            let (x, cy) = (pixel::round(at.center().x - w / 2.0), at.center().y);
+            ui::icon(Icon::Lock, vec2(x + 5.0, cy - 1.0), hex(style::TEXT));
+            ui::text(font, label, x + 15.0, cy, ui::body(color));
+            at
+        };
+        if board.far {
+            let label = if form.full {
+                "No open neighbour"
+            } else {
+                "Too far"
+            };
+            locked(label, style::TEXT);
+        } else if let Some(needed) = board.needed {
             let unit = match (form.full, needed) {
                 (false, _) => "",
                 (true, 1) => " goal",
                 (true, _) => " goals",
             };
             let label = format!("{goals} / {needed}{unit}");
-            let at = row(ROW_H);
-            let w = 15.0 + font.measure(&label, ui::BODY, Weight::Regular);
-            let (x, cy) = (pixel::round(at.center().x - w / 2.0), at.center().y);
-            ui::icon(Icon::Lock, vec2(x + 5.0, cy - 1.0), hex(style::TEXT));
-            ui::text(font, &label, x + 15.0, cy, ui::body(style::TEXT_MUTED));
+            let at = locked(&label, style::TEXT_MUTED);
             if form.full {
                 let y = at.bottom() + BAR_GAP;
                 let bar = Rect::new(r.x + form.pad, y, r.w - 2.0 * form.pad, BAR_H);
@@ -368,6 +392,11 @@ impl Signs {
         let hovered = at.contains(mouse);
         let label = shop_card::price(price);
         let says = match board.needed.map(|needed| needed - goals) {
+            None if board.far => "Open an area next to it first".to_string(),
+            Some(1) if board.far => "Needs an open area next to it and 1 more goal".to_string(),
+            Some(more) if board.far => {
+                format!("Needs an open area next to it and {more} more goals")
+            }
             Some(1) => "1 more goal needed".to_string(),
             Some(more) => format!("{more} more goals needed"),
             None if money < price => {
@@ -375,7 +404,9 @@ impl Signs {
             }
             None => "Buy this area".to_string(),
         };
-        if board.needed.is_none() && money < price {
+        if board.far {
+            ui::text_centred(font, &label, at, ui::strong(style::TEXT_MUTED));
+        } else if board.needed.is_none() && money < price {
             let top = Rect { h: 17.0, ..at };
             ui::text_centred(font, &label, top, ui::strong(style::TEXT_SUBTLE));
             shop_card::savings_bar(at, money, price);
@@ -402,7 +433,10 @@ fn place(areas: &[Closed], scale: f64, measure: Measure) -> Vec<Sign> {
             let (name, look, cut) = form.name(&area.name, measure)?;
             let names = look.2 * name.len() as f32;
             let (pays, shut) = (area.multiplier != 1.0, !area.conditions.is_empty());
-            let h = form.height(names, pays, shut, area.price > 0) + LEGS;
+            let priced = area.price > 0;
+            // Room for both, so its feet stay when an area next to it opens.
+            let near = form.height(names, pays, shut, priced, false);
+            let h = near.max(form.height(names, pays, shut, priced, priced)) + LEGS;
             let (x, y) = area_map::fit(&area.geometry, vec2(form.w, h) + 6.0, scale)?;
             Some(Sign {
                 area: i,
@@ -421,11 +455,13 @@ fn place(areas: &[Closed], scale: f64, measure: Measure) -> Vec<Sign> {
 mod tests {
     use super::*;
     use crate::ui::tests::noto_measure;
+    use osm_walker::areas;
     use std::collections::BTreeSet;
 
     const SCREEN: (f64, f64) = (800.0, 600.0);
 
-    /// Every area closed by `goals` and `price`, for a player who has reached 12 goals.
+    /// Every area closed by `goals` and `price`, for a player who has reached 12 goals and bought
+    /// one next to `ж.к. Гоце Делчев`.
     fn all_closed(goals: u64, price: u64) -> (Signs, Locks) {
         let mut properties = AreaProperties::default();
         for area in 0..AREAS.len() {
@@ -433,7 +469,9 @@ mod tests {
             properties.set_price(area, price);
             properties.set_multiplier(area, 1.5);
         }
-        let locks = Locks::new(&properties, 12, BTreeSet::new());
+        let top = areas::index_of("ж.к. Гоце Делчев").unwrap();
+        let near = areas::NEIGHBOURS[top].iter().min().unwrap();
+        let locks = Locks::new(&properties, 12, BTreeSet::from([*near]));
         (Signs::new(&properties, &locks), locks)
     }
 
@@ -455,14 +493,20 @@ mod tests {
     fn board_heights_are_pinned() {
         let [full, small] = &FORMS;
         let heights = [
-            full.height(20.0, false, true, false),
-            full.height(20.0, false, false, true),
-            full.height(20.0, true, false, true),
-            full.height(20.0, false, true, true),
-            full.height(40.0, true, true, true),
-            small.height(18.0, false, true, true),
+            full.height(20.0, false, true, false, false),
+            full.height(20.0, false, false, true, false),
+            full.height(20.0, true, false, true, false),
+            full.height(20.0, false, true, true, false),
+            full.height(40.0, true, true, true, false),
+            small.height(18.0, false, true, true, false),
+            full.height(20.0, false, false, true, true),
+            full.height(20.0, false, true, true, true),
+            small.height(18.0, false, false, true, true),
         ];
-        assert_eq!(heights, [66.0, 77.0, 95.0, 104.0, 142.0, 84.0]);
+        assert_eq!(
+            heights,
+            [66.0, 77.0, 95.0, 104.0, 142.0, 84.0, 95.0, 95.0, 84.0]
+        );
     }
 
     #[test]
@@ -501,7 +545,7 @@ mod tests {
     #[test]
     fn a_sign_keeps_its_feet_until_its_area_opens() {
         let (mut signs, locks) = all_closed(13, 180);
-        let top = osm_walker::areas::index_of("ж.к. Гоце Делчев").unwrap();
+        let top = areas::index_of("ж.к. Гоце Делчев").unwrap();
         let of = |boards: Vec<Board>| boards.into_iter().find(|b| b.top == top);
         let (min, max) = (AREAS[top].min, AREAS[top].max);
         let here = view(((min.0 + max.0) / 2.0, (min.1 + max.1) / 2.0), 16.0);
@@ -534,5 +578,37 @@ mod tests {
             of(signs.lay_out(&locks, &here, SCREEN, &noto_measure, std::ops::Add::add)).is_none()
         );
         assert!(!signs.names(&locks, 16.0).contains("Гоце Делчев"));
+    }
+
+    #[test]
+    fn a_sign_is_far_until_an_area_next_to_its_own_opens() {
+        let (mut signs, locks) = all_closed(12, 180);
+        let next = areas::index_of("ж.к. Гоце Делчев").unwrap();
+        let far = areas::NEIGHBOURS[next].iter().copied();
+        let far = far.filter(|&area| locks.is_top_closed(area) && !locks.borders_open(area));
+        let far = far.min().unwrap();
+        let (min, max) = (AREAS[far].min, AREAS[far].max);
+        let here = view(((min.0 + max.0) / 2.0, (min.1 + max.1) / 2.0), 17.0);
+        let mut board = || {
+            let boards = signs.lay_out(
+                &locks,
+                &here,
+                (4000.0, 4000.0),
+                &noto_measure,
+                std::ops::Add::add,
+            );
+            boards.into_iter().find(|b| b.top == far).unwrap()
+        };
+        let before = board();
+        let mut save = osm_walker::save::Save {
+            money: 360,
+            ..Default::default()
+        };
+        assert!(before.far && !save.buy_area(&locks, far));
+        assert!(save.buy_area(&locks, next));
+        let after = board();
+        assert!(!after.far && after.covers.h < before.covers.h);
+        assert_eq!(after.covers.bottom(), before.covers.bottom());
+        assert!(save.buy_area(&locks, far));
     }
 }

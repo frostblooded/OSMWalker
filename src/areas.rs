@@ -29,6 +29,26 @@ pub type Ring = Vec<(f64, f64)>;
 pub static AREAS: LazyLock<Vec<Area>> =
     LazyLock::new(|| parse(include_str!("../assets/data/areas/areas.topojson")));
 
+/// For each of `AREAS`, the areas it shares a border line with; a shared corner is not enough.
+pub static NEIGHBOURS: LazyLock<Vec<HashSet<usize>>> = LazyLock::new(|| {
+    let mut lines: HashMap<_, usize> = HashMap::new();
+    let mut neighbours = vec![HashSet::new(); AREAS.len()];
+    for (i, area) in AREAS.iter().enumerate() {
+        for w in area.rings().flat_map(|ring| ring.windows(2)) {
+            let line = line(w[0], w[1]);
+            if let Some(&other) = lines.get(&line) {
+                if other != i {
+                    neighbours[i].insert(other);
+                    neighbours[other].insert(i);
+                }
+            } else {
+                lines.insert(line, i);
+            }
+        }
+    }
+    neighbours
+});
+
 /// The index of the area with this key.
 pub fn index_of(key: &str) -> Option<usize> {
     AREAS.iter().position(|area| area.key == key)
