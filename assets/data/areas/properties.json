@@ -5,7 +5,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "Бивши казарми м. Смърдан": {
     "conditions": [
@@ -13,7 +15,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "Бурновска Махала": {
     "conditions": [
@@ -21,7 +25,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "Военна рампа": {
     "conditions": [
@@ -29,7 +35,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ЖП ареал Подуяне": {
     "conditions": [
@@ -37,7 +45,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ЖП ареал Централна гара": {
     "conditions": [
@@ -45,7 +55,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "Жилищна Група - Зоопарк": {
     "conditions": [
@@ -53,7 +65,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "Жилищна Група Южен Парк": {
     "conditions": [
@@ -61,7 +75,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "Западен парк": {
     "conditions": [
@@ -69,7 +85,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "Зоопарк": {
     "conditions": [
@@ -77,7 +95,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "Летище София": {
     "conditions": [
@@ -85,7 +105,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "Ловен Парк": {
     "conditions": [
@@ -93,7 +115,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "Мах. Чемерник": {
     "conditions": [
@@ -101,7 +125,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "Махала Бурнаска": {
     "conditions": [
@@ -109,7 +135,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "Махала Велчева": {
     "conditions": [
@@ -117,7 +145,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "Махала Вилите": {
     "conditions": [
@@ -125,7 +155,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "Махала Джамбова": {
     "conditions": [
@@ -133,7 +165,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "Махала Долна Календерова": {
     "conditions": [
@@ -141,7 +175,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "Махала Календерова": {
     "conditions": [
@@ -149,7 +185,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "Махала Кьосева": {
     "conditions": [
@@ -157,7 +195,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "Махала Манов Камък": {
     "conditions": [
@@ -165,7 +205,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "Махала Манчева": {
     "conditions": [
@@ -173,7 +215,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "Махала Масова": {
     "conditions": [
@@ -181,7 +225,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "Махала Новачка": {
     "conditions": [
@@ -189,7 +235,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "Махала Попова": {
     "conditions": [
@@ -197,7 +245,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "Махала Риджова": {
     "conditions": [
@@ -205,7 +255,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "Махала Турмачка": {
     "conditions": [
@@ -213,7 +265,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "Махала Чаршийска": {
     "conditions": [
@@ -221,7 +275,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "НПЗ Изток": {
     "conditions": [
@@ -229,7 +285,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "НПЗ Искър": {
     "conditions": [
@@ -237,7 +295,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "НПЗ Средец": {
     "conditions": [
@@ -245,7 +305,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "НПЗ Хаджи Димитър": {
     "conditions": [
@@ -253,7 +315,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "Парк Бакърени Гробища": {
     "conditions": [
@@ -261,7 +325,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "Парк Борисова Градина": {
     "conditions": [
@@ -269,7 +335,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "Парк Ботаническа Градина": {
     "conditions": [
@@ -277,7 +345,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "Парк Въртопо": {
     "conditions": [
@@ -285,7 +355,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "Парк Гео Милев": {
     "conditions": [
@@ -293,7 +365,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "Парк Малашевски Гробища": {
     "conditions": [
@@ -301,7 +375,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "Промишлена зона Илиянци": {
     "conditions": [
@@ -309,7 +385,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "Промишлена зона Хладилника": {
     "conditions": [
@@ -317,7 +395,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "Резиденция Бояна": {
     "conditions": [
@@ -325,7 +405,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "СПЗ Модерно предградие": {
     "conditions": [
@@ -333,7 +415,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "СПЗ Слатина": {
     "conditions": [
@@ -341,7 +425,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "Северен Парк": {
     "conditions": [
@@ -349,7 +435,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "Трънска махала": {
     "conditions": [
@@ -357,7 +445,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "Централни софийски гробища": {
     "conditions": [
@@ -365,7 +455,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "Център": {
     "conditions": [
@@ -373,7 +465,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "Южен парк": {
     "conditions": [
@@ -381,7 +475,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Американски колеж": {
     "conditions": [
@@ -389,7 +485,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Банкя": {
     "conditions": [
@@ -397,7 +495,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Беликата": {
     "conditions": [
@@ -405,7 +505,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Беловодски Път": {
     "conditions": [
@@ -413,7 +515,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Бистрица": {
     "conditions": [
@@ -421,7 +525,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Бояна": {
     "conditions": [
@@ -429,7 +535,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Бранчовица": {
     "conditions": [
@@ -437,7 +545,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Братковица": {
     "conditions": [
@@ -445,7 +555,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Бункера": {
     "conditions": [
@@ -453,7 +565,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Бяла нива": {
     "conditions": [
@@ -461,7 +575,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Владая": {
     "conditions": [
@@ -469,7 +585,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Врана - Герман": {
     "conditions": [
@@ -477,7 +595,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Врана-Лозен Триъгълник": {
     "conditions": [
@@ -485,7 +605,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Габаро Азмата": {
     "conditions": [
@@ -493,7 +615,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Горна баня": {
     "conditions": [
@@ -501,7 +625,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Градището": {
     "conditions": [
@@ -509,7 +635,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Градоман": {
     "conditions": [
@@ -517,7 +645,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Делино гумно": {
     "conditions": [
@@ -525,7 +655,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Драгалевци Лифта": {
     "conditions": [
@@ -533,7 +665,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Железница": {
     "conditions": [
@@ -541,7 +675,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Зли камък": {
     "conditions": [
@@ -549,7 +685,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Иваняне": {
     "conditions": [
@@ -557,7 +695,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Калфин дол": {
     "conditions": [
@@ -565,7 +705,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Килиите": {
     "conditions": [
@@ -573,7 +715,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Киноцентъра": {
     "conditions": [
@@ -581,7 +725,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Киноцентъра III част": {
     "conditions": [
@@ -589,7 +735,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Китката": {
     "conditions": [
@@ -597,7 +745,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Кокалянски ханчета": {
     "conditions": [
@@ -605,7 +755,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Косанин дол": {
     "conditions": [
@@ -613,7 +765,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Кречалница": {
     "conditions": [
@@ -621,7 +775,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Къпина": {
     "conditions": [
@@ -629,7 +785,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Ласка": {
     "conditions": [
@@ -637,7 +795,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Ловджийска чешма": {
     "conditions": [
@@ -645,7 +805,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Лозето": {
     "conditions": [
@@ -653,7 +815,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Люлин": {
     "conditions": [
@@ -661,7 +825,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Малинова Долина- Герена": {
     "conditions": [
@@ -669,7 +835,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Малинова долина": {
     "conditions": [
@@ -677,7 +845,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Мало Бучино": {
     "conditions": [
@@ -685,7 +855,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Манастира": {
     "conditions": [
@@ -693,7 +865,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Манастира (2)": {
     "conditions": [
@@ -701,7 +875,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Манчов валог": {
     "conditions": [
@@ -709,7 +885,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Милкова Кория": {
     "conditions": [
@@ -717,7 +895,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Могилата": {
     "conditions": [
@@ -725,7 +905,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Пасарелско Езеро": {
     "conditions": [
@@ -733,7 +915,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Пресвета": {
     "conditions": [
@@ -741,7 +925,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Приплат": {
     "conditions": [
@@ -749,7 +935,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Радеви круши": {
     "conditions": [
@@ -757,7 +945,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Ранова нива": {
     "conditions": [
@@ -765,7 +955,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Русия": {
     "conditions": [
@@ -773,7 +965,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Св. Митър": {
     "conditions": [
@@ -781,7 +975,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Симеоново - Изток": {
     "conditions": [
@@ -789,7 +985,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Симеоново - Север": {
     "conditions": [
@@ -797,7 +995,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Симеоново - Юг": {
     "conditions": [
@@ -805,7 +1005,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Симеоново-Драгалевци": {
     "conditions": [
@@ -813,7 +1015,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Средни Рид": {
     "conditions": [
@@ -821,7 +1025,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Старата кория": {
     "conditions": [
@@ -829,7 +1035,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Терасите": {
     "conditions": [
@@ -837,7 +1045,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Терасите (2)": {
     "conditions": [
@@ -845,7 +1055,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Умни дол": {
     "conditions": [
@@ -853,7 +1065,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Хумни дол": {
     "conditions": [
@@ -861,7 +1075,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Целините": {
     "conditions": [
@@ -869,7 +1085,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Чатарлъка": {
     "conditions": [
@@ -877,7 +1095,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "в.з. Черния кос": {
     "conditions": [
@@ -885,7 +1105,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "гр. Банкя": {
     "conditions": [
@@ -893,7 +1115,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "гр. Бухово": {
     "conditions": [
@@ -901,7 +1125,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Банишора": {
     "conditions": [
@@ -909,7 +1135,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Белите брези": {
     "conditions": [
@@ -917,7 +1145,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Борово": {
     "conditions": [
@@ -925,7 +1155,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Ботунец": {
     "conditions": [
@@ -933,7 +1165,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Ботунец 2": {
     "conditions": [
@@ -941,7 +1175,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Бъкстон": {
     "conditions": [
@@ -949,7 +1185,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Връбница 1": {
     "conditions": [
@@ -957,7 +1195,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Връбница 2": {
     "conditions": [
@@ -965,7 +1205,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Гевгелийски": {
     "conditions": [
@@ -973,7 +1215,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Гео Милев": {
     "conditions": [
@@ -981,7 +1225,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Горубляне": {
     "conditions": [
@@ -989,7 +1235,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Гоце Делчев": {
     "conditions": [
@@ -997,7 +1245,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Градина": {
     "conditions": [
@@ -1005,7 +1255,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Дианабад": {
     "conditions": [
@@ -1013,7 +1265,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Дружба 1": {
     "conditions": [
@@ -1021,7 +1275,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Дружба 2": {
     "conditions": [
@@ -1029,7 +1285,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Дървеница": {
     "conditions": [
@@ -1037,7 +1295,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Западен парк": {
     "conditions": [
@@ -1045,7 +1305,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Захарна фабрика": {
     "conditions": [
@@ -1053,7 +1315,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Зона Б-18": {
     "conditions": [
@@ -1061,7 +1325,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Зона Б-19": {
     "conditions": [
@@ -1069,7 +1335,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Зона Б-5": {
     "conditions": [
@@ -1077,7 +1345,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Зона Б-5-3": {
     "conditions": [
@@ -1085,7 +1355,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Иван Вазов": {
     "conditions": [
@@ -1093,7 +1365,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Изгрев": {
     "conditions": [
@@ -1101,7 +1375,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Изток": {
     "conditions": [
@@ -1109,7 +1385,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Илинден": {
     "conditions": [
@@ -1117,7 +1395,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Красна поляна 1": {
     "conditions": [
@@ -1125,7 +1405,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Красна поляна 2": {
     "conditions": [
@@ -1133,7 +1415,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Красна поляна 3": {
     "conditions": [
@@ -1141,7 +1425,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Красно село": {
     "conditions": [
@@ -1149,7 +1435,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Кремиковци": {
     "conditions": [
@@ -1157,7 +1445,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Лагера": {
     "conditions": [
@@ -1165,7 +1455,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Лев Толстой": {
     "conditions": [
@@ -1173,7 +1465,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Левски В": {
     "conditions": [
@@ -1181,7 +1475,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Левски Г": {
     "conditions": [
@@ -1189,7 +1485,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Лозенец": {
     "conditions": [
@@ -1197,7 +1495,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Люлин - център": {
     "conditions": [
@@ -1205,7 +1505,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Люлин 1": {
     "conditions": [
@@ -1213,7 +1515,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Люлин 10": {
     "conditions": [
@@ -1221,7 +1525,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Люлин 2": {
     "conditions": [
@@ -1229,7 +1535,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Люлин 3": {
     "conditions": [
@@ -1237,7 +1545,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Люлин 4": {
     "conditions": [
@@ -1245,7 +1555,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Люлин 5": {
     "conditions": [
@@ -1253,7 +1565,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Люлин 6": {
     "conditions": [
@@ -1261,7 +1575,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Люлин 7": {
     "conditions": [
@@ -1269,7 +1585,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Люлин 8": {
     "conditions": [
@@ -1277,7 +1595,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Люлин 9": {
     "conditions": [
@@ -1285,7 +1605,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Младост 1": {
     "conditions": [
@@ -1293,7 +1615,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Младост 1А": {
     "conditions": [
@@ -1301,7 +1625,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Младост 2": {
     "conditions": [
@@ -1309,7 +1635,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Младост 3": {
     "conditions": [
@@ -1317,7 +1645,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Младост 4": {
     "conditions": [
@@ -1325,7 +1655,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Надежда 1": {
     "conditions": [
@@ -1333,7 +1665,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Надежда 2": {
     "conditions": [
@@ -1341,7 +1675,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Надежда 3": {
     "conditions": [
@@ -1349,7 +1685,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Надежда 4": {
     "conditions": [
@@ -1357,7 +1695,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Обеля 1": {
     "conditions": [
@@ -1365,7 +1705,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Обеля 2": {
     "conditions": [
@@ -1373,7 +1715,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Овча Купел 1": {
     "conditions": [
@@ -1381,7 +1725,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Овча Купел 2": {
     "conditions": [
@@ -1389,7 +1735,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Разсадника-Коньовица": {
     "conditions": [
@@ -1397,7 +1745,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Света Троица": {
     "conditions": [
@@ -1405,7 +1755,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Свобода": {
     "conditions": [
@@ -1413,7 +1765,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Сердика": {
     "conditions": [
@@ -1421,7 +1775,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Славия": {
     "conditions": [
@@ -1429,7 +1785,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Студентски град": {
     "conditions": [
@@ -1437,7 +1795,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Сухата река": {
     "conditions": [
@@ -1445,7 +1805,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Триъгълника-Надежда": {
     "conditions": [
@@ -1453,7 +1815,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Фондови жилища": {
     "conditions": [
@@ -1461,7 +1825,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Хаджи Димитър": {
     "conditions": [
@@ -1469,7 +1835,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Хиподрума": {
     "conditions": [
@@ -1477,7 +1845,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Христо Смирненски": {
     "conditions": [
@@ -1485,7 +1855,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "ж.к. Яворов": {
     "conditions": [
@@ -1493,7 +1865,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "землище Връбница": {
     "conditions": [
@@ -1501,7 +1875,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "землище Малашевци": {
     "conditions": [
@@ -1509,7 +1885,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Абдовица": {
     "conditions": [
@@ -1517,7 +1895,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Бенковски": {
     "conditions": [
@@ -1525,7 +1905,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Ботунец": {
     "conditions": [
@@ -1533,7 +1915,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Бояна": {
     "conditions": [
@@ -1541,7 +1925,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Васил Левски": {
     "conditions": [
@@ -1549,7 +1935,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Вердикал": {
     "conditions": [
@@ -1557,7 +1945,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Видните": {
     "conditions": [
@@ -1565,7 +1955,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Витоша": {
     "conditions": [
@@ -1573,7 +1965,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Враждебна": {
     "conditions": [
@@ -1581,7 +1975,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Гниляне": {
     "conditions": [
@@ -1589,7 +1985,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Горна баня": {
     "conditions": [
@@ -1597,7 +1995,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Горубляне": {
     "conditions": [
@@ -1605,7 +2005,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Градоман": {
     "conditions": [
@@ -1613,7 +2015,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Димитър Миленков": {
     "conditions": [
@@ -1621,7 +2025,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Драгалевци": {
     "conditions": [
@@ -1629,7 +2035,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Изгрев": {
     "conditions": [
@@ -1637,7 +2045,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Изгрев (2)": {
     "conditions": [
@@ -1645,7 +2055,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Илиянци": {
     "conditions": [
@@ -1653,7 +2065,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Карпузица": {
     "conditions": [
@@ -1661,7 +2075,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Княжево": {
     "conditions": [
@@ -1669,7 +2085,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Кремиковци": {
     "conditions": [
@@ -1677,7 +2095,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Крива река": {
     "conditions": [
@@ -1685,7 +2105,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Кръстова вада": {
     "conditions": [
@@ -1693,7 +2115,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Кумарица": {
     "conditions": [
@@ -1701,7 +2125,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Курило": {
     "conditions": [
@@ -1709,7 +2135,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Малинова долина": {
     "conditions": [
@@ -1717,7 +2145,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Манастирски ливади": {
     "conditions": [
@@ -1725,7 +2155,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Михайлово": {
     "conditions": [
@@ -1733,7 +2165,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Модерно предградие": {
     "conditions": [
@@ -1741,7 +2175,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Обеля": {
     "conditions": [
@@ -1749,7 +2185,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Орландовци": {
     "conditions": [
@@ -1757,7 +2195,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Подуяне": {
     "conditions": [
@@ -1765,7 +2205,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Полигона": {
     "conditions": [
@@ -1773,7 +2215,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Република": {
     "conditions": [
@@ -1781,7 +2225,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Република 2": {
     "conditions": [
@@ -1789,7 +2235,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Св. Стефан": {
     "conditions": [
@@ -1797,7 +2245,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Сеславци": {
     "conditions": [
@@ -1805,7 +2255,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Симеоново": {
     "conditions": [
@@ -1813,7 +2265,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Славовци": {
     "conditions": [
@@ -1821,7 +2275,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Суходол": {
     "conditions": [
@@ -1829,7 +2285,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Требич": {
     "conditions": [
@@ -1837,7 +2295,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Факултета": {
     "conditions": [
@@ -1845,7 +2305,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Филиповци": {
     "conditions": [
@@ -1853,7 +2315,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Хладилника": {
     "conditions": [
@@ -1861,7 +2325,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Христо Ботев": {
     "conditions": [
@@ -1869,7 +2335,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "кв. Челопечене": {
     "conditions": [
@@ -1877,7 +2345,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "м. Азмаците": {
     "conditions": [
@@ -1885,7 +2355,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "м. Батареята": {
     "conditions": [
@@ -1893,7 +2365,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "м. Бели Брег": {
     "conditions": [
@@ -1901,7 +2375,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "м. Бялата могила": {
     "conditions": [
@@ -1909,7 +2385,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "м. Витковица": {
     "conditions": [
@@ -1917,7 +2395,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "м. Гърдова глава": {
     "conditions": [
@@ -1925,7 +2405,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "м. Дебело гуно": {
     "conditions": [
@@ -1933,7 +2415,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "м. Детски град": {
     "conditions": [
@@ -1941,7 +2425,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "м. Добри дол": {
     "conditions": [
@@ -1949,7 +2435,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "м. Долни Смърдан": {
     "conditions": [
@@ -1957,7 +2445,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "м. Земника": {
     "conditions": [
@@ -1965,7 +2455,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "м. Караджин": {
     "conditions": [
@@ -1973,7 +2465,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "м. Кариерата": {
     "conditions": [
@@ -1981,7 +2475,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "м. Крушите": {
     "conditions": [
@@ -1989,7 +2485,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "м. Къро": {
     "conditions": [
@@ -1997,7 +2495,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "м. Лозята": {
     "conditions": [
@@ -2005,7 +2505,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "м. Лъката": {
     "conditions": [
@@ -2013,7 +2515,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "м. Мала кория": {
     "conditions": [
@@ -2021,7 +2525,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "м. Мала къпина": {
     "conditions": [
@@ -2029,7 +2535,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "м. Манилов дол": {
     "conditions": [
@@ -2037,7 +2545,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "м. Михово блато": {
     "conditions": [
@@ -2045,7 +2555,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "м. Мъртвака": {
     "conditions": [
@@ -2053,7 +2565,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "м. Национален киноцентър": {
     "conditions": [
@@ -2061,7 +2575,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "м. Нова Враждебна": {
     "conditions": [
@@ -2069,7 +2585,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "м. Орехите": {
     "conditions": [
@@ -2077,7 +2595,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "м. Подлозище": {
     "conditions": [
@@ -2085,7 +2605,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "м. Радова махала": {
     "conditions": [
@@ -2093,7 +2615,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "м. Раздолци": {
     "conditions": [
@@ -2101,7 +2625,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "м. Свлачището": {
     "conditions": [
@@ -2109,7 +2635,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "м. Смреката": {
     "conditions": [
@@ -2117,7 +2645,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "м. Смърдана": {
     "conditions": [
@@ -2125,7 +2655,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "м. Толева махала": {
     "conditions": [
@@ -2133,7 +2665,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "м. Умни дол": {
     "conditions": [
@@ -2141,7 +2675,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "м. Цонкина махала": {
     "conditions": [
@@ -2149,7 +2685,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "м. Черно конче": {
     "conditions": [
@@ -2157,7 +2695,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "м. Чикерица": {
     "conditions": [
@@ -2165,7 +2705,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "м. Чоланица": {
     "conditions": [
@@ -2173,7 +2715,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "м. Шамака": {
     "conditions": [
@@ -2181,7 +2725,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "м. Ширините": {
     "conditions": [
@@ -2189,7 +2735,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "м. Япаджа": {
     "conditions": [
@@ -2197,7 +2745,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "с. Балша": {
     "conditions": [
@@ -2205,7 +2755,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "с. Бистрица": {
     "conditions": [
@@ -2213,7 +2765,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "с. Бусманци": {
     "conditions": [
@@ -2221,7 +2775,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "с. Владая": {
     "conditions": [
@@ -2229,7 +2785,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "с. Войнеговци": {
     "conditions": [
@@ -2237,7 +2795,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "с. Волуяк": {
     "conditions": [
@@ -2245,7 +2805,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "с. Герман": {
     "conditions": [
@@ -2253,7 +2815,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "с. Горни Богров": {
     "conditions": [
@@ -2261,7 +2825,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "с. Горни Лозен": {
     "conditions": [
@@ -2269,7 +2835,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "с. Доброславци": {
     "conditions": [
@@ -2277,7 +2845,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "с. Долни Богров": {
     "conditions": [
@@ -2285,7 +2855,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "с. Долни Лозен": {
     "conditions": [
@@ -2293,7 +2865,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "с. Долни Пасарел": {
     "conditions": [
@@ -2301,7 +2875,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "с. Железница": {
     "conditions": [
@@ -2309,7 +2885,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "с. Желява": {
     "conditions": [
@@ -2317,7 +2895,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "с. Житен": {
     "conditions": [
@@ -2325,7 +2905,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "с. Иваняне": {
     "conditions": [
@@ -2333,7 +2915,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "с. Казичене": {
     "conditions": [
@@ -2341,7 +2925,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "с. Клисура": {
     "conditions": [
@@ -2349,7 +2935,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "с. Кокаляне": {
     "conditions": [
@@ -2357,7 +2945,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "с. Кривина": {
     "conditions": [
@@ -2365,7 +2955,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "с. Кубратово": {
     "conditions": [
@@ -2373,7 +2965,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "с. Кътина": {
     "conditions": [
@@ -2381,7 +2975,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "с. Локорско": {
     "conditions": [
@@ -2389,7 +2985,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "с. Мало Бучино": {
     "conditions": [
@@ -2397,7 +2995,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "с. Мировяне": {
     "conditions": [
@@ -2405,7 +3005,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "с. Мрамор": {
     "conditions": [
@@ -2413,7 +3015,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "с. Мърчаево": {
     "conditions": [
@@ -2421,7 +3025,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "с. Негован": {
     "conditions": [
@@ -2429,7 +3035,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "с. Панчарево": {
     "conditions": [
@@ -2437,7 +3045,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "с. Плана": {
     "conditions": [
@@ -2445,7 +3055,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "с. Подгумер": {
     "conditions": [
@@ -2453,7 +3065,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "с. Световрачене": {
     "conditions": [
@@ -2461,7 +3075,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "с. Чепинци": {
     "conditions": [
@@ -2469,7 +3085,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "с. Яна": {
     "conditions": [
@@ -2477,7 +3095,9 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   },
   "яз. Искър": {
     "conditions": [
@@ -2485,6 +3105,8 @@
         "goals": 10,
         "type": "goals_completed"
       }
-    ]
+    ],
+    "multiplier": 1.1,
+    "price": 100
   }
 }
