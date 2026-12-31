@@ -8,15 +8,19 @@ use std::path::PathBuf;
 use macroquad::miniquad::window::clipboard_set;
 use macroquad::prelude::*;
 use osm_walker::areas::AREAS;
-use osm_walker::conditions::{self, AreaProperties};
+use osm_walker::conditions;
+use osm_walker::entity::{
+    Entity, EntityId, Handle, Modifiers, Name, Position, Price, Sells, World,
+};
 use osm_walker::gameplay::{self, PayRates, Rate};
-use osm_walker::items::{self, Item, ItemId, Items, Modifier};
-use osm_walker::places::{self, Place, PlaceId, PlaceKind, Places};
+use osm_walker::items::{self, Modifier};
+use osm_walker::places::{self, PlaceKind};
 use osm_walker::pois::{self, Pois};
 use osm_walker::style::{self, hex};
 
 use crate::area_edits::{AreaEdits, Kind, Line, Number, objects};
 use crate::label_draw::{self, LabelFont, Weight};
+use crate::picker::{Choice, Outcome, Picker};
 use crate::text_field::{Keys, TextField, Touch, is_decimal};
 use crate::ui::{
     self, ButtonKind, Column, Control, Icon, Input, List as OpenList, Look, Measure, NO_INPUT, Tip,
@@ -85,20 +89,23 @@ pub enum Field {
     Number(Number),
     /// The value of this row of the conditions.
     Row(usize),
-    ItemName(ItemId),
-    Price(ItemId),
+    ItemName(EntityId),
+    Price(EntityId),
     /// The value of this modifier of the item.
-    Modifier(ItemId, usize),
+    Modifier(EntityId, usize),
     Rate(Rate),
 }
 
-/// What folds. An item starts folded, the rest open.
+/// What folds. A shop and an item start folded, the rest open.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Fold {
     Conditions,
     Children,
-    Item(ItemId),
-    Modifiers(ItemId),
+    Item(EntityId),
+    Modifiers(EntityId),
+    Shop(EntityId),
+    /// What the shop sells.
+    Sells(EntityId),
 }
 
 /// A property whose different values have lines under it.
@@ -118,7 +125,7 @@ enum List {
         first: Option<usize>,
     },
     /// The type of this modifier of the item.
-    Type(ItemId, usize),
+    Type(EntityId, usize),
 }
 
 /// What a press on the panel does.
@@ -127,7 +134,7 @@ enum Action {
     Fold(Fold),
     ListModes,
     ListInto,
-    ListTypes(ItemId, usize),
+    ListTypes(EntityId, usize),
     Focus(Field, Touch),
     Reset,
     ResetNumber(Number),
@@ -142,15 +149,17 @@ enum Action {
     SplitAll,
     SplitOff(usize),
     AddPlace(PlaceKind),
-    RemovePlace(PlaceKind, PlaceId),
+    RemovePlace(EntityId),
     /// Starts or stops waiting for the click that places the shop or restaurant.
-    Place(PlaceKind, PlaceId),
+    Place(PlaceKind, EntityId),
     AddItem,
-    RemoveItem(ItemId),
-    /// Whether shops sell it.
-    Sell(ItemId, bool),
-    AddModifier(ItemId),
-    RemoveModifier(ItemId, usize),
+    RemoveItem(EntityId),
+    /// Takes this row out of what the shop sells.
+    Unsell(EntityId, usize),
+    /// Opens the popup that adds an item to this shop.
+    PickItem(EntityId),
+    AddModifier(EntityId),
+    RemoveModifier(EntityId, usize),
     ShowPois(Pois),
     Retry,
 }
@@ -162,7 +171,7 @@ struct Shown {
     /// The areas that what is under the mouse stands for.
     hovered: Vec<usize>,
     /// The shop or restaurant whose pin is under the mouse.
-    pinned: Option<(PlaceKind, PlaceId)>,
+    pinned: Option<(PlaceKind, EntityId)>,
     /// What a new element scrolls to: the row being typed in or the place that waits.
     active: Option<Rect>,
     /// The value that the open list is for.
@@ -239,6 +248,14 @@ pub struct Paths {
     pub gameplay: PathBuf,
 }
 
+/// The popup that adds an item to a shop.
+struct Popup {
+    picker: Picker,
+    shop: EntityId,
+    /// What the picker's choices stand for.
+    items: Vec<EntityId>,
+}
+
 pub struct Panel {
     pub edits: AreaEdits,
     pub mode: Mode,
@@ -247,12 +264,13 @@ pub struct Panel {
     /// The areas that what is under the mouse stands for, to outline on the map.
     pub hovered: Vec<usize>,
     /// The shop or restaurant that the next click on the map places.
-    pub placing: Option<(PlaceKind, PlaceId)>,
+    pub placing: Option<(PlaceKind, EntityId)>,
     pub scroll: f32,
-    pinned: Option<(PlaceKind, PlaceId)>,
+    pinned: Option<(PlaceKind, EntityId)>,
     /// What is not as it started.
     turned: Vec<Fold>,
     list: Option<List>,
+    popup: Option<Popup>,
     typing: Option<(Field, TextField)>,
     /// What shows all its values.
     unfolded: Vec<Values>,
@@ -261,31 +279,19 @@ pub struct Panel {
     /// The selection that `scroll` and `unfolded` are for.
     shown: Vec<usize>,
     paths: Paths,
-    /// What the files hold.
-    written: (AreaProperties, [Places; 2], Items, Pois, PayRates),
+    /// What the files hold; the worlds are for the files of the shops, the restaurants and the items,
+    /// each when it was last written.
+    written: ([World; 4], Pois, PayRates),
     /// Whether the last save worked; None before the first edit.
     saved: Option<bool>,
 }
 
 impl Panel {
     /// `paths` hold the data already; edits are saved there.
-    pub fn new(
-        properties: AreaProperties,
-        places: [Places; 2],
-        items: Items,
-        pois: Pois,
-        rates: PayRates,
-        paths: Paths,
-    ) -> Self {
+    pub fn new(world: World, pois: Pois, rates: PayRates, paths: Paths) -> Self {
         Panel {
-            written: (
-                properties.clone(),
-                places.clone(),
-                items.clone(),
-                pois,
-                rates,
-            ),
-            edits: AreaEdits::new(properties, places, items, pois, rates),
+            written: (std::array::from_fn(|_| world.clone()), pois, rates),
+            edits: AreaEdits::new(world, pois, rates),
             mode: Mode::None,
             picked: None,
             hovered: Vec::new(),
@@ -294,6 +300,7 @@ impl Panel {
             pinned: None,
             turned: Vec::new(),
             list: None,
+            popup: None,
             typing: None,
             unfolded: Vec::new(),
             reveal: false,
@@ -303,9 +310,68 @@ impl Panel {
         }
     }
 
-    /// Whether an open list keeps the mouse from everything else.
+    /// Whether an open list or popup keeps the mouse from everything else.
     pub fn covers(&self) -> bool {
-        self.list.is_some()
+        self.list.is_some() || self.has_popup()
+    }
+
+    /// Whether a popup is open, which also takes every key.
+    pub fn has_popup(&self) -> bool {
+        self.popup.is_some()
+    }
+
+    /// The items that a shop doesn't sell yet.
+    fn unsold(&self, shop: EntityId) -> impl Iterator<Item = (EntityId, &Entity)> {
+        let sells = self.entity(shop).sells();
+        let items = items::all(self.edits.world());
+        items.filter(|(id, _)| !sells.contains(&Handle::to(*id)))
+    }
+
+    /// Opens the popup with the items to add to `shop`.
+    pub fn pick_item(&mut self, shop: EntityId, now: f64) {
+        let choice = |(id, item): (EntityId, &Entity)| {
+            let choice = Choice {
+                name: item.name().to_string(),
+                note: format!("{} €", item.price()),
+            };
+            (id, choice)
+        };
+        let (items, choices) = self.unsold(shop).map(choice).unzip();
+        self.popup = Some(Popup {
+            picker: Picker::new("Add an item", choices, now),
+            shop,
+            items,
+        });
+    }
+
+    fn end_popup(&mut self, outcome: Option<Outcome>) {
+        let Some(outcome) = outcome else { return };
+        let Popup { shop, items, .. } = self.popup.take().expect("only an open one ends");
+        if let Outcome::Picked(i) = outcome {
+            let changed = self.edits.edit_entity(shop, |shop| {
+                let mut sells = shop.sells().to_vec();
+                sells.push(Handle::to(items[i]));
+                shop.set(Sells(sells));
+            });
+            self.edited(changed);
+        }
+    }
+
+    /// Draws the popup, if one is open, over the whole `window`, and takes its input. Returns the
+    /// tooltip it wants.
+    pub fn show_popup(
+        &mut self,
+        window: Vec2,
+        font: Option<&LabelFont>,
+        measure: Measure,
+        input: Input,
+        wheel: f32,
+        now: f64,
+    ) -> Option<Tip> {
+        let popup = self.popup.as_mut()?;
+        let shown = popup.picker.show(window, font, measure, input, wheel, now);
+        self.end_popup(shown.outcome);
+        shown.tip
     }
 
     /// Writes the files whose data changed.
@@ -318,28 +384,31 @@ impl Panel {
             }
             result.is_ok()
         };
-        let areas = edits.properties();
-        if written.0 != *areas && wrote("areas", conditions::save(&self.paths.areas, areas)) {
-            written.0 = areas.clone();
+        let world = edits.world();
+        let [areas, shops, restaurants, items] = &mut written.0;
+        if !areas.same_areas(world) && wrote("areas", conditions::save(&self.paths.areas, world)) {
+            *areas = world.clone();
         }
-        for kind in PlaceKind::ALL {
-            let (places, i) = (edits.places(kind), kind as usize);
-            let path = &self.paths.places[i];
-            if written.1[i] != *places && wrote(places_name(kind), places::save(path, places)) {
-                written.1[i] = places.clone();
+        for (kind, old) in PlaceKind::ALL.into_iter().zip([shops, restaurants]) {
+            let path = &self.paths.places[kind as usize];
+            if !kind.all(old).eq(kind.all(world))
+                && wrote(places_name(kind), places::save(kind, path, world))
+            {
+                *old = world.clone();
             }
         }
-        let items = edits.items();
-        if written.2 != *items && wrote("items", items::save(&self.paths.items, items)) {
-            written.2 = items.clone();
+        if !items::all(items).eq(items::all(world))
+            && wrote("items", items::save(&self.paths.items, world))
+        {
+            *items = world.clone();
         }
         let pois = edits.pois();
-        if written.3 != pois && wrote("POIs", pois::save(&self.paths.pois, &pois)) {
-            written.3 = pois;
+        if written.1 != pois && wrote("POIs", pois::save(&self.paths.pois, &pois)) {
+            written.1 = pois;
         }
         let (rates, path) = (edits.rates(), &self.paths.gameplay);
-        if written.4 != rates && wrote("gameplay values", gameplay::save(path, &rates)) {
-            written.4 = rates;
+        if written.2 != rates && wrote("gameplay values", gameplay::save(path, &rates)) {
+            written.2 = rates;
         }
         self.saved = Some(saved);
     }
@@ -347,26 +416,23 @@ impl Panel {
     /// Follows an edit: saves when it `changed` something.
     fn edited(&mut self, changed: bool) {
         if changed {
-            let edits = &self.edits;
-            let exists = |&(kind, id): &(PlaceKind, PlaceId)| edits.places(kind).contains_key(&id);
+            let world = self.edits.world();
+            let exists = |&(_, id): &(PlaceKind, EntityId)| world.get(id).is_some();
             self.placing = self.placing.filter(exists);
             self.save();
         }
     }
 
     /// Whether the map points this shop or restaurant out.
-    pub fn lights(&self, kind: PlaceKind, id: PlaceId) -> bool {
+    pub fn lights(&self, kind: PlaceKind, id: EntityId) -> bool {
         [self.placing, self.pinned].contains(&Some((kind, id)))
     }
 
     /// Puts the shop or restaurant that waits for a click there.
     pub fn place(&mut self, world: (f64, f64)) {
-        if let Some((kind, id)) = self.placing.take() {
-            let changed = self.edits.edit_places(kind, |places| {
-                if let Some(place) = places.get_mut(&id) {
-                    place.place(world);
-                }
-            });
+        if let Some((_, id)) = self.placing.take() {
+            let place = |place: &mut Entity| place.set(Position::at(world));
+            let changed = self.edits.edit_entity(id, place);
             self.edited(changed);
         }
     }
@@ -418,12 +484,12 @@ impl Panel {
 
     pub fn list_into(&mut self) {
         let mut areas = self.edits.selected().to_vec();
-        let name = |&area: &usize| self.edits.properties().name(area).to_string();
+        let name = |&area: &usize| self.edits.world().area_name(area).to_string();
         areas.sort_by_cached_key(name);
         self.list = Some(List::Into { areas, first: None });
     }
 
-    pub fn list_types(&mut self, item: ItemId, row: usize) {
+    pub fn list_types(&mut self, item: EntityId, row: usize) {
         self.list = Some(List::Type(item, row));
     }
 
@@ -438,7 +504,7 @@ impl Panel {
         let text = match field {
             Field::Name => {
                 let area = self.edits.one().expect("one area has a name");
-                let name = self.edits.properties().name(area);
+                let name = self.edits.world().area_name(area);
                 TextField::new(name, MAX_NAME, |_, c| label_draw::is_common(c), now)
             }
             Field::Number(number) => {
@@ -455,15 +521,15 @@ impl Panel {
                 TextField::new(&value, MAX_DIGITS, |_, c| c.is_ascii_digit(), now)
             }
             Field::ItemName(id) => {
-                let name = &self.edits.items()[&id].name;
+                let name = self.entity(id).name();
                 TextField::new(name, MAX_NAME, |_, c| label_draw::is_common(c), now)
             }
             Field::Price(id) => {
-                let price = self.edits.items()[&id].price.to_string();
+                let price = self.entity(id).price().to_string();
                 TextField::new(&price, MAX_PRICE_DIGITS, |_, c| c.is_ascii_digit(), now)
             }
             Field::Modifier(id, row) => {
-                let modifier = self.edits.items()[&id].modifiers[row];
+                let modifier = self.entity(id).modifiers()[row];
                 let (limit, accepts): (_, fn(&[char], char) -> bool) = match modifier {
                     Modifier::EarnMore(_) => (MAX_DIGITS, |_, c| c.is_ascii_digit()),
                     Modifier::EarnTimes(_) | Modifier::WalkTimes(_) => (MAX_TIMES, is_decimal),
@@ -497,19 +563,17 @@ impl Panel {
             }
             Field::ItemName(id) => {
                 let name = text.trim();
-                !name.is_empty()
-                    && self
-                        .edits
-                        .edit_item(id, |item| item.name = name.to_string())
+                let set = |item: &mut Entity| item.set(Name(name.to_string()));
+                !name.is_empty() && self.edits.edit_entity(id, set)
             }
             Field::Price(id) => {
                 let price = text.parse();
-                price.is_ok_and(|price| self.edits.edit_item(id, |item| item.price = price))
+                price.is_ok_and(|price| self.edits.edit_entity(id, |item| item.set(Price(price))))
             }
             Field::Modifier(id, row) => {
-                let value = self.edits.items()[&id].modifiers[row].with_value(&text);
+                let value = self.entity(id).modifiers()[row].with_value(&text);
                 let edits = &mut self.edits;
-                value.is_some_and(|new| edits.edit_item(id, |item| item.modifiers[row] = new))
+                value.is_some_and(|new| edit_modifiers(edits, id, |all| all[row] = new))
             }
             Field::Rate(rate) => {
                 let euros = text.parse();
@@ -522,6 +586,11 @@ impl Panel {
     /// Takes the keys; `debug` says that the debug window wants them and `boxing` that the
     /// selection box is dragged. Returns true when that box must go.
     pub fn keys(&mut self, keys: &Keys, debug: bool, boxing: bool, now: f64) -> bool {
+        if let Some(popup) = &mut self.popup {
+            let outcome = popup.picker.keys(keys, now);
+            self.end_popup(outcome);
+            return false;
+        }
         if let Some((_, text)) = &mut self.typing {
             let button_only = Keys {
                 button: keys.button,
@@ -568,18 +637,17 @@ impl Panel {
                 KeyAction::Deselect => self.select(|edits| edits.select(None)),
                 KeyAction::SelectAll => self.select(AreaEdits::select_all),
                 KeyAction::Undo => {
-                    let (areas, pois) = (self.edits.properties().clone(), self.edits.pois());
-                    let rates = self.edits.rates();
-                    let places = PlaceKind::ALL.map(|kind| self.edits.places(kind).clone());
+                    let (pois, rates) = (self.edits.pois(), self.edits.rates());
+                    let world = self.edits.world().clone();
                     if self.edits.undo() {
                         // Shows what came back, also when it was edited in another mode.
-                        let moved =
-                            |kind: &PlaceKind| places[*kind as usize] != *self.edits.places(*kind);
+                        let now = self.edits.world();
+                        let moved = |kind: &PlaceKind| !kind.all(&world).eq(kind.all(now));
                         let mode = if pois != self.edits.pois() {
                             Mode::Osm
                         } else if rates != self.edits.rates() {
                             Mode::Gameplay
-                        } else if areas != *self.edits.properties() {
+                        } else if !world.same_areas(now) {
                             Mode::Areas
                         } else if let Some(kind) = PlaceKind::ALL.into_iter().find(moved) {
                             Mode::Places(kind)
@@ -598,6 +666,20 @@ impl Panel {
             }
         }
         dropped
+    }
+
+    /// An item, a shop or a restaurant that the panel shows.
+    fn entity(&self, id: EntityId) -> &Entity {
+        self.edits.world().get(id).expect("what is shown is loaded")
+    }
+
+    /// Adds `entity` and saves it.
+    fn spawn(&mut self, entity: Entity) -> EntityId {
+        let mut added = None;
+        let add = |world: &mut World| added = Some(world.spawn(entity));
+        self.edits.edit_world(add);
+        self.save();
+        added.expect("it was added")
     }
 
     fn act(&mut self, action: Action, now: f64) {
@@ -654,51 +736,47 @@ impl Panel {
                 self.edited(changed);
             }
             Action::AddPlace(kind) => {
-                let add = |places: &mut Places| self.placing = Some((kind, places::add(places)));
-                self.edits.edit_places(kind, add);
-                self.save();
+                let id = self.spawn(kind.new_entity());
+                self.placing = Some((kind, id));
+                if kind == PlaceKind::Shop {
+                    self.fold(Fold::Shop(id));
+                }
                 self.reveal = true;
             }
-            Action::RemovePlace(kind, id) => {
-                let changed = self.edits.edit_places(kind, |places| {
-                    places.remove(&id);
-                });
+            // The handles to an item stay in the shops, so an undo makes them whole again.
+            Action::RemovePlace(id) | Action::RemoveItem(id) => {
+                let changed = self.edits.edit_world(|world| world.remove(id));
                 self.edited(changed);
             }
             Action::Place(kind, id) => {
                 self.placing = (self.placing != Some((kind, id))).then_some((kind, id));
             }
             Action::AddItem => {
-                let mut added = None;
-                let add = |items: &mut Items| added = Some(items::add(items, Item::default()));
-                self.edits.edit_items(add);
-                self.save();
-                let id = added.expect("the item was added");
+                let id = self.spawn(items::item("New item", 0, Vec::new()));
                 self.fold(Fold::Item(id));
                 self.focus(Field::ItemName(id), now).select_all();
                 self.reveal = true;
             }
-            Action::RemoveItem(id) => {
-                let changed = self.edits.edit_items(|items| {
-                    items.remove(&id);
+            Action::PickItem(shop) => self.pick_item(shop, now),
+            Action::Unsell(id, row) => {
+                let changed = self.edits.edit_entity(id, |shop| {
+                    let mut sells = shop.sells().to_vec();
+                    sells.remove(row);
+                    shop.set(Sells(sells));
                 });
-                self.edited(changed);
-            }
-            Action::Sell(id, sold) => {
-                let changed = self.edits.edit_item(id, |item| item.sold = sold);
                 self.edited(changed);
             }
             Action::AddModifier(id) => {
                 let new = Modifier::TYPES[0];
-                self.edits.edit_item(id, |item| item.modifiers.push(new));
+                edit_modifiers(&mut self.edits, id, |all| all.push(new));
                 self.save();
-                let last = self.edits.items()[&id].modifiers.len() - 1;
+                let last = self.entity(id).modifiers().len() - 1;
                 self.focus(Field::Modifier(id, last), now).select_all();
                 self.reveal = true;
             }
             Action::RemoveModifier(id, row) => {
-                let changed = self.edits.edit_item(id, |item| {
-                    item.modifiers.remove(row);
+                let changed = edit_modifiers(&mut self.edits, id, |all| {
+                    all.remove(row);
                 });
                 self.edited(changed);
             }
@@ -806,8 +884,8 @@ impl Panel {
         };
 
         let mut field = property_row(column, "Name");
-        let properties = self.edits.properties();
-        if properties.get(area).name.is_some() {
+        let properties = self.edits.world();
+        if properties.is_renamed(area) {
             field.w -= 32.0;
             let reset = Rect::new(field.right() + 4.0, field.y, 28.0, 28.0);
             let tip = format!("Reset to {}", AREAS[area].name);
@@ -820,7 +898,7 @@ impl Panel {
             shown,
             field,
             Field::Name,
-            properties.name(area),
+            properties.area_name(area),
             now,
         );
     }
@@ -990,75 +1068,182 @@ impl Panel {
     }
 
     fn places(&self, column: &mut Column, shown: &mut Shown, kind: PlaceKind) {
-        let places = self.edits.places(kind);
-        let r = column.take(array_h(places.len()));
-        for (i, (&id, place)) in places.iter().enumerate() {
-            let line = Rect::new(r.x, r.y + i as f32 * PITCH, r.w, ui::CONTROL_H);
-            let placing = self.placing == Some((kind, id));
-            if placing {
-                shown.active = Some(line);
+        let places = kind.all(self.edits.world());
+        let open_h = |id, place: &Entity| {
+            let open = self.turned.contains(&Fold::Shop(id));
+            // One row, and 12 before the next shop.
+            open.then(|| PITCH - 4.0 + self.array_in_h(Fold::Sells(id), place.sells().len()) + 12.0)
+        };
+        let open: f32 = places
+            .clone()
+            .filter_map(|(id, place)| open_h(id, place))
+            .sum();
+        let r = column.take(array_h(places.clone().count()) + open);
+        let mut y = r.y;
+        for (i, (id, place)) in places.enumerate() {
+            let line = Rect::new(r.x, y, r.w, ui::CONTROL_H);
+            y += PITCH;
+            let open = open_h(id, place);
+            if self.placing == Some((kind, id)) {
+                shown.active = Some(Rect::new(
+                    line.x,
+                    line.y,
+                    line.w,
+                    line.h + open.unwrap_or(0.0),
+                ));
             }
-            if !sees(column, line) {
-                continue;
+            if sees(column, line) {
+                self.place_row(column, shown, line, i, (kind, id), open.is_some());
             }
-            index(column, line, i);
-            let pin = Rect::new(line.right() - 60.0, line.y, 28.0, line.h);
-            let (text, rgb) = if placing {
-                ("Click on the map", style::TEXT)
-            } else {
-                self.whereabouts(place)
-            };
-            let x = line.x + INDENT;
-            cut_text(column, text, x, line, pin.x - 8.0 - x, ui::body(rgb));
-            let tip = if placing { "Cancel" } else { "Set position" };
-            if column.hovered(pin) {
-                shown.pinned = Some((kind, id));
-            }
-            if column.armed_icon_button(pin, Icon::Pin, tip, placing) {
-                shown.action = Some(Action::Place(kind, id));
-            }
-            if remove_button(column, line) {
-                shown.action = Some(Action::RemovePlace(kind, id));
+            if let Some(h) = open {
+                let (x, w, after) = (column.x, column.w, column.y);
+                (column.x, column.w, column.y) = (r.x, r.w, y);
+                self.sells(column, shown, id, place.sells());
+                (column.x, column.w, column.y) = (x, w, after);
+                y += h;
             }
         }
-        if add_button(column, r) {
+        if add_button(column, r, None) {
             shown.action = Some(Action::AddPlace(kind));
         }
     }
 
+    /// The row of a shop or a restaurant; a shop's folds it.
+    fn place_row(
+        &self,
+        column: &mut Column,
+        shown: &mut Shown,
+        line: Rect,
+        i: usize,
+        (kind, id): (PlaceKind, EntityId),
+        open: bool,
+    ) {
+        let place = self.entity(id);
+        let placing = self.placing == Some((kind, id));
+        let pin = Rect::new(line.right() - 60.0, line.y, 28.0, line.h);
+        let (mut x, mut right) = (line.x + INDENT, pin.x - 8.0);
+        if kind == PlaceKind::Shop {
+            x = line.x + 42.0;
+            let hit = Rect::new(line.x - 4.0, line.y, line.w - 60.0, line.h);
+            if folding_row(column, line, hit, open) {
+                shown.action = Some(Action::Fold(Fold::Shop(id)));
+            }
+            let world = self.edits.world();
+            let is_missing = |item: &&Handle| items::find(world, **item).is_none();
+            let sells = place.sells();
+            let state = match sells.iter().filter(is_missing).count() {
+                _ if open || placing => String::new(),
+                0 if sells.is_empty() => "Empty".to_string(),
+                0 => String::new(),
+                n => format!("{n} missing"),
+            };
+            if !state.is_empty() {
+                let look = ui::body(style::TEXT_SUBTLE);
+                column.text_right(&state, right, line.center().y, look);
+                right -= column.width(&state) + 8.0;
+            }
+        }
+        index(column, line, i);
+        let (text, rgb) = if placing {
+            ("Click on the map", style::TEXT)
+        } else {
+            self.whereabouts(place)
+        };
+        column.cut_text(text, x, line, right - x, ui::body(rgb));
+        let tip = if placing { "Cancel" } else { "Set position" };
+        if column.hovered(pin) {
+            shown.pinned = Some((kind, id));
+        }
+        if column.armed_icon_button(pin, Icon::Pin, tip, placing) {
+            shown.action = Some(Action::Place(kind, id));
+        }
+        if remove_button(column, line) {
+            shown.action = Some(Action::RemovePlace(id));
+        }
+    }
+
+    /// What stands under the row of an open shop: the items it sells.
+    fn sells(&self, column: &mut Column, shown: &mut Shown, id: EntityId, sells: &[Handle]) {
+        let value = property_row(column, "Items");
+        let (size, fold) = (format!("Size {}", sells.len()), Fold::Sells(id));
+        if !self.folding_button(column, shown, value, &size, fold) {
+            return;
+        }
+        let r = frame(column, array_h(sells.len()));
+        for (i, &handle) in sells.iter().enumerate() {
+            let line = Rect::new(r.x, r.y + i as f32 * PITCH, r.w, ui::CONTROL_H);
+            if !sees(column, line) {
+                continue;
+            }
+            index(column, line, i);
+            let (x, w) = (line.x + INDENT, line.w - INDENT - 36.0);
+            let look = ui::body(style::TEXT);
+            if let Some(item) = items::find(self.edits.world(), handle) {
+                column.cut_text(item.name(), x, line, w, look);
+            } else {
+                if column.font.is_some() {
+                    let at = vec2(x + 8.0, line.center().y);
+                    ui::icon(Icon::Warning, at, hex(style::TEXT));
+                }
+                column.text("Missing item", x + 22.0, line.center().y, look);
+                let place = Rect::new(x, line.y, w, line.h);
+                if column.hovered(place) {
+                    let tip = format!("No item has the ID {}", handle.id().0);
+                    column.tooltip = Some(Tip::under(place, &tip));
+                }
+            }
+            if remove_button(column, line) {
+                shown.action = Some(Action::Unsell(id, i));
+            }
+        }
+        let full = if self.unsold(id).next().is_some() {
+            None
+        } else if items::all(self.edits.world()).next().is_some() {
+            Some("It sells every item")
+        } else {
+            Some("There are no items yet")
+        };
+        if add_button(column, r, full) {
+            shown.action = Some(Action::PickItem(id));
+        }
+    }
+
     /// Where a shop or restaurant stands, and the colour of that text.
-    fn whereabouts(&self, place: &Place) -> (&str, u32) {
+    fn whereabouts(&self, place: &Entity) -> (&str, u32) {
         let Some(world) = place.world() else {
             return ("No position", style::TEXT_SUBTLE);
         };
-        let properties = self.edits.properties();
-        let area = properties.area_at(world).map(|area| properties.name(area));
+        let properties = self.edits.world();
+        let area = properties
+            .area_at(world)
+            .map(|area| properties.area_name(area));
         (area.unwrap_or("Outside the areas"), style::TEXT)
     }
 
-    /// How high the modifiers of an item are with their frame.
-    fn modifiers_h(&self, id: ItemId, item: &Item) -> f32 {
-        if self.turned.contains(&Fold::Modifiers(id)) {
+    /// How high an array of `n` elements is with its frame, and with the 4 above it.
+    fn array_in_h(&self, fold: Fold, n: usize) -> f32 {
+        if self.turned.contains(&fold) {
             0.0
         } else {
-            4.0 + 2.0 * PAD + array_h(item.modifiers.len())
+            4.0 + 2.0 * PAD + array_h(n)
         }
     }
 
     fn items(&self, column: &mut Column, shown: &mut Shown, now: f64) {
-        let items = self.edits.items();
-        let open_h = |id, item| {
+        let items = items::all(self.edits.world());
+        let open_h = |id, item: &Entity| {
             let open = self.turned.contains(&Fold::Item(id));
-            // Four rows, and 12 before the next item.
-            open.then(|| 4.0 * PITCH - 4.0 + self.modifiers_h(id, item) + 12.0)
+            let modifiers = item.modifiers().len();
+            // Three rows, and 12 before the next item.
+            open.then(|| 3.0 * PITCH - 4.0 + self.array_in_h(Fold::Modifiers(id), modifiers) + 12.0)
         };
         let open: f32 = items
-            .iter()
-            .filter_map(|(&id, item)| open_h(id, item))
+            .clone()
+            .filter_map(|(id, item)| open_h(id, item))
             .sum();
-        let r = column.take(array_h(items.len()) + open);
+        let r = column.take(array_h(items.clone().count()) + open);
         let mut y = r.y;
-        for (i, (&id, item)) in items.iter().enumerate() {
+        for (i, (id, item)) in items.enumerate() {
             let line = Rect::new(r.x, y, r.w, ui::CONTROL_H);
             y += PITCH;
             let open = open_h(id, item);
@@ -1076,7 +1261,7 @@ impl Panel {
                 y += h;
             }
         }
-        if add_button(column, r) {
+        if add_button(column, r, None) {
             shown.action = Some(Action::AddItem);
         }
     }
@@ -1088,41 +1273,21 @@ impl Panel {
         shown: &mut Shown,
         r: Rect,
         i: usize,
-        id: ItemId,
+        id: EntityId,
         open: bool,
     ) {
-        let item = &self.edits.items()[&id];
+        let item = self.entity(id);
         let hit = Rect::new(r.x - 4.0, r.y, r.w - 28.0, r.h);
-        column.controls.push((hit, Control::Row));
-        let cy = r.center().y;
-        let icon = if open {
-            Icon::ChevronDown
-        } else {
-            Icon::ChevronRight
-        };
-        if column.font.is_some() {
-            if column.hovered(hit) {
-                ui::rounded_rect(hit, 6.0, hex(style::TRACK));
-            }
-            ui::icon(icon, vec2(r.x + 30.0, cy), hex(style::TEXT_MUTED));
-        }
-        index(column, r, i);
-        let (price, name_rgb, price_rgb) = if item.sold {
-            (format!("{} €", item.price), style::TEXT, style::TEXT_MUTED)
-        } else {
-            (
-                "Not sold".to_string(),
-                style::TEXT_SUBTLE,
-                style::TEXT_SUBTLE,
-            )
-        };
-        column.text_right(&price, r.right() - 36.0, cy, ui::body(price_rgb));
-        let x = r.x + 42.0;
-        let w = r.right() - 44.0 - column.width(&price) - x;
-        cut_text(column, &item.name, x, r, w, ui::body(name_rgb));
-        if column.pressed(hit) {
+        if folding_row(column, r, hit, open) {
             shown.action = Some(Action::Fold(Fold::Item(id)));
         }
+        let cy = r.center().y;
+        index(column, r, i);
+        let price = format!("{} €", item.price());
+        column.text_right(&price, r.right() - 36.0, cy, ui::body(style::TEXT_MUTED));
+        let x = r.x + 42.0;
+        let w = r.right() - 44.0 - column.width(&price) - x;
+        column.cut_text(item.name(), x, r, w, ui::body(style::TEXT));
         if remove_button(column, r) {
             shown.action = Some(Action::RemoveItem(id));
         }
@@ -1133,12 +1298,12 @@ impl Panel {
         &self,
         column: &mut Column,
         shown: &mut Shown,
-        id: ItemId,
-        item: &Item,
+        id: EntityId,
+        item: &Entity,
         now: f64,
     ) {
         let name = property_row(column, "Name");
-        self.text_box(column, shown, name, Field::ItemName(id), &item.name, now);
+        self.text_box(column, shown, name, Field::ItemName(id), item.name(), now);
         column.gap(4.0);
 
         let mut price = property_row(column, "Price");
@@ -1151,21 +1316,14 @@ impl Panel {
             shown,
             price,
             Field::Price(id),
-            item.price.to_string(),
+            item.price().to_string(),
             now,
         );
         let look = ui::body(style::TEXT_SUBTLE);
         column.text("€", price.right() + 6.0, price.center().y, look);
         column.gap(4.0);
 
-        let mut sold = item.sold;
-        let row = column.take(ui::CONTROL_H);
-        if column.switch_in_look(row, "Sold in shops", ui::body(style::TEXT_MUTED), &mut sold) {
-            shown.action = Some(Action::Sell(id, sold));
-        }
-        column.gap(4.0);
-
-        let modifiers = &item.modifiers;
+        let modifiers = item.modifiers();
         let value = property_row(column, "Modifiers");
         let (size, fold) = (format!("Size {}", modifiers.len()), Fold::Modifiers(id));
         if !self.folding_button(column, shown, value, &size, fold) {
@@ -1194,7 +1352,7 @@ impl Panel {
                 shown.action = Some(Action::RemoveModifier(id, i));
             }
         }
-        if add_button(column, r) {
+        if add_button(column, r, None) {
             shown.action = Some(Action::AddModifier(id));
         }
     }
@@ -1266,7 +1424,7 @@ impl Panel {
         match edits.one() {
             None => self.merging(column, shown),
             Some(area) => {
-                let children = &edits.properties().get(area).children;
+                let children = edits.world().children(area);
                 if children.is_empty() {
                     column.line("Ctrl+click or Shift+drag", style::TEXT_SUBTLE, None);
                     let line = "selects more areas to edit or merge";
@@ -1282,7 +1440,7 @@ impl Panel {
                         shown.action = Some(Action::SplitAll);
                     }
                     if open {
-                        self.children(column, shown, children);
+                        self.children(column, shown, &children);
                     }
                 }
             }
@@ -1323,7 +1481,7 @@ impl Panel {
                 value_line(column, shown, line, text, Values::Row(row.kind));
             }
         }
-        if add_button(column, r) {
+        if add_button(column, r, None) {
             shown.action = Some(Action::Add);
         }
     }
@@ -1337,7 +1495,7 @@ impl Panel {
         index(column, r, i);
         let name = row.values[0].0.name();
         let x = r.x + INDENT;
-        cut_text(column, name, x, r, field.x - x - 6.0, ui::body(style::TEXT));
+        column.cut_text(name, x, r, field.x - x - 6.0, ui::body(style::TEXT));
 
         let value = row.value().map_or(String::new(), |value| value.value());
         self.number_box(column, shown, field, Field::Row(i), value, now);
@@ -1367,16 +1525,9 @@ impl Panel {
                 shown.hovered = vec![child];
             }
             let split = Rect::new(line.right() - 28.0, line.y, 28.0, line.h);
-            let name = self.edits.properties().name(child);
+            let name = self.edits.world().area_name(child);
             let x = line.x + INDENT;
-            cut_text(
-                column,
-                name,
-                x,
-                line,
-                split.x - 8.0 - x,
-                ui::body(style::TEXT),
-            );
+            column.cut_text(name, x, line, split.x - 8.0 - x, ui::body(style::TEXT));
             if column.icon_button(split, Icon::Split, "Split off") {
                 shown.action = Some(Action::SplitOff(child));
             }
@@ -1387,7 +1538,7 @@ impl Panel {
     fn merging(&self, column: &mut Column, shown: &mut Shown) {
         let into = property_row(column, "Merge into");
         shown.anchor = Some(into);
-        let name = self.edits.target().map(|a| self.edits.properties().name(a));
+        let name = self.edits.target().map(|a| self.edits.world().area_name(a));
         let open = matches!(self.list, Some(List::Into { .. }));
         let name = name.unwrap_or_default();
         if column.value_button(into, name, Icon::ChevronDown, open) {
@@ -1455,11 +1606,11 @@ impl Panel {
             }
             Some(List::Into { areas, .. }) => {
                 let chosen = areas.iter().position(|a| Some(*a) == self.edits.target());
-                let names = areas.iter().map(|&a| self.edits.properties().name(a));
+                let names = areas.iter().map(|&a| self.edits.world().area_name(a));
                 (names.collect(), chosen.unwrap_or(0))
             }
             Some(List::Type(id, row)) => {
-                let name = self.edits.items()[id].modifiers[*row].name();
+                let name = self.entity(*id).modifiers()[*row].name();
                 let names = Modifier::TYPES.map(Modifier::name);
                 let chosen = names.iter().position(|other| *other == name);
                 (names.into(), chosen.unwrap_or(0))
@@ -1490,8 +1641,8 @@ impl Panel {
             Some(List::Type(id, row)) => {
                 if let Some(i) = hit.filter(|&i| input.pressed && i != chosen) {
                     let (id, row) = (*id, *row);
-                    let change = |item: &mut Item| item.modifiers[row] = Modifier::TYPES[i];
-                    let changed = self.edits.edit_item(id, change);
+                    let change = |all: &mut Vec<Modifier>| all[row] = Modifier::TYPES[i];
+                    let changed = edit_modifiers(&mut self.edits, id, change);
                     self.edited(changed);
                 }
             }
@@ -1506,6 +1657,36 @@ impl Panel {
         }
         listed.tip
     }
+}
+
+/// Changes the modifiers of an item; false when they are the same.
+fn edit_modifiers(
+    edits: &mut AreaEdits,
+    id: EntityId,
+    change: impl FnOnce(&mut Vec<Modifier>),
+) -> bool {
+    edits.edit_entity(id, |item| {
+        let mut modifiers = item.modifiers().to_vec();
+        change(&mut modifiers);
+        item.set(Modifiers(modifiers));
+    })
+}
+
+/// The chevron of the row at `r` and the light under the mouse; true when `hit` is pressed.
+fn folding_row(column: &mut Column, r: Rect, hit: Rect, open: bool) -> bool {
+    column.controls.push((hit, Control::Row));
+    let icon = if open {
+        Icon::ChevronDown
+    } else {
+        Icon::ChevronRight
+    };
+    if column.font.is_some() {
+        if column.hovered(hit) {
+            ui::rounded_rect(hit, 6.0, hex(style::TRACK));
+        }
+        ui::icon(icon, vec2(r.x + 30.0, r.center().y), hex(style::TEXT_MUTED));
+    }
+    column.pressed(hit)
 }
 
 /// A line under the property that `values` names.
@@ -1525,7 +1706,7 @@ fn value_line(column: &mut Column, shown: &mut Shown, line: Rect, text: &Line, v
                 }
                 shown.hovered = areas.to_vec();
             }
-            cut_text(column, text, x, line, line.w - INDENT, look);
+            column.cut_text(text, x, line, line.w - INDENT, look);
             if column.pressed(hit) {
                 shown.action = Some(Action::Narrow(areas.to_vec()));
             }
@@ -1574,10 +1755,17 @@ fn array_h(n: usize) -> f32 {
     n as f32 * PITCH + gap + ui::CONTROL_H
 }
 
-/// The button at the bottom of an array that fills `r`; true when pressed.
-fn add_button(column: &mut Column, r: Rect) -> bool {
+/// The button at the bottom of an array that fills `r`; true when pressed. `full` is why there is
+/// nothing to add.
+fn add_button(column: &mut Column, r: Rect, full: Option<&str>) -> bool {
     let add = Rect::new(r.x, r.bottom() - ui::CONTROL_H, r.w, ui::CONTROL_H);
-    column.button(add, "Add element", ButtonKind::Secondary)
+    let Some(full) = full else {
+        return column.button(add, "Add element", ButtonKind::Secondary);
+    };
+    if column.hovered(add) {
+        column.tooltip = Some(Tip::under(add, full));
+    }
+    column.button(add, "Add element", ButtonKind::Disabled)
 }
 
 /// The button at the end of an element's row that takes it out; true when pressed.
@@ -1590,16 +1778,6 @@ fn remove_button(column: &mut Column, r: Rect) -> bool {
 fn index(column: &Column, r: Rect, i: usize) {
     let look = ui::caption(style::TEXT_SUBTLE);
     column.text(&i.to_string(), r.x, r.center().y, look);
-}
-
-/// Text in the middle of `line`, cut to `w`; then hovering the line shows all of it.
-fn cut_text(column: &mut Column, s: &str, x: f32, line: Rect, w: f32, look: Look) {
-    let cut = ui::ellipsize(s, w, &|s| column.width(s));
-    column.text(&cut, x, line.center().y, look);
-    let place = Rect::new(x, line.y, w, line.h);
-    if cut != s && column.hovered(place) {
-        column.tooltip = Some(Tip::under(place, s));
-    }
 }
 
 #[cfg(test)]
@@ -1616,7 +1794,7 @@ mod tests {
     struct Test {
         panel: Panel,
         r: Rect,
-        controls: Option<Tip>,
+        tip: Option<Tip>,
     }
 
     impl Test {
@@ -1636,29 +1814,26 @@ mod tests {
                 gameplay: dir.join("gameplay.json"),
             };
             let edits = selected(goals);
-            let areas = edits.properties().clone();
-            let mut panel = Panel::new(
-                areas,
-                Default::default(),
-                Items::new(),
-                Pois::default(),
-                PayRates::default(),
-                paths,
-            );
+            let areas = edits.world().clone();
+            let mut panel = Panel::new(areas, Pois::default(), PayRates::default(), paths);
             panel.mode = Mode::Areas;
             panel.edits = edits;
             panel.selection_changed();
             Test {
                 panel,
                 r: Rect::new(window.x - w, 0.0, w, window.y),
-                controls: None,
+                tip: None,
             }
         }
 
         fn show(&mut self, mouse: Vec2, pressed: bool, wheel: f32) {
             let input = Input { mouse, pressed };
             let panel = &mut self.panel;
-            self.controls = panel.show(self.r, None, &noto_measure, input, wheel, 0.0);
+            self.tip = panel.show(self.r, None, &noto_measure, input, wheel, 0.0);
+            if panel.has_popup() {
+                let window = vec2(self.r.right(), self.r.h);
+                self.tip = panel.show_popup(window, None, &noto_measure, input, wheel, 0.0);
+            }
         }
 
         /// Mode Shops with nothing in it: "Add element" is at y 64.
@@ -1669,15 +1844,16 @@ mod tests {
         }
 
         /// The ids of the shops and which of them are placed.
-        fn placed(&self) -> Vec<(PlaceId, bool)> {
-            let shops = self.panel.edits.places(PlaceKind::Shop).iter();
+        fn placed(&self) -> Vec<(EntityId, bool)> {
+            let shops = PlaceKind::Shop.all(self.panel.edits.world());
             shops
-                .map(|(&id, shop)| (id, shop.position.is_some()))
+                .map(|(id, shop)| (id, shop.world().is_some()))
                 .collect()
         }
 
-        fn item(&self) -> &Item {
-            self.panel.edits.items().values().next_back().unwrap()
+        /// The last one.
+        fn item(&self) -> &Entity {
+            items::all(self.panel.edits.world()).last().unwrap().1
         }
 
         /// Puts `text` in the field there.
@@ -1689,12 +1865,14 @@ mod tests {
             self.key(KeyCode::Enter, false);
         }
 
-        fn saved_shops(&self) -> Places {
-            places::load(&self.panel.paths.places[0]).unwrap()
-        }
-
-        fn saved_items(&self) -> Items {
-            items::load(&self.panel.paths.items).unwrap()
+        /// What the files of the shops, the restaurants and the items hold.
+        fn saved_world(&self) -> World {
+            let (paths, mut world) = (&self.panel.paths, self.saved());
+            items::load(&paths.items, &mut world).unwrap();
+            for kind in PlaceKind::ALL {
+                places::load(kind, &paths.places[kind as usize], &mut world).unwrap();
+            }
+            world
         }
 
         /// Presses `x` from the panel's left, at `y`.
@@ -1705,7 +1883,7 @@ mod tests {
         /// The tooltip there.
         fn tip(&mut self, x: f32, y: f32) -> String {
             self.show(vec2(self.r.x + x, y), false, 0.0);
-            self.controls.take().map_or(String::new(), |tip| tip.label)
+            self.tip.take().map_or(String::new(), |tip| tip.label)
         }
 
         fn key(&mut self, key: KeyCode, ctrl: bool) {
@@ -1730,12 +1908,12 @@ mod tests {
         }
 
         fn goals(&self, area: usize) -> Vec<String> {
-            let conditions = &self.panel.edits.properties().get(area).conditions;
+            let conditions = &self.panel.edits.world().area(area).conditions();
             conditions.iter().map(|c| c.value()).collect()
         }
 
         /// What the last save wrote.
-        fn saved(&self) -> AreaProperties {
+        fn saved(&self) -> World {
             conditions::load(&self.panel.paths.areas).unwrap()
         }
     }
@@ -1793,11 +1971,11 @@ mod tests {
         assert_eq!(test.typed(), None);
         let goals = [0, 1, 2].map(|area| test.goals(area));
         assert_eq!(goals, [vec!["75"], vec!["75"], vec![]]);
-        assert!(test.saved() == *test.panel.edits.properties());
+        assert!(test.saved() == *test.panel.edits.world());
 
         test.key(KeyCode::Z, true);
         assert_eq!(test.goals(1), ["20"]);
-        assert!(test.saved() == *test.panel.edits.properties());
+        assert!(test.saved() == *test.panel.edits.world());
     }
 
     #[test]
@@ -1835,8 +2013,8 @@ mod tests {
     fn numbers_are_typed_mixed_and_reset() {
         let mut test = Test::new("numbers", &[&[], &[]]);
         let numbers = |test: &Test| {
-            let areas = [0, 1].map(|area| test.panel.edits.properties().get(area).clone());
-            areas.map(|area| (area.price, area.multiplier))
+            let areas = [0, 1].map(|area| test.panel.edits.world().area(area).clone());
+            areas.map(|area| (area.price(), area.multiplier()))
         };
         // Unlock price is at y 100, Multiplier at 136.
         assert_eq!(test.tip(274.0, 114.0), "");
@@ -1848,7 +2026,7 @@ mod tests {
         }
         test.fill(130.0, 114.0, "");
         assert_eq!(numbers(&test), [(12345, 1.259); 2]);
-        assert!(test.saved() == *test.panel.edits.properties());
+        assert!(test.saved() == *test.panel.edits.world());
 
         // Its button drops what is being typed there, another one keeps it.
         test.press(130.0, 114.0);
@@ -1895,9 +2073,9 @@ mod tests {
         test.key(KeyCode::A, true);
         test.type_in("Нов\u{4e2d} name");
         test.key(KeyCode::Enter, false);
-        let name = |test: &Test| test.panel.edits.properties().name(0).to_string();
+        let name = |test: &Test| test.panel.edits.world().area_name(0).to_string();
         assert_eq!(name(&test), "Нов name");
-        assert_eq!(test.saved().name(0), "Нов name");
+        assert_eq!(test.saved().area_name(0), "Нов name");
         // The button drops what is being typed.
         test.press(150.0, 78.0);
         test.type_in("abc");
@@ -1942,16 +2120,16 @@ mod tests {
         assert_eq!(test.panel.edits.target(), Some(into));
         test.press(150.0, 378.0);
         assert_eq!(test.panel.edits.selected(), [into]);
-        assert_eq!(test.saved().get(into).children, [other]);
+        assert_eq!(test.saved().children(into), [other]);
         // Its child is at y 348, in the frame from 336 on.
         assert_eq!(test.tip(266.0, 358.0), "Split off");
         assert_eq!(test.panel.hovered, [other]);
         test.press(266.0, 358.0);
-        assert!(test.saved().get(into).children.is_empty());
+        assert!(test.saved().children(into).is_empty());
         test.key(KeyCode::Z, true);
         test.key(KeyCode::Z, true);
         assert_eq!(test.panel.edits.selected(), [0, 1]);
-        assert!(test.saved().get(into).children.is_empty());
+        assert!(test.saved().children(into).is_empty());
     }
 
     #[test]
@@ -1970,10 +2148,10 @@ mod tests {
             let mut parts = test.panel.edits.selected().to_vec();
             parts.sort();
             assert_eq!(parts, [0, 1, 2]);
-            assert!(test.saved().get(into).children.is_empty());
+            assert!(test.saved().children(into).is_empty());
             test.key(KeyCode::Z, true);
             assert_eq!(test.panel.edits.selected(), [into]);
-            assert_eq!(test.saved().get(into).children.len(), 2);
+            assert_eq!(test.saved().children(into).len(), 2);
         }
     }
 
@@ -1990,7 +2168,7 @@ mod tests {
         std::fs::remove_file(&dir).unwrap();
         test.press(270.0, 694.0);
         assert_eq!(test.panel.saved, Some(true));
-        assert!(test.saved().get(0).conditions.is_empty());
+        assert!(test.saved().area(0).conditions().is_empty());
     }
 
     #[test]
@@ -2167,10 +2345,10 @@ mod tests {
             (test.placed(), test.panel.placing),
             (vec![(id, true)], None)
         );
-        assert!(test.saved_shops() == *test.panel.edits.places(PlaceKind::Shop));
+        assert!(test.saved_world() == *test.panel.edits.world());
         // Nothing waits now, so a click changes nothing.
         test.panel.place((0.6, 0.4));
-        assert!(test.saved_shops() == *test.panel.edits.places(PlaceKind::Shop));
+        assert!(test.saved_world() == *test.panel.edits.world());
         assert_eq!(test.tip(234.0, 78.0), "Set position");
         assert!(test.panel.lights(PlaceKind::Shop, id));
         // Only what changed is written.
@@ -2180,7 +2358,7 @@ mod tests {
         test.key(KeyCode::Z, true);
         assert_eq!(test.placed(), [(id, false)]);
         test.key(KeyCode::Z, true);
-        assert!(test.placed().is_empty() && test.saved_shops().is_empty());
+        assert!(test.placed().is_empty() && test.saved_world() == conditions::areas());
     }
 
     #[test]
@@ -2189,6 +2367,8 @@ mod tests {
         test.press(150.0, 78.0);
         test.key(KeyCode::Escape, false);
         assert_eq!((test.placed().len(), test.panel.placing), (1, None));
+        // Its row folds it.
+        test.press(100.0, 78.0);
         test.press(150.0, 114.0);
         let ids: Vec<_> = test.placed().iter().map(|(id, _)| *id).collect();
         assert_eq!(test.panel.placing, Some((PlaceKind::Shop, ids[1])));
@@ -2219,6 +2399,55 @@ mod tests {
     }
 
     #[test]
+    fn an_item_is_added_to_a_shop_in_a_popup() {
+        let mut test = Test::shops("popup");
+        test.press(150.0, 78.0);
+        let (shop, _) = test.placed()[0];
+        // The rows of an open shop with nothing: Items at y 96, the button at 136 in its frame.
+        let add = 150.0;
+        let tip = test.tip(150.0, add);
+        assert_eq!(tip, "There are no items yet");
+        test.press(150.0, add);
+        assert!(!test.panel.has_popup());
+        let mut ids = Vec::new();
+        test.panel.edits.edit_world(|world| {
+            for name in ["Map", "Shoes", "Bag"] {
+                ids.push(world.spawn(items::item(name, 5, Vec::new())));
+            }
+        });
+        let sells = |test: &Test| test.saved_world().get(shop).unwrap().sells().to_vec();
+
+        // The shop still waits for its place, also after the popup.
+        let placing = test.panel.placing;
+        assert!(placing.is_some());
+        test.press(150.0, add);
+        assert!(test.panel.has_popup() && test.panel.covers());
+        test.type_in("sho");
+        test.key(KeyCode::Enter, false);
+        assert_eq!(sells(&test), [Handle::to(ids[1])]);
+        assert!(!test.panel.covers() && test.panel.placing == placing);
+
+        // The next one is under it, and has no Shoes any more: its second row is the bag.
+        test.press(150.0, add + 36.0);
+        let window = vec2(test.r.right(), test.r.h);
+        test.show(window / 2.0 + vec2(0.0, 48.0), true, 0.0);
+        assert_eq!(sells(&test), [1, 2].map(|i| Handle::to(ids[i])));
+        // One undo takes one back; in the popup it is not for the edits.
+        test.press(150.0, add + 68.0);
+        test.key(KeyCode::Z, true);
+        test.key(KeyCode::Escape, false);
+        assert_eq!(sells(&test).len(), 2);
+        test.panel.placing = None;
+        test.key(KeyCode::Z, true);
+        assert_eq!(sells(&test), [Handle::to(ids[1])]);
+
+        let all = Sells(ids.iter().map(|&id| Handle::to(id)).collect());
+        test.panel.edits.edit_entity(shop, |shop| shop.set(all));
+        let tip = test.tip(150.0, add + 100.0);
+        assert_eq!(tip, "It sells every item");
+    }
+
+    #[test]
     fn one_undo_order_covers_all_modes() {
         let mut test = Test::new("one-undo", &[&[10]]);
         test.press(266.0, 226.0);
@@ -2234,7 +2463,7 @@ mod tests {
         test.panel.picked = None;
         test.key(KeyCode::Z, true);
         assert_eq!(test.goals(0), ["10"]);
-        assert!(test.saved() == *test.panel.edits.properties());
+        assert!(test.saved() == *test.panel.edits.world());
         assert_eq!(test.panel.mode, Mode::Areas);
         assert_eq!(test.panel.picked, Some(Mode::Areas));
         assert_eq!(test.panel.edits.selected(), [0]);
@@ -2249,8 +2478,9 @@ mod tests {
     fn shops_restaurants_and_items_each_have_a_mode() {
         let mut test = Test::new("split", &[]);
         let sizes = |test: &Test| {
-            let places = PlaceKind::ALL.map(|kind| test.panel.edits.places(kind).len());
-            (places, test.panel.edits.items().len())
+            let world = test.panel.edits.world();
+            let places = PlaceKind::ALL.map(|kind| kind.all(world).count());
+            (places, items::all(world).count())
         };
         let [shops, restaurants] = PlaceKind::ALL.map(Mode::Places);
         // Each one's row in the list of modes, what it adds and what the map shows.
@@ -2379,8 +2609,8 @@ mod tests {
         assert!(pois::load(&file).unwrap().icons);
     }
 
-    /// Mode Items with one new item, open: its rows are at y 64, 96, 128, 160 and 192, the frame of
-    /// its modifiers starts at 224.
+    /// Mode Items with one new item, open: its rows are at y 64, 96, 128 and 160, the frame of its
+    /// modifiers starts at 192.
     fn with_item(name: &str) -> Test {
         let mut test = Test::new(name, &[]);
         test.panel.mode = Mode::Items;
@@ -2391,66 +2621,64 @@ mod tests {
     #[test]
     fn a_new_item_is_named_and_edited() {
         let mut test = with_item("item");
-        assert_eq!(*test.item(), Item::default());
+        assert_eq!(*test.item(), items::item("New item", 0, Vec::new()));
         assert_eq!(test.typed().as_deref(), Some("New item"));
         test.type_in("Обувки");
         test.press(20.0, 600.0);
-        assert_eq!(test.item().name, "Обувки");
+        assert_eq!(test.item().name(), "Обувки");
         // At most 40 characters, and an empty name keeps the old one.
         test.fill(200.0, 110.0, &"a".repeat(50));
-        assert_eq!(test.item().name.len(), 40);
+        assert_eq!(test.item().name().len(), 40);
         test.fill(200.0, 110.0, " ");
-        assert_eq!(test.item().name.len(), 40);
+        assert_eq!(test.item().name().len(), 40);
 
         test.fill(130.0, 142.0, "1.234567");
-        assert_eq!(test.item().price, 12345);
+        assert_eq!(test.item().price(), 12345);
         test.fill(130.0, 142.0, "");
-        assert_eq!(test.item().price, 12345);
-        test.press(260.0, 174.0);
-        assert!(test.item().sold);
-        assert!(test.saved_items() == *test.panel.edits.items());
+        assert_eq!(test.item().price(), 12345);
+        assert!(test.saved_world() == *test.panel.edits.world());
         test.key(KeyCode::Z, true);
-        assert!(!test.item().sold);
+        assert_ne!(test.item().price(), 12345);
 
         // Its row folds it, and the cross removes it.
         test.press(100.0, 78.0);
         test.press(130.0, 142.0);
         assert_eq!(test.typed(), None);
-        let id = *test.panel.edits.items().keys().next().unwrap();
+        let (id, _) = items::all(test.panel.edits.world()).next().unwrap();
         test.press(266.0, 78.0);
-        assert!(test.saved_items().is_empty());
+        assert!(test.saved_world() == conditions::areas());
         test.key(KeyCode::Z, true);
-        assert!(test.saved_items().contains_key(&id));
+        assert!(test.saved_world().get(id).is_some());
     }
 
     #[test]
     fn modifiers_are_added_switched_and_removed() {
         let mut test = with_item("modifiers");
-        let modifiers = |test: &Test| test.item().modifiers.clone();
-        test.press(150.0, 246.0);
+        let modifiers = |test: &Test| test.item().modifiers().to_vec();
+        test.press(150.0, 214.0);
         assert_eq!(modifiers(&test), [Modifier::EarnMore(0)]);
         assert_eq!(test.typed().as_deref(), Some("0"));
         test.type_in("1.23456");
         test.key(KeyCode::Enter, false);
         assert_eq!(modifiers(&test), [Modifier::EarnMore(1234)]);
 
-        // The second type is at y 296 in the list, from y 264 on.
-        test.press(100.0, 246.0);
+        // The second type is at y 264 in the list, from y 232 on.
+        test.press(100.0, 214.0);
         assert!(test.panel.covers());
-        test.press(100.0, 310.0);
+        test.press(100.0, 278.0);
         assert_eq!(modifiers(&test), [Modifier::EarnTimes(1.0)]);
         // The same type again keeps the value.
-        test.fill(220.0, 246.0, "2.5.5x");
+        test.fill(220.0, 214.0, "2.5.5x");
         assert_eq!(modifiers(&test), [Modifier::EarnTimes(2.55)]);
-        test.press(100.0, 246.0);
-        test.press(100.0, 310.0);
+        test.press(100.0, 214.0);
+        test.press(100.0, 278.0);
         for bad in ["0", ".", ""] {
-            test.fill(220.0, 246.0, bad);
+            test.fill(220.0, 214.0, bad);
             assert_eq!(modifiers(&test), [Modifier::EarnTimes(2.55)], "{bad:?}");
         }
-        assert!(test.saved_items() == *test.panel.edits.items());
+        assert!(test.saved_world() == *test.panel.edits.world());
 
-        test.press(258.0, 246.0);
+        test.press(258.0, 214.0);
         assert!(modifiers(&test).is_empty());
         test.key(KeyCode::Z, true);
         assert_eq!(modifiers(&test), [Modifier::EarnTimes(2.55)]);
@@ -2466,31 +2694,38 @@ mod tests {
         ] {
             let mut test = Test::sized("shop-sizes", &[], window, w);
             let edits = &mut test.panel.edits;
-            for _ in 0..11 {
-                edits.edit_places(PlaceKind::Shop, |shops| {
-                    let id = places::add(shops);
-                    shops.get_mut(&id).unwrap().place((0.5, 0.4));
-                });
-                let item = Item {
-                    name: "Waterproof hiking boots with warm lining".to_string(),
-                    price: 99999,
-                    sold: true,
-                    modifiers: vec![Modifier::EarnMore(9999), Modifier::EarnTimes(99.99)],
-                };
-                edits.edit_items(|items| {
-                    items::add(items, item);
-                });
-            }
-            let ids: Vec<_> = test.panel.edits.items().keys().copied().collect();
+            edits.edit_world(|world| {
+                for _ in 0..11 {
+                    let name = "Waterproof hiking boots with warm lining";
+                    let modifiers = vec![Modifier::EarnMore(9999), Modifier::EarnTimes(99.99)];
+                    world.spawn(items::item(name, 99999, modifiers));
+                }
+                let items = items::all(world).map(|(id, _)| Handle::to(id));
+                // One of them is not loaded.
+                let sells: Vec<_> = items.chain([Handle::to(EntityId(1))]).collect();
+                for _ in 0..11 {
+                    let shop = PlaceKind::Shop.new_entity();
+                    let shop = shop.with(Position::at((0.5, 0.4)));
+                    world.spawn(shop.with(Sells(sells.clone())));
+                }
+            });
             // One in the middle and the last.
-            test.panel.fold(Fold::Item(ids[4]));
-            test.panel.fold(Fold::Item(ids[10]));
+            let world = test.panel.edits.world().clone();
+            for i in [4, 10] {
+                let item = items::all(&world).nth(i).unwrap().0;
+                test.panel.fold(Fold::Item(item));
+                let shop = PlaceKind::Shop.all(&world).nth(i).unwrap().0;
+                test.panel.fold(Fold::Shop(shop));
+            }
 
             let content = Rect::new(test.r.x + 12.0, 0.0, w - 24.0, 0.0);
             let clip = Rect::new(test.r.x, 0.0, w, 10_000.0);
             let shop = Mode::Places(PlaceKind::Shop);
             // Shops, items with what is in them, and the buttons that add one.
-            for (mode, controls) in [(shop, 11 * 2 + 1), (Mode::Items, 11 * 2 + 2 * 11 + 1)] {
+            for (mode, controls) in [
+                (shop, 11 * 3 + 2 * 14 + 1),
+                (Mode::Items, 11 * 2 + 2 * 10 + 1),
+            ] {
                 test.panel.mode = mode;
                 let mut column = Column::new(content, clip, NO_INPUT, None, &noto_measure);
                 test.panel.properties(&mut column, 0.0);

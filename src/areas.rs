@@ -1,17 +1,18 @@
 //! Sofia municipality's neighbourhoods, villages, parks and zones: which area a point is in and
 //! the outline of several together. An area is known by its index into `AREAS` everywhere.
-//! `conditions::AreaProperties` has what the editor decides about them: names, merges, conditions.
+//! Each is also an entity, whose components hold what the editor decides about it (`conditions`).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use serde_json::Value;
 
+use crate::entity::EntityId;
 use crate::world_fraction;
 
 #[derive(Debug)]
 pub struct Area {
-    /// The built-in name; `AreaProperties::name` is the one to show.
+    /// The built-in name; `World::area_name` is the one to show.
     pub name: String,
     /// The area's identity, which never changes: `name`, with " (2)" on the second area of the same name.
     pub key: String,
@@ -67,6 +68,14 @@ pub static NEIGHBOURS: LazyLock<Vec<HashSet<usize>>> = LazyLock::new(|| {
 /// The index of the area with this key.
 pub fn index_of(key: &str) -> Option<usize> {
     AREAS.iter().position(|area| area.key == key)
+}
+
+/// The entity of `AREAS[area]`. Its ID comes from the key, as that never changes: an FNV-1a hash, cut to
+/// stay below the IDs of all other entities, which are times.
+pub fn id_of(area: usize) -> EntityId {
+    let hash = |hash: u64, byte: u8| (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
+    let hash = AREAS[area].key.bytes().fold(0xcbf2_9ce4_8422_2325, hash);
+    EntityId(hash >> 24)
 }
 
 /// The border of one or more areas, in world fractions.

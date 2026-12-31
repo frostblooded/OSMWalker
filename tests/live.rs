@@ -358,12 +358,12 @@ fn smoke_spawns_the_player_at_a_random_node() {
 }
 
 /// Locks every area but `open` for the app started in `dir`.
-fn lock_all_but(dir: &Path, open: &[&str]) -> osm_walker::conditions::AreaProperties {
+fn lock_all_but(dir: &Path, open: &[&str]) -> osm_walker::entity::World {
     use osm_walker::areas::{AREAS, index_of};
-    use osm_walker::conditions::{self, AreaProperties, Condition};
+    use osm_walker::conditions::{self, Condition};
 
     let open: Vec<usize> = open.iter().map(|name| index_of(name).unwrap()).collect();
-    let mut properties = AreaProperties::default();
+    let mut properties = conditions::areas();
     for area in (0..AREAS.len()).filter(|area| !open.contains(area)) {
         properties.set_conditions(area, vec![Condition::GoalsCompleted(1)]);
     }
@@ -372,7 +372,7 @@ fn lock_all_but(dir: &Path, open: &[&str]) -> osm_walker::conditions::AreaProper
 }
 
 /// The save in `dir` has him in an open area.
-fn assert_in_open_area(dir: &Path, properties: &osm_walker::conditions::AreaProperties) {
+fn assert_in_open_area(dir: &Path, properties: &osm_walker::entity::World) {
     let text = std::fs::read_to_string(dir.join("save.json")).unwrap();
     let (_, (lat, lon), _) = whole_save(&text).expect(&text);
     // A street between two open nodes may cut a corner of the border.
@@ -1756,11 +1756,11 @@ fn he_buys_an_item_and_fetches_it_at_the_shop() {
     );
     write(
         "shops.json",
-        r#"{"0":{"position":[42.67201184264164,23.29649806022644]}}"#,
+        r#"{"1":{"position":[42.67201184264164,23.29649806022644],"sells":[0]}}"#,
     );
     write(
         "items.json",
-        r#"{"0":{"name":"Map","price":50,"sold":true,"modifiers":[]}}"#,
+        r#"{"0":{"name":"Map","price":50,"modifiers":[]}}"#,
     );
     let save = || read_json(&dir.join("save.json"));
 
@@ -1773,7 +1773,7 @@ fn he_buys_an_item_and_fetches_it_at_the_shop() {
     let bought = save();
     assert_eq!(bought["cart"][0]["item"], 0, "{bought}");
     assert_eq!(bought["money"], 70, "{bought}");
-    assert!(bought["trip"].is_string(), "{bought}");
+    assert_eq!(bought["trip"], 1, "to the shop: {bought}");
     // The minus.
     click_window(pid, (690, 88));
     let refunded = save();
@@ -1782,7 +1782,7 @@ fn he_buys_an_item_and_fetches_it_at_the_shop() {
 
     click_window(pid, (750, 88));
     let sent = save();
-    assert!(sent["trip"].is_string(), "{sent}");
+    assert_eq!(sent["trip"], 1, "{sent}");
 
     let deadline = std::time::Instant::now() + Duration::from_secs(120);
     let mut now = sent;
@@ -1897,7 +1897,7 @@ fn sale_game(name: &str) -> PathBuf {
         "save.json",
         r#"{"money":60,"goals":0,"position":[42.6724338669399,23.296380043029785]}"#,
     );
-    let mut properties = conditions::AreaProperties::default();
+    let mut properties = conditions::areas();
     let area = index_of("ж.к. Гоце Делчев").unwrap();
     properties.set_price(area, 60);
     properties.set_multiplier(area, 1.5);
@@ -2205,6 +2205,37 @@ fn the_editor_renames_an_area() {
     assert_eq!(read_json(&file), serde_json::json!({}));
     assert!(app.close().success());
     assert_eq!(std::fs::read(PROPERTIES).unwrap(), ours);
+}
+
+/// The popup that adds an item to a shop: a search and Enter for one, a press for the other.
+#[test]
+fn the_editor_adds_items_to_a_shop_in_a_popup() {
+    if !window_tests_enabled() {
+        return;
+    }
+    let dir = fresh_dir("editor_popup");
+    let items = r#"{"1":{"name":"Map","price":5,"modifiers":[]},"2":{"name":"Bag","price":9,"modifiers":[]}}"#;
+    std::fs::write(dir.join("items.json"), items).unwrap();
+    let app = App::start_with(&["editor"], &dir, &[]);
+    app.wait_for("editor opened");
+    let pid = app.child.id();
+    let sells = || {
+        let shops = read_json(&dir.join("shops.json"));
+        shops.as_object().unwrap().values().next().unwrap()["sells"].clone()
+    };
+    // Mode Shops, a new shop, and "Add element" in it.
+    click_window(pid, (1170, 26));
+    click_window(pid, (1170, 118));
+    click_window(pid, (1130, 78));
+    click_window(pid, (1130, 150));
+    type_chars(pid, "ba");
+    press_key(pid, Key::Enter);
+    assert_eq!(sells(), serde_json::json!([2]));
+    // The first row of what is left, in the middle of the 1280x720 window.
+    click_window(pid, (1130, 186));
+    click_window(pid, (640, 394));
+    assert_eq!(sells(), serde_json::json!([2, 1]));
+    assert!(app.close().success());
 }
 
 /// Mode Shops: a new shop is saved without a position, a drag of the map doesn't place it, and the

@@ -19,6 +19,7 @@ mod loading;
 mod locked;
 mod menu;
 mod order_card;
+mod picker;
 mod pixel;
 mod render;
 mod shop_card;
@@ -47,16 +48,18 @@ use menu::Menu;
 use order_card::OrderCard;
 use osm_walker::areas;
 use osm_walker::conditions::{self, Locks};
+use osm_walker::entity::{EntityId, World};
 use osm_walker::fetch::TileFetcher;
 use osm_walker::gameplay;
-use osm_walker::graph::{StreetGraph, distance_m, node_world};
+use osm_walker::graph::{StreetGraph, node_world};
 #[cfg(debug_assertions)]
 use osm_walker::hover::hit_test;
-use osm_walker::items::{self, Items};
+use osm_walker::items;
 use osm_walker::labels::{self, Placed};
 use osm_walker::orders::{self, Order, Orders, Stage};
 use osm_walker::pathfind::CellState;
-use osm_walker::places::{self, PlaceKind, Places};
+use osm_walker::places::{self, PlaceKind};
+use osm_walker::player::PLAYER;
 use osm_walker::pois;
 use osm_walker::route;
 use osm_walker::save;
@@ -191,37 +194,34 @@ async fn main() {
     }
 }
 
-/// The game's own data, set in the editor: the areas still closed to him, the shops and restaurants,
-/// and the items, for which the `save` gives back what no longer exists. A file that can't be read
-/// counts as empty.
-fn load_data(
-    save: Option<&mut save::SaveFile>,
-) -> (conditions::AreaProperties, [Places; 2], Items) {
-    let properties = conditions::load(&conditions::path()).unwrap_or_else(|error| {
+/// The world at the start: the game's own data, set in the editor, and the player of the `save`, who
+/// gets back what he paid for items that are no longer sold. A file that can't be read counts as empty.
+fn load_data(save: Option<&save::SaveFile>) -> World {
+    let mut world = conditions::load(&conditions::path()).unwrap_or_else(|error| {
         eprintln!("area properties ignored: {error}");
-        Default::default()
+        conditions::areas()
     });
+    let items = items::path();
+    let read = [(items::load(&items, &mut world), items)].into_iter();
     let places = PlaceKind::ALL.map(|kind| {
         let path = kind.path();
-        places::load(&path).unwrap_or_else(|error| {
-            eprintln!("{} ignored: {error}", path.display());
-            Default::default()
-        })
+        (places::load(kind, &path, &mut world), path)
     });
-    let items = match items::load(&items::path()) {
-        Ok(items) => {
-            if let Some(file) = save {
-                file.save.refund_missing(&items);
-            }
-            items
+    let mut whole = true;
+    for (result, path) in read.chain(places) {
+        if let Err(error) = result {
+            eprintln!("{} ignored: {error}", path.display());
+            whole = false;
         }
-        // Its items still exist, so he keeps his cart.
-        Err(error) => {
-            eprintln!("items ignored: {error}");
-            Default::default()
-        }
-    };
-    (properties, places, items)
+    }
+    let player = save.map_or_else(|| save::Save::default().player(), |file| file.save.player());
+    let loaded = world.load(vec![(PLAYER, player)]);
+    loaded.expect("nothing else has his ID");
+    // Else what he has in the cart may still be sold.
+    if whole {
+        world.refund_unsold();
+    }
+    world
 }
 
 /// One run of the game, from the loading screen on. It returns only after the player reset his
@@ -299,29 +299,20 @@ async fn play() {
         _ => Menu::Closed,
     };
     let zoom = review.as_ref().map_or(START_ZOOM, |review| review.zoom);
-    let (properties, places, items, mut side_panel, mut shop_card, review) = match review {
+    let (mut world, mut side_panel, mut shop_card, review) = match review {
         Some(review) => {
             let mouse = (review.mouse, review.held);
             let shot = (review.trip, review.received, review.sign, mouse);
-            let (properties, places, items) = (review.areas, review.places, review.items);
-            let (panel, card) = (review.panel, review.card);
-            (
-                properties,
-                places,
-                items,
-                panel,
-                card,
-                Some((shot, review.job)),
-            )
+            let (world, panel, card) = (review.world, review.panel, review.card);
+            (world, panel, card, Some((shot, review.job)))
         }
         None => {
-            let (properties, places, items) = load_data(save.as_mut());
+            let world = load_data(save.as_ref());
             let (panel, card) = (SidePanel::default(), ShopCard::default());
-            (properties, places, items, panel, card, None)
+            (world, panel, card, None)
         }
     };
     let (review, job) = review.unzip();
-    let [shops, restaurants] = &places;
     let mut order_card = OrderCard::default();
     let pois = pois::load(&pois::path()).unwrap_or_else(|error| {
         eprintln!("POI parts ignored: {error}");
@@ -333,7 +324,7 @@ async fn play() {
     });
     let mut mood = Mood::default();
     let locks = Rc::new(Locks::new(
-        &properties,
+        &world,
         save.as_ref().map_or(0, |file| file.save.goals),
         save.as_ref()
             .map_or_else(Default::default, |file| file.save.bought_areas.clone()),
@@ -345,7 +336,8 @@ async fn play() {
     // macroquad's default seed is fixed. The review pages always show the same orders.
     rand::srand(if review.is_some() { 1 } else { nanos as u64 });
     let mut orders = Orders::new(
-        save.as_ref().and_then(|file| file.save.stage.clone()),
+        save.as_ref()
+            .and_then(|file| orders::parse_stage(&file.save.order, &mut world)),
         rand::rand,
     );
     if !orders.offers().is_empty() {
@@ -355,7 +347,7 @@ async fn play() {
     // nor from his order is where he wandered to, or from before there were orders.
     let resume = save.as_ref().and_then(|file| {
         let save = &file.save;
-        let known = save.trip == Trip::Going || save.goal == orders.target();
+        let known = matches!(save.trip, Trip::Going(_)) || save.goal == orders.target(&world);
         Some((save.position?, save.goal.filter(|_| known), save.progress))
     });
 
@@ -374,7 +366,10 @@ async fn play() {
     let mut spawn_cells = route::snap_cells(start, spawn_radius_m);
     // So what is saved gets its street names at once.
     let named = resume.and_then(|(_, goal, _)| goal);
-    for node in named.into_iter().chain(orders::nodes(&orders.stage)) {
+    for node in named
+        .into_iter()
+        .chain(orders::nodes(&world, &orders.stage))
+    {
         spawn_cells.extend(route::snap_cells(node_world(node), walker::NAME_RADIUS_M));
     }
     let mut walker: Option<Walker> = None;
@@ -414,9 +409,9 @@ async fn play() {
         } else if smoke_ui.as_deref() == Some("shop_debug") {
             ui.open_on(debug_ui::Page::Shops);
         }
-        ui.closed_areas = area_map::closed_count(&properties);
-        ui.areas = properties.tops().len();
-        ui.count_places([shops, restaurants]);
+        ui.closed_areas = area_map::closed_count(&world);
+        ui.areas = world.tops().len();
+        ui.count_places(&world);
         ui
     });
     #[cfg(debug_assertions)]
@@ -428,14 +423,14 @@ async fn play() {
     let mut area_map: Option<area_map::AreaMap> = None;
     // The areas as the debug window shows them to him: what he bought costs nothing more.
     #[cfg(debug_assertions)]
-    let mut his_areas = properties.clone();
+    let mut his_areas = world.clone();
     #[cfg(debug_assertions)]
     for &area in locks.bought().iter() {
         his_areas.set_price(area, 0);
     }
     // Not in a plain smoke shot, which is only the map.
     let mut signs = (save.is_some() || bench_out.is_some())
-        .then(|| Signs::new(&properties, &locks, &font.measurer()));
+        .then(|| Signs::new(&world, &locks, &font.measurer()));
     // When he last bought an area (`get_time`).
     let mut area_bought = f64::NEG_INFINITY;
     // Where the left button went down on the map, while it is held: it may pan, and a release close
@@ -450,7 +445,7 @@ async fn play() {
     loop {
         if is_quit_requested() {
             if let (Some(save), Some(walker)) = (&mut save, &walker) {
-                save.store(walker, &orders.stage);
+                save.store(&world, walker, &orders.stage);
             }
             std::process::exit(0);
         }
@@ -500,16 +495,15 @@ async fn play() {
         let corners = ui::corners(screen_size, &measure, fps_text.as_deref());
         let bar =
             game_panel::bar_rect(screen_size, cfg!(debug_assertions).then_some(corners.debug));
-        let mut open_restaurants = orders::open_restaurants(restaurants, &locks);
-        let has_restaurant = open_restaurants.next().is_some();
+        let has_restaurant = orders::open_restaurants(&world, &locks).next().is_some();
         // Lays out the bar, once the player has spawned; returns the money and text it shows.
         let lay_out_player = |panel: &mut Option<game_panel::GamePanel>,
                               save: &Option<save::SaveFile>,
                               walker: &Option<Walker>,
-                              orders: &Orders| {
-            let player = save.as_ref().zip(walker.as_ref()).map(|(save, walker)| {
-                let text = game_panel::text(walker, orders, has_restaurant);
-                (save.save.money, text)
+                              (orders, world): (&Orders, &World)| {
+            let player = walker.as_ref().filter(|_| save.is_some()).map(|walker| {
+                let text = game_panel::text(walker, (orders, world), has_restaurant);
+                (world.money(), text)
             });
             if let Some(panel) = panel {
                 let shown = player.as_ref().map(|(money, text)| (*money, text));
@@ -518,7 +512,7 @@ async fn play() {
             player
         };
         // The text from before this frame's update: the bar holds it if he arrives.
-        let before = lay_out_player(&mut panel, &save, &walker, &orders);
+        let before = lay_out_player(&mut panel, &save, &walker, (&orders, &world));
 
         // The Esc menu's save line and rects.
         let menu_view = |panel: &Option<game_panel::GamePanel>, saved_at: Option<f64>| {
@@ -665,33 +659,33 @@ async fn play() {
         let guarded = side_panel.is_guarded(mouse.into());
         let page = side_panel.page(now).filter(|_| !guarded);
         // What an order would bring him now.
-        let pay = |save: &save::Save, order: &Order| {
-            let multiplier = locks.multiplier_at(node_world(order.client));
-            save.earnings(&items, rates, order.paid_m, multiplier)
+        let pay = |world: &World, order: &Order| {
+            let multiplier = locks.multiplier_at(node_world(order.to(world)));
+            world.earnings(rates, order.paid_m, multiplier)
         };
-        let order_view = |orders: &Orders, save: &save::Save, walker: &Walker| {
-            order_card::View::new(orders, walker, has_restaurant, |order| pay(save, order))
+        let order_view = |orders: &Orders, world: &World, walker: &Walker| {
+            order_card::View::new((orders, world), walker, has_restaurant, pay)
         };
         // Before the walker moves on, so what he adds now he gets at the shop he reaches now.
-        let done = match (&mut save, &mut walker) {
-            (Some(file), Some(walker)) if page == Some(Page::Shop) && !masked && !debug_covers => {
+        let done = match (&save, &walker) {
+            (Some(_), Some(walker)) if page == Some(Page::Shop) && !masked && !debug_covers => {
                 let input = ui::Input {
                     mouse: chrome_mouse,
                     pressed,
                 };
-                let his = (&mut file.save, &items, rates, &*walker);
+                let his = (&mut world, rates, walker);
                 shop_card.input(&shop_layout, his, input, wheel, now, &measure)
             }
             _ => None,
         };
         let order_layout = order_card::layout(side.panel, side.wide);
         let mut untimed = false;
-        if let (Some(file), Some(walker)) = (&save, &walker)
+        if let (Some(_), Some(walker)) = (&save, &walker)
             && page == Some(Page::Orders)
             && !masked
             && !debug_covers
         {
-            let view = order_view(&orders, &file.save, walker);
+            let view = order_view(&orders, &world, walker);
             let input = ui::Input {
                 mouse: pointer,
                 pressed,
@@ -699,7 +693,7 @@ async fn play() {
             if let Some(offer) = order_card.input(&order_layout, &view, input, &measure) {
                 untimed = orders.untime();
                 if pressed {
-                    orders.take(offer);
+                    orders.take(&mut world, offer);
                 }
             }
         }
@@ -723,8 +717,8 @@ async fn play() {
             board.button_at(click)
         });
         let mut bought = false;
-        if let (Some(area), Some(file)) = (on_sign, &mut save) {
-            bought = file.save.buy_area(&locks, area);
+        if let Some(area) = on_sign.filter(|_| save.is_some()) {
+            bought = world.buy_area(&locks, area);
             if bought {
                 area_bought = now;
                 mood.feel(Emotion::Wow, now);
@@ -822,7 +816,7 @@ async fn play() {
                     let trip = save
                         .as_ref()
                         .map_or_else(Default::default, |file| file.save.trip);
-                    found.set_shops(shops, trip);
+                    found.set_shops(&world, trip);
                     if let Some(to) = save.as_ref().and_then(|file| file.save.goal)
                         && found.goal().is_none()
                         && orders.wanders().is_some()
@@ -867,27 +861,25 @@ async fn play() {
         // unless the bench flies it or it is free. The Esc menu pauses him, but not in a smoke shot,
         // which waits for his route.
         if let Some(walker) = &mut walker {
-            if let Some(file) = &save {
-                walker.speed_mps = walker::SPEED_MPS * file.save.speed(&items);
-            }
+            walker.speed_mps = walker::SPEED_MPS * world.speed();
             if !menu.is_open() || smoke_screenshot.is_some() {
                 let goals = locks.goals();
                 let dt = if opaque { 0.0 } else { get_frame_time() as f64 };
                 // On a review page with a queued trip, also before its order has come.
                 walker.has_order =
                     orders.has_any() || review.is_some_and(|(trip, ..)| trip == Trip::Queued);
-                if let Some(file) = &save {
-                    walker.set_shopping(&graph, !file.save.cart.is_empty());
+                if save.is_some() {
+                    walker.set_shopping(&graph, world.wanted_shops());
                     let fetch = orders.step(
-                        (&graph, walker, restaurants),
+                        (&graph, walker, &mut world),
                         |t| cell_state(&tiles, &graph, t),
                         if review.is_some() { 0.0 } else { dt },
-                        |order| pay(&file.save, order),
+                        pay,
                     );
                     load(&mut tiles, &fetcher, fetch);
                 }
                 if let Some(job) = job {
-                    job.pose(&mut orders, walker, (&graph, shops));
+                    job.pose(&mut orders, walker, (&graph, &mut world));
                 }
                 // In a shot of a review page he stays where it needs him.
                 walker.wanders = orders
@@ -901,7 +893,7 @@ async fn play() {
                     dt,
                     |_, at| {
                         save.as_ref()?;
-                        let (next, order) = orders.next_goal(at, goal);
+                        let (next, order) = orders.next_goal(&mut world, at, goal);
                         delivered = order;
                         next
                     },
@@ -910,21 +902,22 @@ async fn play() {
                 if delivered.is_some() {
                     locks.goal_reached();
                 }
-                let received = walker.arrived == Some(Arrival::Shop);
-                if let Some(save) = save.as_mut().filter(|_| received || delivered.is_some()) {
-                    let save = &mut save.save;
-                    let arrived = if let Some(order) = delivered {
-                        let multiplier = locks.multiplier_at(node_world(order.client));
-                        Arrived::Client {
-                            earned: save.earn(&items, rates, order.paid_m, multiplier),
-                            multiplier,
+                let shop = match walker.arrived {
+                    Some(Arrival::Shop(shop)) => Some(shop),
+                    _ => None,
+                };
+                if save.is_some() && (shop.is_some() || delivered.is_some()) {
+                    let arrived = if let Some(shop) = shop {
+                        Arrived::Shop {
+                            received: world.receive_cart(shop),
+                            per_km: world.earnings_with(rates, []),
                         }
                     } else {
-                        let received = save.cart.len();
-                        save.receive_cart();
-                        Arrived::Shop {
-                            received,
-                            per_km: save.earnings_with(&items, rates, []),
+                        let order = delivered.expect("one of the two");
+                        let multiplier = locks.multiplier_at(node_world(order.client));
+                        Arrived::Client {
+                            earned: world.earn(rates, order.paid_m, multiplier),
+                            multiplier,
                         }
                     };
                     match arrived {
@@ -956,7 +949,7 @@ async fn play() {
                     || now - last_save >= AUTOSAVE_S;
             }
             if save_now && let Some(save) = &mut save {
-                let stored = save.store(walker, &orders.stage);
+                let stored = save.store(&world, walker, &orders.stage);
                 last_save = now;
                 if stored {
                     saved_at = Some(now);
@@ -975,10 +968,10 @@ async fn play() {
         }
         let received = review.is_some_and(|(_, received, ..)| received);
         if (earn_review || received)
-            && let (Some(panel), Some(walker), Some(save)) = (&mut panel, &walker, &save)
+            && let (Some(panel), Some(walker)) = (&mut panel, &walker)
         {
             let since = now - REVIEW_AGE;
-            let mut text = game_panel::text(walker, &orders, has_restaurant);
+            let mut text = game_panel::text(walker, (&orders, &world), has_restaurant);
             let arrived = if received {
                 // With an empty cart his trip is over, so the text of its last frame is made up.
                 text.goal = Ok("Shop".to_string());
@@ -986,12 +979,11 @@ async fn play() {
                 mood.feel(Emotion::Proud, since);
                 Arrived::Shop {
                     received: 2,
-                    per_km: save.save.earnings_with(&items, rates, []),
+                    per_km: world.earnings_with(rates, []),
                 }
             } else {
                 let multiplier = locks.multiplier_at(walker.position());
-                // A copy earns it, so nothing is credited.
-                let earned = save.save.clone().earn(&items, rates, 1240.0, multiplier);
+                let earned = world.earnings(rates, 1240.0, multiplier);
                 mood.earn(earned, since);
                 Arrived::Client { earned, multiplier }
             };
@@ -1076,7 +1068,7 @@ async fn play() {
         let offset = transform(placement.reference()).origin;
         // He may have spawned, earned or got a new goal since the input layout: lay his bar out
         // again.
-        let player = lay_out_player(&mut panel, &save, &walker, &orders);
+        let player = lay_out_player(&mut panel, &save, &walker, (&orders, &world));
         let mut blocked = chrome.clone();
         // Open, so an arrival never moves the goal's marker.
         blocked.extend(player.as_ref().map(|_| bar));
@@ -1105,7 +1097,7 @@ async fn play() {
                 at: on_map.then(|| mouse.into()),
                 area: on_map
                     .then(|| draw_view.screen_to_world(mouse_pixel, screen))
-                    .and_then(|at| properties.area_at(at)),
+                    .and_then(|at| world.area_at(at)),
                 held,
                 moved: mouse_moved,
                 blocked: &blocked,
@@ -1120,7 +1112,7 @@ async fn play() {
             }
         }
         let lit = signs.as_ref().and_then(Signs::open_area);
-        let money = save.as_ref().map_or(0, |file| file.save.money);
+        let money = world.money();
         let marks = match &mut signs {
             Some(signs) if !show_areas => {
                 let round = pixel::round_on_map;
@@ -1160,24 +1152,24 @@ async fn play() {
                 .as_ref()
                 .is_some_and(|ui| ui.pathfind.picking.is_some());
             if !over_ui && !masked && !picking && !is_mouse_button_down(MouseButton::Left) {
-                hovered_area = properties.area_at(draw_view.screen_to_world(mouse_pixel, screen));
+                hovered_area = world.area_at(draw_view.screen_to_world(mouse_pixel, screen));
             }
         }
         if !show_areas {
             label_draw::draw_labels(&line_labels, offset, font, &icons, |_| false);
             locked.draw(&locks, &draw_view, screen);
             if let Some(top) = lit {
-                locked.highlight(properties.members(top), &draw_view, screen);
+                locked.highlight(world.members(top), &draw_view, screen);
             }
         }
         if let Some(walker) = guide {
             draw_route(&draw_view, screen, &walker.remaining());
         }
         // The offer whose way is on the map, while he picks one.
-        let preview = save.as_ref().and_then(|file| {
+        let preview = save.as_ref().and_then(|_| {
             let shows = side_panel.page(now) == Some(Page::Orders) && !orders.offers().is_empty();
             let speed_mps = walker.as_ref()?.speed_mps;
-            let best = || orders.best(speed_mps, |order| pay(&file.save, order));
+            let best = || orders.best(&world, speed_mps, pay);
             shows.then(|| order_card.shown(best()))
         });
         if let Some(routes) = preview.and_then(|i| orders.routes.get(i)) {
@@ -1245,8 +1237,8 @@ async fn play() {
         let show_places = [false; 2];
         let to_screen = |world| draw_view.pixel(world, screen);
         // At the restaurant he would hide its mark, so that one goes over him.
-        let cooks_at = match &orders.stage {
-            Stage::Cooking { order, .. } => Some(order.restaurant),
+        let cooks_at = match orders.stage {
+            Stage::Cooking { order, .. } => Some(orders::get(&world, order).restaurant.id()),
             _ => None,
         };
         let restaurant_at = |id, world| {
@@ -1255,14 +1247,14 @@ async fn play() {
             if hidden { at - vec2(0.0, 38.0) } else { at }
         };
         let restaurant = |order: &Order| {
-            let place = restaurants.get(&order.restaurant);
-            let world = place.and_then(places::Place::world);
-            world.unwrap_or_else(|| node_world(order.pickup))
+            let place = order.restaurant.get(&world);
+            let at = place.and_then(|place| place.world());
+            at.unwrap_or_else(|| node_world(order.pickup))
         };
-        let previewed = preview.map(|i| &orders.offers()[i]);
+        let previewed = preview.map(|i| orders::get(&world, orders.offers()[i]));
         if show_places[0] {
             #[cfg(debug_assertions)]
-            ui::draw_all_places(PlaceKind::Shop, shops, |_| false, to_screen);
+            ui::draw_all_places(PlaceKind::Shop, &world, |_| false, to_screen);
         } else if let Some(walker) = walker.as_ref().filter(|_| show_fps) {
             for (_, world) in walker.open_shops() {
                 ui::draw_place(Picture::Shop, to_screen(world), false);
@@ -1270,26 +1262,31 @@ async fn play() {
         }
         if show_places[1] {
             #[cfg(debug_assertions)]
-            ui::draw_all_places(PlaceKind::Restaurant, restaurants, |_| false, to_screen);
+            ui::draw_all_places(PlaceKind::Restaurant, &world, |_| false, to_screen);
         } else if show_fps {
-            for (id, world) in orders::open_restaurants(restaurants, &locks) {
-                let lit = previewed.is_some_and(|order| order.restaurant == id);
+            for (id, world) in orders::open_restaurants(&world, &locks) {
+                let lit = previewed.is_some_and(|order| order.restaurant.id() == id);
                 ui::draw_place(Picture::Restaurant, restaurant_at(id, world), lit);
             }
         }
-        let client = match &orders.stage {
-            Stage::Delivering(order) => Some(order.client),
-            _ => previewed.map(|order| order.client),
+        let client = match orders.stage {
+            Stage::Delivering(order) => Some(orders::get(&world, order)),
+            _ => previewed,
         };
         if let Some(client) = client {
-            ui::draw_place(Picture::Client, to_screen(node_world(client)), false);
+            ui::draw_place(
+                Picture::Client,
+                to_screen(node_world(client.to(&world))),
+                false,
+            );
         }
-        if let Some(file) = &save {
+        if save.is_some() {
             let offers = orders.offers().iter().enumerate();
-            let tags = offers.map(|(i, order)| {
-                let pays = pay(&file.save, order);
+            let tags = offers.map(|(i, &order)| {
+                let order = orders::get(&world, order);
+                let pays = pay(&world, order);
                 (
-                    order.restaurant,
+                    order.restaurant.id(),
                     to_screen(restaurant(order)),
                     pays,
                     preview == Some(i),
@@ -1304,13 +1301,14 @@ async fn play() {
             let node = node_world(goal);
             // A shop's or restaurant's own mark may stand off the street.
             let (at, picture) = match &orders.stage {
-                _ if walker.trip() == Trip::Going => {
-                    let away = |at: &(f64, f64)| distance_m(node, *at);
-                    let shops = walker.open_shops().map(|(_, at)| at);
-                    let shop = shops.min_by(|a, b| away(a).total_cmp(&away(b)));
+                _ if let Trip::Going(shop) = walker.trip() => {
+                    let shop = world.get(shop).and_then(|shop| shop.world());
                     (shop.unwrap_or(node), Picture::ShopTab)
                 }
-                Stage::Fetching(order) => (restaurant(order), Picture::RestaurantMini),
+                &Stage::Fetching(order) => (
+                    restaurant(orders::get(&world, order)),
+                    Picture::RestaurantMini,
+                ),
                 _ => (node, Picture::ClientMini),
             };
             let from = vec2(centre.0 as f32 - shift as f32, centre.1 as f32);
@@ -1412,11 +1410,11 @@ async fn play() {
                 wheel,
             );
         }
-        let side_tip = save
+        let side_tip = walker
             .as_ref()
-            .zip(walker.as_ref())
-            .and_then(|(file, walker)| {
-                let in_cart = file.save.cart.len();
+            .filter(|_| save.is_some())
+            .and_then(|walker| {
+                let in_cart = world.cart().len();
                 let offered = orders.offers().len();
                 let labels = [
                     shop_card::tab_label(in_cart),
@@ -1435,11 +1433,11 @@ async fn play() {
                 };
                 tip.or(match page {
                     Page::Shop => {
-                        let shop = Shop::new(&file.save, &items, rates, walker, pose.awake());
+                        let shop = Shop::new(&world, rates, walker, pose.awake());
                         shop_card.draw(&shop_layout, &shop, now, font, mouse)
                     }
                     Page::Orders => {
-                        let view = order_view(&orders, &file.save, walker);
+                        let view = order_view(&orders, &world, walker);
                         order_card.draw(&order_layout, &view, font, mouse)
                     }
                 })
@@ -1518,11 +1516,12 @@ async fn play() {
             // The screenshot shows the player and the view centred on him.
             let routed = smoke_ui.is_none()
                 || walker.as_ref().is_some_and(|w| {
-                    let trip = review.is_none_or(|(trip, ..)| w.trip() == trip);
+                    let kind = std::mem::discriminant::<Trip>;
+                    let trip = review.is_none_or(|(trip, ..)| kind(&w.trip()) == kind(&trip));
                     // A frame after the orders came, so that what the mouse is on shows.
                     let still = was == std::mem::discriminant(&orders.stage);
                     let posed = still && job.is_none_or(|job| job.is_posed(&orders));
-                    let stands = w.goal().is_none() && orders.target().is_none();
+                    let stands = w.goal().is_none() && orders.target(&world).is_none();
                     trip && posed && (stands || w.remaining_m().is_some())
                 });
             if all_ready && walker.is_some() && routed {
@@ -1611,7 +1610,7 @@ fn draw_preview(view: &View, screen: (f64, f64), routes: &orders::Routes) {
 /// One that would lie on another or on chrome is left out.
 fn draw_tags(
     font: &label_draw::LabelFont,
-    mut offers: Vec<(places::PlaceId, Vec2, u64, bool)>,
+    mut offers: Vec<(EntityId, Vec2, u64, bool)>,
     chrome: &[Rect],
 ) {
     offers.sort_by_key(|&(.., shown)| !shown);

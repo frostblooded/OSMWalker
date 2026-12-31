@@ -6,10 +6,11 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::Instant;
 
 use osm_walker::cell::{Cell, NodeId, RoadClass, Way, node_id};
+use osm_walker::entity::{self, Position};
 use osm_walker::graph::{StreetGraph, closest_point, distance_m, node_world};
 use osm_walker::mesh::GraphFilter;
 use osm_walker::pathfind::{CellState, PathSettings, run_pathfind};
-use osm_walker::places::{Place, PlaceId, Places};
+use osm_walker::places::PlaceKind;
 use osm_walker::route::{
     MAX_SEARCH_NODES, Path, Snap, Stop, find_path, find_path_avoiding, snap, snap_cells,
 };
@@ -1180,13 +1181,9 @@ fn a_queued_trip_reaches_the_shop_or_stays_queued() {
         near.sort_by(|a, b| off(a).total_cmp(&off(b)));
         let part = walker::largest_part(&whole, &near, &Default::default());
         let target = near.into_iter().find(|n| part.contains(n)).unwrap();
-        let (lat, lon) = world_lat_lon(shop);
-        let shops = Places::from([(
-            PlaceId(1),
-            Place {
-                position: Some((lat, lon)),
-            },
-        )]);
+        let entity = PlaceKind::Shop.new_entity().with(Position::at(shop));
+        let mut shops = entity::World::default();
+        let id = shops.spawn(entity);
         for mask in 1..16 {
             let mut starts: Vec<NodeId> = part_loaded(&world, mask).nodes().collect();
             starts.retain(|&n| walker::walkable(&whole, n));
@@ -1227,7 +1224,7 @@ fn a_queued_trip_reaches_the_shop_or_stays_queued() {
                         });
                         assert!(fetch.iter().all(|&t| !graph.has_cell(t)), "{ctx}");
                         if walker.arrived.is_some() {
-                            assert_eq!(walker.arrived, Some(Arrival::Shop), "{ctx}");
+                            assert_eq!(walker.arrived, Some(Arrival::Shop(id)), "{ctx}");
                             assert_eq!((walker.trip(), walker.locks.goals()), (Trip::None, 0));
                             assert!(off(&walker.at) <= walker::SHOP_RADIUS_M, "{ctx}");
                             assert!(any_failed || walker.at == target, "{ctx}");

@@ -167,17 +167,17 @@ fn mesh(closed: &[usize]) -> Option<GpuMesh> {
 mod tests {
     use std::collections::BTreeSet;
 
-    use osm_walker::conditions::{AreaProperties, Condition};
-    use osm_walker::save::Save;
+    use osm_walker::conditions::{self, Condition};
+    use osm_walker::player::{self, PLAYER};
 
     use super::*;
 
     #[test]
     fn the_mesh_changes_only_when_the_closed_areas_change() {
-        let mut properties = AreaProperties::default();
-        properties.set_conditions(0, vec![Condition::GoalsCompleted(2)]);
-        properties.set_conditions(1, vec![Condition::GoalsCompleted(4)]);
-        let locks = Locks::new(&properties, 0, BTreeSet::new());
+        let mut world = conditions::areas();
+        world.set_conditions(0, vec![Condition::GoalsCompleted(2)]);
+        world.set_conditions(1, vec![Condition::GoalsCompleted(4)]);
+        let locks = Locks::new(&world, 0, BTreeSet::new());
         let mut closed = Closed::default();
         let mut seen = Vec::new();
         for _ in 0..6 {
@@ -196,14 +196,12 @@ mod tests {
         assert_eq!(seen, expected);
 
         // A purchase changes them with no goal reached.
-        properties.set_price(2, 5);
-        let locks = Locks::new(&properties, 4, BTreeSet::new());
+        world.set_price(2, 5);
+        let locks = Locks::new(&world, 4, BTreeSet::new());
         assert!(closed.update(&locks) && closed.areas == [2]);
-        let mut save = Save {
-            money: 5,
-            ..Save::default()
-        };
-        assert!(save.buy_area(&locks, 2));
+        let player = player::new(5, Vec::new(), Default::default());
+        world.load(vec![(PLAYER, player)]).unwrap();
+        assert!(world.buy_area(&locks, 2));
         assert!(closed.update(&locks) && closed.areas.is_empty());
     }
 }

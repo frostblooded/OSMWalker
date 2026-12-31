@@ -5,7 +5,8 @@
 
 use macroquad::models::{Mesh, Vertex, draw_mesh};
 use macroquad::prelude::*;
-use osm_walker::places::{PlaceId, PlaceKind, Places};
+use osm_walker::entity::{EntityId, World};
+use osm_walker::places::PlaceKind;
 use osm_walker::style::{self, hex, rgba};
 
 use crate::art::{self, Picture};
@@ -882,6 +883,13 @@ pub const SCORE_SAMPLE: &str = "000 €";
 
 /// How dark the Esc menu's scrim is.
 const SCRIM_ALPHA: f32 = 0.35;
+
+/// Dims the window behind what covers it.
+pub fn scrim(window: Vec2) {
+    let color = rgba(style::SCRIM, SCRIM_ALPHA);
+    draw_rectangle(0.0, 0.0, window.x, window.y, color);
+}
+
 const SAVE_LABEL: &str = "Save";
 const QUIT_LABEL: &str = "Quit";
 /// The Esc menu keeps this line's width up to 999 seconds.
@@ -1012,8 +1020,7 @@ pub fn draw_menu(
     line: &(String, Look),
     mouse: Vec2,
 ) -> Option<Tip> {
-    let scrim = rgba(style::SCRIM, SCRIM_ALPHA);
-    draw_rectangle(0.0, 0.0, screen.x, screen.y, scrim);
+    scrim(screen);
     let labelled = |r: Rect, label, kind| button(font, r, label, kind, r.contains(mouse));
     let icon_only = |r: Rect, which, name| {
         let hovered = r.contains(mouse);
@@ -1238,14 +1245,12 @@ pub fn place_picture(kind: PlaceKind) -> Picture {
 /// Every placed shop or restaurant; `to_screen` gives the pixel of a world fraction.
 pub fn draw_all_places(
     kind: PlaceKind,
-    places: &Places,
-    lit: impl Fn(PlaceId) -> bool,
+    world: &World,
+    lit: impl Fn(EntityId) -> bool,
     to_screen: impl Fn((f64, f64)) -> Vec2,
 ) {
-    for (&id, place) in places {
-        if let Some(world) = place.world() {
-            draw_place(place_picture(kind), to_screen(world), lit(id));
-        }
+    for (id, at) in kind.placed(world) {
+        draw_place(place_picture(kind), to_screen(at), lit(id));
     }
 }
 
@@ -1557,6 +1562,16 @@ impl<'a> Column<'a> {
         })
     }
 
+    /// Text in the middle of `line`, cut to `w`; then hovering the line shows all of it.
+    pub fn cut_text(&mut self, s: &str, x: f32, line: Rect, w: f32, look: Look) {
+        let cut = ellipsize(s, w, &|s| self.width(s));
+        self.text(&cut, x, line.center().y, look);
+        let place = Rect::new(x, line.y, w, line.h);
+        if cut != s && self.hovered(place) {
+            self.tooltip = Some(Tip::under(place, s));
+        }
+    }
+
     /// A progress bar over the column width.
     pub fn progress(&mut self, parts: &[(f32, u32)]) {
         let r = self.take(6.0);
@@ -1716,7 +1731,6 @@ pub mod tests {
             "Click on the map",
             "Set position",
             "Sold in shops",
-            "Not sold",
             "New item",
             "+ pay",
             "× pay",

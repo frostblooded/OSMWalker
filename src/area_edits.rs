@@ -5,10 +5,10 @@
 use std::mem::{Discriminant, discriminant};
 
 use osm_walker::areas::AREAS;
-use osm_walker::conditions::{AreaProperties, Condition};
+use osm_walker::conditions::Condition;
+use osm_walker::entity::{Entity, EntityId, World};
 use osm_walker::gameplay::{PayRates, Rate};
-use osm_walker::items::{self, Item, ItemId, Items};
-use osm_walker::places::{PlaceKind, Places};
+use osm_walker::items;
 use osm_walker::pois::Pois;
 
 /// Up to this many different values of a row all show; of more, the first `MANY_VALUES - 1`.
@@ -17,10 +17,8 @@ const MANY_VALUES: usize = 5;
 /// What an undo brings back.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct State {
-    properties: AreaProperties,
-    /// In the order of `PlaceKind::ALL`.
-    places: [Places; 2],
-    items: Items,
+    /// The areas, the shops, the restaurants and the items.
+    world: World,
     pois: Pois,
     rates: PayRates,
     /// Top areas, in the order they were selected.
@@ -150,45 +148,29 @@ pub struct AreaEdits {
 }
 
 impl AreaEdits {
-    pub fn new(
-        properties: AreaProperties,
-        places: [Places; 2],
-        items: Items,
-        pois: Pois,
-        rates: PayRates,
-    ) -> Self {
+    pub fn new(world: World, pois: Pois, rates: PayRates) -> Self {
         let mut edits = AreaEdits::default();
-        edits.state.properties = properties;
-        edits.state.places = places;
-        edits.state.items = items;
+        edits.state.world = world;
         edits.state.pois = pois;
         edits.state.rates = rates;
         edits
     }
 
-    pub fn places(&self, kind: PlaceKind) -> &Places {
-        &self.state.places[kind as usize]
-    }
-
-    pub fn items(&self) -> &Items {
-        &self.state.items
+    pub fn world(&self) -> &World {
+        &self.state.world
     }
 
     pub fn pois(&self) -> Pois {
         self.state.pois
     }
 
-    pub fn edit_places(&mut self, kind: PlaceKind, change: impl FnOnce(&mut Places)) -> bool {
-        self.edit(|state| change(&mut state.places[kind as usize]))
+    pub fn edit_world(&mut self, change: impl FnOnce(&mut World)) -> bool {
+        self.edit(|state| change(&mut state.world))
     }
 
-    pub fn edit_items(&mut self, change: impl FnOnce(&mut Items)) -> bool {
-        self.edit(|state| change(&mut state.items))
-    }
-
-    pub fn edit_item(&mut self, id: ItemId, change: impl FnOnce(&mut Item)) -> bool {
-        self.edit_items(|items| {
-            items.get_mut(&id).map(change);
+    pub fn edit_entity(&mut self, id: EntityId, change: impl FnOnce(&mut Entity)) -> bool {
+        self.edit_world(|world| {
+            world.get_mut(id).map(change);
         })
     }
 
@@ -202,10 +184,6 @@ impl AreaEdits {
 
     pub fn set_rate(&mut self, rate: Rate, euros: u64) -> bool {
         self.edit(|state| *state.rates.get_mut(rate) = euros)
-    }
-
-    pub fn properties(&self) -> &AreaProperties {
-        &self.state.properties
     }
 
     pub fn selected(&self) -> &[usize] {
@@ -264,14 +242,14 @@ impl AreaEdits {
     /// The fewest and the most conditions a selected area has.
     pub fn sizes(&self) -> (usize, usize) {
         let selected = self.selected().iter();
-        let sizes = selected.map(|&a| self.properties().get(a).conditions.len());
+        let sizes = selected.map(|&a| self.world().area(a).conditions().len());
         let (min, max) = (sizes.clone().min(), sizes.max());
         (min.unwrap_or(0), max.unwrap_or(0))
     }
 
     /// How many of the selected areas have others merged into them.
     pub fn merged(&self) -> usize {
-        let has_children = |&&area: &&usize| !self.properties().get(area).children.is_empty();
+        let has_children = |&&area: &&usize| !self.world().children(area).is_empty();
         self.selected().iter().filter(has_children).count()
     }
 
@@ -281,8 +259,8 @@ impl AreaEdits {
             let a = &AREAS[area];
             a.min.0 >= min.0 && a.min.1 >= min.1 && a.max.0 <= max.0 && a.max.1 <= max.1
         };
-        let mut tops = self.properties().tops();
-        tops.retain(|&top| self.properties().members(top).iter().all(fits));
+        let mut tops = self.world().tops();
+        tops.retain(|&top| self.world().members(top).iter().all(fits));
         tops
     }
 
@@ -323,7 +301,7 @@ impl AreaEdits {
 
     pub fn select_all(&mut self) {
         self.select(None);
-        self.add(&self.properties().tops());
+        self.add(&self.world().tops());
     }
 
     /// Selects only these of the selected areas.
@@ -341,15 +319,7 @@ impl AreaEdits {
     fn edit(&mut self, change: impl FnOnce(&mut State)) -> bool {
         let before = self.state.clone();
         change(&mut self.state);
-        let data = |state: &State| {
-            (
-                state.properties.clone(),
-                state.places.clone(),
-                state.items.clone(),
-                state.pois,
-                state.rates,
-            )
-        };
+        let data = |state: &State| (state.world.clone(), state.pois, state.rates);
         if data(&self.state) == data(&before) {
             self.state = before;
             return false;
@@ -370,7 +340,7 @@ impl AreaEdits {
     }
 
     pub fn rename(&mut self, area: usize, name: &str) -> bool {
-        self.edit(|state| state.properties.set_name(area, name))
+        self.edit(|state| state.world.set_area_name(area, name))
     }
 
     /// Gives every selected area the typed number, if it can be one.
@@ -380,10 +350,11 @@ impl AreaEdits {
                 match number {
                     Number::Price => {
                         let price = text.parse().ok();
-                        price.map(|price| state.properties.set_price(area, price))
+                        price.map(|price| state.world.set_price(area, price))
                     }
-                    Number::Multiplier => items::parse_multiplier(text)
-                        .map(|by| state.properties.set_multiplier(area, by)),
+                    Number::Multiplier => {
+                        items::parse_multiplier(text).map(|by| state.world.set_multiplier(area, by))
+                    }
                 };
             }
         })
@@ -415,12 +386,12 @@ impl AreaEdits {
         };
         self.edit(|state| {
             for &area in &areas {
-                let mut conditions = state.properties.get(area).conditions.clone();
+                let mut conditions = state.world.area(area).conditions().to_vec();
                 conditions.push(new);
-                state.properties.set_conditions(area, conditions);
+                state.world.set_conditions(area, conditions);
             }
         });
-        let conditions = &self.properties().get(areas[0]).conditions;
+        let conditions = &self.world().area(areas[0]).conditions();
         let added = kind(conditions, conditions.len() - 1);
         let at = self.rows.iter().position(|row| row.kind == added);
         at.expect("the row was added")
@@ -431,7 +402,7 @@ impl AreaEdits {
         self.edit(|state| {
             let Some(into) = state.into else { return };
             state.selected.retain(|&area| area != into);
-            state.properties.merge(into, &state.selected);
+            state.world.merge(into, &state.selected);
             state.selected = vec![into];
         })
     }
@@ -441,10 +412,10 @@ impl AreaEdits {
         self.edit(|state| {
             let mut parts = Vec::new();
             for &area in &state.selected {
-                parts.extend(state.properties.members(area));
+                parts.extend(state.world.members(area));
             }
             for &part in &parts {
-                state.properties.split(part);
+                state.world.split(part);
             }
             state.selected = parts;
         })
@@ -452,7 +423,7 @@ impl AreaEdits {
 
     /// Makes the child an area of its own; what is selected stays.
     pub fn split_off(&mut self, child: usize) -> bool {
-        self.edit(|state| state.properties.split(child))
+        self.edit(|state| state.world.split(child))
     }
 
     /// Works out again what follows from the state.
@@ -460,7 +431,7 @@ impl AreaEdits {
         let state = &mut self.state;
         let selected = &state.selected;
         if !state.into.is_some_and(|into| selected.contains(&into)) {
-            let members = |area| state.properties.members(area).into_iter();
+            let members = |area| state.world.members(area).into_iter();
             let size = |area| members(area).map(|a| AREAS[a].size()).sum::<f64>();
             state.into = if state.largest {
                 let sizes = selected.iter().map(|&area| (size(area), area));
@@ -469,13 +440,13 @@ impl AreaEdits {
                 selected.first().copied()
             };
         }
-        self.all = !selected.is_empty() && selected.len() == state.properties.tops().len();
+        self.all = !selected.is_empty() && selected.len() == state.world.tops().len();
         self.rows = rows(state);
-        let area = |&area: &usize| (state.properties.get(area), area);
+        let area = |&area: &usize| (state.world.area(area), area);
         let selected = state.selected.iter().map(area);
         self.numbers = [
-            numbers(selected.clone().map(|(p, area)| (p.price, area))),
-            numbers(selected.map(|(p, area)| (p.multiplier, area))),
+            numbers(selected.clone().map(|(p, area)| (p.price(), area))),
+            numbers(selected.map(|(p, area)| (p.multiplier(), area))),
         ];
     }
 }
@@ -484,10 +455,10 @@ impl State {
     /// Runs `change` on the conditions of every area that has the row, with its place in them.
     fn change_row(&mut self, row: &Row, change: impl Fn(&mut Vec<Condition>, usize)) {
         for &area in row.values.iter().flat_map(|(_, areas)| areas) {
-            let mut conditions = self.properties.get(area).conditions.clone();
+            let mut conditions = self.world.area(area).conditions().to_vec();
             let at = (0..conditions.len()).find(|&at| kind(&conditions, at) == row.kind);
             change(&mut conditions, at.expect("the area has the row"));
-            self.properties.set_conditions(area, conditions);
+            self.world.set_conditions(area, conditions);
         }
     }
 }
@@ -505,7 +476,7 @@ fn rows(state: &State) -> Vec<Row> {
     let others = state.selected.iter().copied();
     let others = others.filter(|&area| Some(area) != state.into);
     for area in state.into.into_iter().chain(others) {
-        let conditions = &state.properties.get(area).conditions;
+        let conditions = &state.world.area(area).conditions();
         for (at, &value) in conditions.iter().enumerate() {
             let kind = kind(conditions, at);
             let row = rows.iter().position(|row| row.kind == kind);
@@ -558,27 +529,22 @@ fn numbers<T: PartialOrd + ToString>(
 pub mod tests {
     use super::*;
     use Condition::GoalsCompleted;
+    use osm_walker::conditions;
 
     /// Areas `0..` with these goals as their conditions, all selected in that order.
     pub fn selected(goals: &[&[u64]]) -> AreaEdits {
-        let mut properties = AreaProperties::default();
+        let mut world = conditions::areas();
         for (area, goals) in goals.iter().enumerate() {
             let conditions = goals.iter().map(|&g| GoalsCompleted(g)).collect();
-            properties.set_conditions(area, conditions);
+            world.set_conditions(area, conditions);
         }
-        let mut edits = AreaEdits::new(
-            properties,
-            Default::default(),
-            Items::new(),
-            Pois::default(),
-            PayRates::default(),
-        );
+        let mut edits = AreaEdits::new(world, Pois::default(), PayRates::default());
         (0..goals.len()).for_each(|area| edits.toggle(area));
         edits
     }
 
     fn goals(edits: &AreaEdits, area: usize) -> Vec<u64> {
-        let conditions = edits.properties().get(area).conditions.iter();
+        let conditions = edits.world().area(area).conditions().iter();
         conditions.map(|&GoalsCompleted(goals)| goals).collect()
     }
 
@@ -660,7 +626,7 @@ pub mod tests {
     fn numbers_are_set_in_all_and_say_where_they_differ() {
         let mut edits = selected(&[&[] as &[u64]; 7]);
         for (area, price) in [100, 20, 100, 3, 4, 5, 6].into_iter().enumerate() {
-            edits.state.properties.set_price(area, price);
+            edits.state.world.set_price(area, price);
         }
         edits.refresh();
         let texts = |edits: &AreaEdits, unfolded| -> Vec<String> {
@@ -692,7 +658,7 @@ pub mod tests {
         assert_eq!(edits.number(Number::Price), Some("250"));
         assert_eq!(edits.number(Number::Multiplier), Some("1.5"));
         assert!(!edits.differ() && texts(&edits, true).is_empty());
-        assert_eq!(edits.properties().get(6).price, 250);
+        assert_eq!(edits.world().area(6).price(), 250);
         assert!(edits.undo() && edits.undo(), "one step for all areas");
         assert_eq!(texts(&edits, false), folded);
     }
@@ -798,12 +764,12 @@ pub mod tests {
         edits.toggle(3);
         edits.merge_into(3);
         assert!(edits.merge());
-        assert_eq!(edits.properties().get(3).children, [0, 1, 2]);
+        assert_eq!(edits.world().children(3), [0, 1, 2]);
         assert_eq!(edits.selected(), [3]);
 
         assert!(edits.split_off(1));
         assert_eq!(edits.selected(), [3], "the parent stays selected");
-        assert_eq!(edits.properties().get(3).children, [0, 2]);
+        assert_eq!(edits.world().children(3), [0, 2]);
         edits.toggle(1);
         assert_eq!((edits.selected().len(), edits.merged()), (2, 1));
         assert!(edits.split_all());
@@ -824,15 +790,9 @@ pub mod tests {
         assert_eq!(edits.inside((0.0, 0.0), (1.0, 1.0)).len(), AREAS.len());
 
         let far = (0..AREAS.len()).find(|&a| AREAS[a].min.0 > area.max.0);
-        let mut merged = AreaProperties::default();
+        let mut merged = conditions::areas();
         merged.merge(4, &[far.unwrap()]);
-        let edits = AreaEdits::new(
-            merged,
-            Default::default(),
-            Items::new(),
-            Pois::default(),
-            PayRates::default(),
-        );
+        let edits = AreaEdits::new(merged, Pois::default(), PayRates::default());
         assert!(!edits.inside(area.min, area.max).contains(&4));
     }
 
@@ -846,7 +806,7 @@ pub mod tests {
         edits.set_value(0, GoalsCompleted(9));
         edits.merge();
         edits.rename(1, "Име");
-        assert_eq!(edits.properties().name(1), "Име");
+        assert_eq!(edits.world().area_name(1), "Име");
         edits.select(Some(8));
 
         assert!(edits.undo(), "the name");

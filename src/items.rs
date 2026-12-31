@@ -1,40 +1,28 @@
-//! The items that shops sell, the same in every shop: what they cost and how they change the player
-//! who owns them.
+//! The items, and what they change for the player who owns them. An item is an entity with a `Name`, a
+//! `Price` and `Modifiers`; a shop's `Sells` says that it is for sale there.
 
-use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
 use crate::data_file;
+use crate::entity::{Entity, EntityId, Handle, Modifiers, Name, Price, World};
 
-/// Never used again for another item, because saves name the items a player has.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ItemId(pub u64);
-
-/// All items, in the order they were made.
-pub type Items = BTreeMap<ItemId, Item>;
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Item {
-    pub name: String,
-    /// Whole euros.
-    pub price: u64,
-    /// Shops offer it. One that is no longer sold still works for who has it.
-    pub sold: bool,
-    pub modifiers: Vec<Modifier>,
+/// Every item, in the order they were made.
+pub fn all(world: &World) -> impl Iterator<Item = (EntityId, &Entity)> + Clone {
+    world.having::<Modifiers>()
 }
 
-impl Default for Item {
-    fn default() -> Self {
-        Item {
-            name: "New item".to_string(),
-            price: 0,
-            sold: false,
-            modifiers: Vec::new(),
-        }
-    }
+/// The item a handle points at; None while it is not loaded.
+pub fn find(world: &World, item: Handle) -> Option<&Entity> {
+    item.get(world)
+        .filter(|item| item.get::<Modifiers>().is_some())
+}
+
+pub fn item(name: &str, price: u64, modifiers: Vec<Modifier>) -> Entity {
+    let item = Entity::default().with(Name(name.to_string()));
+    item.with(Price(price)).with(Modifiers(modifiers))
 }
 
 /// What an item does for its owner. A new type is a variant here, plus its arms below and its place
@@ -149,45 +137,28 @@ pub fn path() -> PathBuf {
     data_file::path("OSM_WALKER_ITEMS", "items/properties.json")
 }
 
-/// Adds `item` under an id of its own.
-pub fn add(items: &mut Items, item: Item) -> ItemId {
-    let highest = items.last_key_value().map(|(id, _)| id.0);
-    let id = ItemId(data_file::new_id(highest));
-    items.insert(id, item);
-    id
-}
-
-pub fn load(path: &Path) -> Result<Items, String> {
+/// Adds the items of the file to `world`, or none when it is broken.
+pub fn load(path: &Path, world: &mut World) -> Result<(), String> {
     let file = data_file::load(path)?;
     let read = |(key, json): (&String, &Value)| {
         read(key, json).ok_or_else(|| format!("bad item {key}: {json}"))
     };
-    file.iter().map(read).collect()
+    world.load(file.iter().map(read).collect::<Result<_, _>>()?)
 }
 
 /// None for anything this version does not know, which the next save would drop.
-fn read(key: &str, json: &Value) -> Option<(ItemId, Item)> {
+fn read(key: &str, json: &Value) -> Option<(EntityId, Entity)> {
     let modifiers = json["modifiers"].as_array()?.iter();
-    let item = Item {
-        name: json["name"].as_str()?.to_string(),
-        price: json["price"].as_u64()?,
-        sold: json["sold"].as_bool()?,
-        modifiers: modifiers.map(Modifier::from_json).collect::<Option<_>>()?,
-    };
-    // The four above and no other.
-    (json.as_object()?.len() == 4).then_some((ItemId(data_file::parse_id(key)?), item))
+    let modifiers = modifiers.map(Modifier::from_json).collect::<Option<_>>()?;
+    let item = item(json["name"].as_str()?, json["price"].as_u64()?, modifiers);
+    // The three above and no other.
+    (json.as_object()?.len() == 3).then_some((EntityId(data_file::parse_id(key)?), item))
 }
 
-pub fn save(path: &Path, items: &Items) -> io::Result<()> {
-    let json = items.iter().map(|(id, item)| {
-        let Item {
-            name,
-            price,
-            sold,
-            modifiers,
-        } = item;
-        let modifiers: Vec<Value> = modifiers.iter().map(|m| m.to_json()).collect();
-        let json = json!({ "name": name, "price": price, "sold": sold, "modifiers": modifiers });
+pub fn save(path: &Path, world: &World) -> io::Result<()> {
+    let json = all(world).map(|(id, item)| {
+        let modifiers: Vec<Value> = item.modifiers().iter().map(|m| m.to_json()).collect();
+        let json = json!({ "name": item.name(), "price": item.price(), "modifiers": modifiers });
         (id.0.to_string(), json)
     });
     data_file::save(path, &json.collect())
@@ -202,58 +173,56 @@ mod tests {
         std::env::temp_dir().join(format!("{name}-{}.json", std::process::id()))
     }
 
+    fn loaded(path: &Path) -> Result<World, String> {
+        let mut world = World::default();
+        load(path, &mut world).map(|()| world)
+    }
+
     #[test]
     fn items_survive_a_save_and_load_with_the_same_bytes() {
         let path = temp("items");
-        assert_eq!(load(&path), Ok(Items::new()));
-        let mut items = Items::new();
-        let shoes = Item {
-            name: "Обувки".to_string(),
-            price: 50,
-            sold: true,
-            modifiers: vec![
-                EarnMore(5),
-                EarnTimes(1.15),
-                EarnTimes(0.1 + 0.2),
-                WalkTimes(1.1),
-            ],
-        };
-        let first = add(&mut items, shoes.clone());
-        // In the same millisecond too.
-        let second = add(&mut items, Item::default());
-        assert!(second > first);
-        save(&path, &items).unwrap();
-        assert_eq!(load(&path).as_ref(), Ok(&items));
+        assert_eq!(loaded(&path), Ok(World::default()));
+        let mut world = World::default();
+        let modifiers = vec![
+            EarnMore(5),
+            EarnTimes(1.15),
+            EarnTimes(0.1 + 0.2),
+            WalkTimes(1.1),
+        ];
+        world.spawn(item("Обувки", 50, modifiers));
+        world.spawn(item("New item", 0, Vec::new()));
+        save(&path, &world).unwrap();
+        assert_eq!(loaded(&path).as_ref(), Ok(&world));
         let text = std::fs::read_to_string(&path).unwrap();
-        save(&path, &load(&path).unwrap()).unwrap();
+        save(&path, &loaded(&path).unwrap()).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        assert!(load(&path, &mut world).is_err(), "their IDs are taken");
         std::fs::remove_file(&path).unwrap();
     }
 
     #[test]
     fn a_broken_file_is_an_error() {
         let path = temp("broken-items");
-        let item = |modifiers: &str, more: &str| {
-            format!(
-                r#"{{"7": {{"name": "A", "price": 5, "sold": true, "modifiers": [{modifiers}]{more}}}}}"#
-            )
+        let text = |modifiers: &str, more: &str| {
+            format!(r#"{{"7": {{"name": "A", "price": 5, "modifiers": [{modifiers}]{more}}}}}"#)
         };
-        let write = |text: &str| {
-            std::fs::write(&path, text).unwrap();
-            load(&path)
+        let write = |json: &str| {
+            std::fs::write(&path, json).unwrap();
+            loaded(&path)
         };
-        assert!(write(&item(r#"{"type": "earn_times", "by": 2}"#, "")).is_ok());
+        assert!(write(&text(r#"{"type": "earn_times", "by": 2}"#, "")).is_ok());
         for broken in [
             "{",
             "[]",
             r#"{"7": {}}"#,
-            r#"{"7": {"name": "A", "price": -5, "sold": true, "modifiers": []}}"#,
-            &item("", "").replace("\"7\"", "\"07\""),
-            &item("", r#", "colour": 3"#),
-            &item(r#"{"type": "faster", "by": 2}"#, ""),
-            &item(r#"{"type": "earn_more", "euros": 1.5}"#, ""),
-            &item(r#"{"type": "earn_times", "by": 0}"#, ""),
-            &item(r#"{"type": "walk_times", "by": 0}"#, ""),
+            r#"{"7": {"name": "A", "price": -5, "modifiers": []}}"#,
+            &text("", "").replace("\"7\"", "\"07\""),
+            &text("", r#", "colour": 3"#),
+            &text("", r#", "sold": true"#),
+            &text(r#"{"type": "faster", "by": 2}"#, ""),
+            &text(r#"{"type": "earn_more", "euros": 1.5}"#, ""),
+            &text(r#"{"type": "earn_times", "by": 0}"#, ""),
+            &text(r#"{"type": "walk_times", "by": 0}"#, ""),
         ] {
             assert!(write(broken).is_err(), "{broken}");
         }

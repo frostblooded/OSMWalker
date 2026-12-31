@@ -1,10 +1,13 @@
 //! The shop page of the side panel: the items he can buy, how many of each are in his cart, what an
 //! order pays him, and his trip to the shop. The game goes on beside it.
 
+use std::collections::BTreeSet;
+
 use macroquad::prelude::*;
+use osm_walker::entity::{Entity, EntityId, World};
 use osm_walker::gameplay::PayRates;
-use osm_walker::items::{Item, ItemId, Items, Modifier};
-use osm_walker::save::Save;
+use osm_walker::items::{self, Modifier};
+use osm_walker::places::PlaceKind;
 use osm_walker::style::{self, hex};
 use osm_walker::walker::{Trip, Walker};
 
@@ -52,11 +55,10 @@ pub fn layout(panel: Rect, wide: bool) -> Layout {
 
 /// What the page shows, besides its own state.
 pub struct Shop<'a> {
-    pub save: &'a Save,
-    pub items: &'a Items,
+    pub world: &'a World,
     pub rates: PayRates,
     pub trip: Trip,
-    /// Whether an area open to him has a shop.
+    /// Whether an open area has a shop that sells something in his cart.
     pub has_shop: bool,
     /// He has an order to deliver first.
     pub has_order: bool,
@@ -65,45 +67,44 @@ pub struct Shop<'a> {
 }
 
 impl<'a> Shop<'a> {
-    pub fn new(
-        save: &'a Save,
-        items: &'a Items,
-        rates: PayRates,
-        walker: &Walker,
-        pose: Pose,
-    ) -> Self {
+    pub fn new(world: &'a World, rates: PayRates, walker: &Walker, pose: Pose) -> Self {
+        let wanted = world.wanted_shops().unwrap_or_default();
         Shop {
-            save,
-            items,
+            world,
             rates,
             trip: walker.trip(),
-            has_shop: walker.open_shops().next().is_some(),
+            has_shop: walker.open_shops().any(|(id, _)| wanted.contains(&id)),
             has_order: walker.has_order,
             pose,
         }
     }
 
-    /// The items on sale, then those in the cart that no longer are.
+    /// The items that a shop on the map sells.
     fn rows(&self) -> Vec<Row<'a>> {
-        let rows = self.items.iter().map(|(&id, item)| {
-            let in_cart = self.save.cart.iter().filter(|entry| entry.item == id);
+        let shops = PlaceKind::Shop.all(self.world);
+        let shops = shops.filter(|(_, shop)| shop.world().is_some());
+        let sold: BTreeSet<EntityId> = shops
+            .flat_map(|(_, shop)| shop.sells().iter().map(|item| item.id()))
+            .collect();
+        let sold = items::all(self.world).filter(|(id, _)| sold.contains(id));
+        let rows = sold.map(|(id, item)| {
+            let in_cart = self.world.cart().iter();
+            let in_cart = in_cart.filter(|entry| entry.item.id() == id);
             Row {
                 id,
                 item,
                 in_cart: in_cart.count(),
             }
         });
-        let (mut rows, others): (Vec<_>, Vec<_>) = rows.partition(|row| row.item.sold);
-        rows.extend(others.into_iter().filter(|row| row.in_cart > 0));
-        rows
+        rows.collect()
     }
 
     /// What he is told about his trip; None with nothing to get.
     fn status(&self) -> Option<&'static str> {
         const GOING: &str = "Going to the shop";
         match self.trip {
-            Trip::Going => Some(GOING),
-            _ if self.save.cart.is_empty() => None,
+            Trip::Going(_) => Some(GOING),
+            _ if self.world.cart().is_empty() => None,
             _ if !self.has_shop => Some(NO_SHOP),
             _ if self.has_order => Some("Shop after this order"),
             _ => Some(GOING),
@@ -112,26 +113,26 @@ impl<'a> Shop<'a> {
 
     /// What an order of 1 km will pay with the cart.
     fn will_earn(&self) -> u64 {
-        let cart = self.save.cart.iter().map(|entry| entry.item);
-        self.save.earnings_with(self.items, self.rates, cart)
+        let cart = self.world.cart().iter().map(|entry| entry.item.id());
+        self.world.earnings_with(self.rates, cart)
     }
 
     /// How much he lacks for `item`.
-    fn lacks(&self, item: &Item) -> u64 {
-        item.price.saturating_sub(self.save.money)
+    fn lacks(&self, item: &Entity) -> u64 {
+        item.price().saturating_sub(self.world.money())
     }
 }
 
 struct Row<'a> {
-    id: ItemId,
-    item: &'a Item,
+    id: EntityId,
+    item: &'a Entity,
     in_cart: usize,
 }
 
 /// What a press on the page does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
-    Add(ItemId),
+    Add(EntityId),
     /// He pressed a price he can't pay. Changes nothing.
     TooDear,
     /// The cart's entry at this index.
@@ -174,7 +175,7 @@ impl ShopCard {
     pub fn input(
         &mut self,
         l: &Layout,
-        (save, items, rates, walker): (&mut Save, &Items, PayRates, &Walker),
+        (world, rates, walker): (&mut World, PayRates, &Walker),
         input: Input,
         wheel: f32,
         now: f64,
@@ -183,17 +184,17 @@ impl ShopCard {
         if wheel != 0.0 && l.panel.contains(input.mouse) {
             self.scroll -= wheel.signum() * SCROLL_STEP;
         }
-        let shop = Shop::new(save, items, rates, walker, Pose::CALM);
+        let shop = Shop::new(world, rates, walker, Pose::CALM);
         let shown = self.show(l, &shop, input, None, measure);
         match shown.action? {
             Action::Add(id) => {
-                if !save.add_to_cart(items, id) {
+                if !world.add_to_cart(id) {
                     return None;
                 }
                 self.bought = Some(now);
             }
             Action::TooDear => {}
-            Action::Remove(index) => save.remove_from_cart(index),
+            Action::Remove(index) => world.remove_from_cart(index),
         }
         shown.action
     }
@@ -250,8 +251,8 @@ impl ShopCard {
             let widths = labels.map(|label| strong_width(measure, &label));
             widths.fold(0.0, f32::max).ceil()
         };
-        let sold = rows.iter().filter(|row| row.item.sold);
-        let price_w = (widest(&mut sold.map(|row| price(row.item.price))) + 14.0).max(52.0);
+        let price_w =
+            (widest(&mut rows.iter().map(|row| price(row.item.price()))) + 14.0).max(52.0);
         let count_w = (widest(&mut rows.iter().map(|row| row.in_cart.to_string())) + 8.0).max(20.0);
         for (i, &Row { id, item, in_cart }) in rows.iter().enumerate() {
             let y = list.y + 1.0 - self.scroll + i as f32 * ROW_PITCH;
@@ -260,23 +261,23 @@ impl ShopCard {
             let button = Rect::new(r.right() - 6.0 - price_w, r.y + 5.0, price_w, CONTROL_H);
             let mut right = button.x - 8.0;
             // The last one he added.
-            let last = shop.save.cart.iter().rposition(|entry| entry.item == id);
+            let last = shop
+                .world
+                .cart()
+                .iter()
+                .rposition(|entry| entry.item.id() == id);
             if let Some(last) = last {
                 let w = CONTROL_H + count_w;
                 let count = Rect::new(button.x - 6.0 - w, button.y, w, CONTROL_H);
                 right = count.x - 4.0;
-                if cart_count(&mut column, count, in_cart, shop.save.cart[last].paid) {
+                if cart_count(&mut column, count, in_cart, shop.world.cart()[last].paid) {
                     action = Some(Action::Remove(last));
                 }
             }
-            let owned = shop.save.owned.get(&id).copied().unwrap_or(0);
+            let owned = shop.world.owned().find(|&(owned, _)| owned == id);
+            let owned = owned.map_or(0, |(_, count)| count);
             row_text(&mut column, r, right, item, owned);
-            if !item.sold {
-                if let Some(font) = font {
-                    let look = ui::caption(style::TEXT_SUBTLE);
-                    ui::text_centred(font, "Not sold", button, look);
-                }
-            } else if price_button(&mut column, button, item.price, shop.save.money) {
+            if price_button(&mut column, button, item.price(), shop.world.money()) {
                 action = Some(if shop.lacks(item) == 0 {
                     Action::Add(id)
                 } else {
@@ -328,9 +329,9 @@ fn strong_width(measure: Measure, s: &str) -> f32 {
 }
 
 /// What `item` does, his speed before his pay; None when it does nothing.
-fn effect(item: &Item) -> Option<String> {
+fn effect(item: &Entity) -> Option<String> {
     let (mut speed, mut pay) = (Vec::new(), Vec::new());
-    for modifier in &item.modifiers {
+    for modifier in item.modifiers() {
         match modifier {
             Modifier::EarnMore(euros) => pay.push(format!("+{euros} €")),
             Modifier::EarnTimes(by) => pay.push(format!("×{by}")),
@@ -345,9 +346,9 @@ fn effect(item: &Item) -> Option<String> {
 }
 
 /// Whether it changes what an order pays.
-fn pays(item: &Item) -> bool {
+fn pays(item: &Entity) -> bool {
     let is_pay = |m: &Modifier| !matches!(m, Modifier::WalkTimes(_));
-    item.modifiers.iter().any(is_pay)
+    item.modifiers().iter().any(is_pay)
 }
 
 /// `does` cut to `max` after a whole effect, so that no number is cut; within the first when even that
@@ -384,12 +385,12 @@ fn draw_row(column: &Column, r: Rect) {
 /// A row's two lines, up to `right`: an item's name and what it does. A long name goes on in the
 /// second line; what is cut then shows whole in a tooltip. After the first line a badge says how many
 /// he has, if any.
-fn row_text(column: &mut Column, r: Rect, right: f32, item: &Item, owned: u64) {
+fn row_text(column: &mut Column, r: Rect, right: f32, item: &Entity, owned: u64) {
     let x = r.x + ROW_TEXT_X;
     let max = right - x;
     let measure = column.measure;
     let strong_w = |s: &str| strong_width(measure, s);
-    let name = item.name.as_str();
+    let name = item.name();
     let effect = effect(item);
     let (does, look) = match &effect {
         Some(does) => {
@@ -516,10 +517,7 @@ fn price_button(column: &mut Column, r: Rect, euros: u64, money: u64) -> bool {
 fn draw_pay(font: &LabelFont, l: &Layout, shop: &Shop, pulse: f32) {
     let (x, y, right) = (l.panel.x, l.pay.y, l.pay.right());
     face::draw(shop.pose, vec2(x + 25.0, y + 16.0), 26.0, 1.0);
-    let (pays, will_pay) = (
-        shop.save.earnings_with(shop.items, shop.rates, []),
-        shop.will_earn(),
-    );
+    let (pays, will_pay) = (shop.world.earnings_with(shop.rates, []), shop.will_earn());
     let label = "1 km order pays";
     let (baseline, look) = if pays == will_pay {
         let look = Look(ui::TITLE, Weight::Bold, hex(style::TEXT));
@@ -559,8 +557,8 @@ fn draw_pay(font: &LabelFont, l: &Layout, shop: &Shop, pulse: f32) {
 mod tests {
     use super::*;
     use crate::{side_panel, ui::tests::noto_measure};
-    use osm_walker::places::{self, PlaceId, Places};
-    use osm_walker::save::CartEntry;
+    use osm_walker::entity::{Cart, Handle, Money, Owned, Position, Price, Sells};
+    use osm_walker::player::{self, CartEntry, PLAYER};
 
     const SCREENS: [Vec2; 2] = [vec2(800.0, 600.0), vec2(480.0, 360.0)];
 
@@ -575,34 +573,41 @@ mod tests {
         min: 1,
     };
 
-    /// Items 0 to `n`, each 50 € dearer than the last, from 50 €.
-    fn goods(n: u64) -> Items {
-        let item = |i| Item {
-            name: format!("Item {i}"),
-            price: 50 * (i + 1),
-            sold: true,
-            modifiers: vec![Modifier::EarnMore(5)],
+    const SHOP: EntityId = EntityId(100);
+
+    /// A shop with items 0 to `n`, each 50 € dearer than the last, from 50 €.
+    fn goods(n: u64) -> World {
+        let item = |i| {
+            let modifiers = vec![Modifier::EarnMore(5)];
+            let item = items::item(&format!("Item {i}"), 50 * (i + 1), modifiers);
+            (EntityId(i), item)
         };
-        (0..n).map(|i| (ItemId(i), item(i))).collect()
+        let sells = Sells((0..n).map(|i| Handle::to(EntityId(i))).collect());
+        let shop = PlaceKind::Shop.new_entity().with(sells);
+        let shop = (SHOP, shop.with(Position(42.69, 23.32)));
+        let mut world = World::default();
+        world
+            .load((0..n).map(item).chain([shop]).collect())
+            .unwrap();
+        world
     }
 
-    fn wallet(money: u64, cart: usize) -> Save {
+    /// `goods(n)` and the player with this money and so many of the first item in the cart.
+    fn wallet(n: u64, money: u64, cart: usize) -> World {
         let entry = CartEntry {
-            item: ItemId(0),
+            item: Handle::to(EntityId(0)),
             paid: 50,
         };
-        Save {
-            money,
-            cart: vec![entry; cart],
-            ..Save::default()
-        }
+        let player = player::new(money, vec![entry; cart], Default::default());
+        let mut world = goods(n);
+        world.load(vec![(PLAYER, player)]).unwrap();
+        world
     }
 
     /// The shop with its player, at 800x600.
     struct Game {
         card: ShopCard,
-        save: Save,
-        items: Items,
+        world: World,
         walker: Walker,
         l: Layout,
     }
@@ -610,21 +615,18 @@ mod tests {
     impl Game {
         fn new(money: u64, cart: usize, goods_n: u64) -> Game {
             let mut walker = Walker::new(0);
-            let shop = places::Place {
-                position: Some((42.69, 23.32)),
-            };
-            walker.set_shops(&Places::from([(PlaceId(0), shop)]), Trip::None);
+            let world = wallet(goods_n, money, cart);
+            walker.set_shops(&world, Trip::None);
             Game {
                 card: ShopCard::default(),
-                save: wallet(money, cart),
-                items: goods(goods_n),
+                world,
                 walker,
                 l: at(SCREENS[0]).1,
             }
         }
 
         fn input(&mut self, mouse: Vec2, pressed: bool, wheel: f32) -> Option<Action> {
-            let his = (&mut self.save, &self.items, RATES, &self.walker);
+            let his = (&mut self.world, RATES, &self.walker);
             let input = Input { mouse, pressed };
             self.card
                 .input(&self.l, his, input, wheel, 0.0, &noto_measure)
@@ -637,7 +639,7 @@ mod tests {
         }
 
         fn tip(&mut self, mouse: Vec2) -> Option<String> {
-            let shop = Shop::new(&self.save, &self.items, RATES, &self.walker, Pose::CALM);
+            let shop = Shop::new(&self.world, RATES, &self.walker, Pose::CALM);
             let input = Input {
                 mouse,
                 pressed: false,
@@ -648,7 +650,7 @@ mod tests {
 
         /// Every control: in each row the minus, if any, and the price.
         fn buttons(&mut self) -> Vec<Rect> {
-            let shop = Shop::new(&self.save, &self.items, RATES, &self.walker, Pose::CALM);
+            let shop = Shop::new(&self.world, RATES, &self.walker, Pose::CALM);
             let shown = self
                 .card
                 .show(&self.l, &shop, ui::NO_INPUT, None, &noto_measure);
@@ -674,18 +676,18 @@ mod tests {
 
     #[test]
     fn nothing_overlaps_in_any_window() {
-        let mut items = goods(9);
-        items.get_mut(&ItemId(8)).unwrap().price = 12500;
+        let mut world = wallet(9, 12345, 100);
+        world.get_mut(EntityId(8)).unwrap().set(Price(12500));
+        let mut cart = world.cart().to_vec();
+        cart.extend((1..9).map(|id| CartEntry {
+            item: Handle::to(EntityId(id)),
+            paid: 50,
+        }));
+        world.get_mut(PLAYER).unwrap().set(Cart(cart));
         for screen in SCREENS {
             let (panel, l) = at(screen);
-            let mut save = wallet(12345, 100);
-            save.cart.extend((1..9).map(|id| CartEntry {
-                item: ItemId(id),
-                paid: 50,
-            }));
             let shop = Shop {
-                save: &save,
-                items: &items,
+                world: &world,
                 rates: RATES,
                 trip: Trip::Queued,
                 has_shop: true,
@@ -710,11 +712,10 @@ mod tests {
 
     #[test]
     fn it_says_how_his_trip_stands() {
-        let (items, full, empty) = (goods(1), wallet(0, 1), wallet(0, 0));
-        let status = |save, trip, has_shop, has_order| {
+        let (full, empty) = (wallet(1, 0, 1), wallet(1, 0, 0));
+        let status = |world, trip, has_shop, has_order| {
             let shop = Shop {
-                save,
-                items: &items,
+                world,
                 rates: RATES,
                 trip,
                 has_shop,
@@ -724,7 +725,7 @@ mod tests {
             shop.status()
         };
         let going = Some("Going to the shop");
-        assert_eq!(status(&full, Trip::Going, true, true), going);
+        assert_eq!(status(&full, Trip::Going(SHOP), true, true), going);
         assert_eq!(status(&full, Trip::Queued, true, false), going);
         let after = Some("Shop after this order");
         assert_eq!(status(&full, Trip::Queued, true, true), after);
@@ -737,7 +738,7 @@ mod tests {
         let mut game = Game::new(0, 1, 1);
         let pay = game.l.pay.center();
         assert_eq!(game.tip(pay), None);
-        game.walker.set_shops(&Places::new(), Trip::None);
+        game.walker.set_shops(&World::default(), Trip::None);
         assert_eq!(game.tip(pay).as_deref(), Some("Open an area with a shop"));
     }
 
@@ -750,11 +751,11 @@ mod tests {
         assert_eq!(lacks.as_deref(), Some("30 € more needed"));
         let dear = game.input(prices[2].center(), true, 0.0);
         assert_eq!(dear, Some(Action::TooDear));
-        assert_eq!((game.save.money, game.save.cart.len()), (120, 0));
+        assert_eq!((game.world.money(), game.world.cart().len()), (120, 0));
         assert!(game.press(prices[0]) && game.press(prices[0]));
-        assert_eq!((game.save.money, game.save.cart.len()), (20, 2));
+        assert_eq!((game.world.money(), game.world.cart().len()), (20, 2));
         assert!(!game.press(prices[0]));
-        assert_eq!((game.save.money, game.save.cart.len()), (20, 2));
+        assert_eq!((game.world.money(), game.world.cart().len()), (20, 2));
     }
 
     #[test]
@@ -764,9 +765,10 @@ mod tests {
         assert_eq!(game.buttons().len(), 2, "no minus with none in the cart");
         assert!(game.press(price));
         // The price has gone up since.
-        game.items.get_mut(&ItemId(0)).unwrap().price = 30;
+        let item = game.world.get_mut(EntityId(0)).unwrap();
+        item.set(Price(30));
         assert!(game.press(price), "it stays where it was");
-        assert_eq!((game.save.money, game.save.cart.len()), (20, 2));
+        assert_eq!((game.world.money(), game.world.cart().len()), (20, 2));
         let minus = game.buttons()[0];
         let count = vec2(minus.right() + 10.0, minus.center().y);
         assert_eq!(game.tip(count).as_deref(), Some("2 in the cart"));
@@ -774,20 +776,24 @@ mod tests {
             let tip = game.tip(minus.center()).unwrap();
             assert_eq!(tip, format!("Take one out, get {back} € back"));
             assert!(game.press(minus));
-            assert_eq!(game.save.money, money);
+            assert_eq!(game.world.money(), money);
         }
-        assert!(game.save.cart.is_empty() && !game.press(minus));
+        assert!(game.world.cart().is_empty() && !game.press(minus));
     }
 
     #[test]
-    fn an_item_no_longer_sold_is_last_while_it_is_in_the_cart() {
-        let mut game = Game::new(0, 1, 3);
-        game.items.get_mut(&ItemId(0)).unwrap().sold = false;
-        let buttons = game.buttons();
-        assert_eq!(buttons.len(), 3, "two prices and its minus");
-        assert!(buttons[2].y > buttons[1].y);
-        assert!(game.press(buttons[2]));
-        assert_eq!((game.save.money, game.buttons().len()), (50, 2));
+    fn only_what_a_placed_shop_sells_is_listed() {
+        let mut game = Game::new(0, 0, 3);
+        let sells = Sells([2, 0, 77].map(|id| Handle::to(EntityId(id))).into());
+        game.world.get_mut(SHOP).unwrap().set(sells.clone());
+        let listed = |game: &Game| {
+            let shop = Shop::new(&game.world, RATES, &game.walker, Pose::CALM);
+            shop.rows().iter().map(|row| row.id.0).collect::<Vec<_>>()
+        };
+        assert_eq!(listed(&game), [0, 2], "none that is not loaded");
+        let unplaced = PlaceKind::Shop.new_entity();
+        *game.world.get_mut(SHOP).unwrap() = unplaced.with(sells);
+        assert!(listed(&game).is_empty());
     }
 
     #[test]
@@ -803,12 +809,12 @@ mod tests {
         }
         assert_eq!(game.card.scroll, 15.0 * 46.0 - 3.0 - list);
         // A row scrolled off the list takes no press.
-        game.save.money = 999;
+        game.world.get_mut(PLAYER).unwrap().set(Money(999));
         let hidden = game.buttons()[0];
         assert!(hidden.bottom() < game.l.content.y);
         assert!(!game.press(hidden));
         // Without its rows the list goes back.
-        game.items = goods(1);
+        game.world = wallet(1, 0, 0);
         game.input(ui::NO_INPUT.mouse, false, 0.0);
         assert_eq!(game.card.scroll, 0.0);
     }
@@ -816,10 +822,6 @@ mod tests {
     #[test]
     fn a_row_says_his_speed_before_his_pay() {
         use Modifier::{EarnMore, EarnTimes, WalkTimes};
-        let item = |modifiers| Item {
-            modifiers,
-            ..Item::default()
-        };
         for (modifiers, says, is_pay) in [
             (vec![WalkTimes(1.1)], "×1.1 speed", false),
             (vec![EarnMore(5), EarnTimes(2.0)], "+5 € · ×2", true),
@@ -829,7 +831,7 @@ mod tests {
                 true,
             ),
         ] {
-            let item = item(modifiers);
+            let item = items::item("x", 0, modifiers);
             assert_eq!(super::effect(&item).as_deref(), Some(says));
             assert_eq!(pays(&item), is_pay, "{says}");
         }
@@ -852,22 +854,23 @@ mod tests {
         let mut game = Game::new(0, 0, 1);
         let text = game.l.content.point() + vec2(ROW_TEXT_X + 5.0, 11.0);
         let name = "Waterproof hiking boots with laces and a spare pair";
-        let item = game.items.get_mut(&ItemId(0)).unwrap();
-        item.name = name.to_string();
-        item.modifiers = vec![Modifier::EarnMore(5), Modifier::EarnTimes(2.5)];
+        let set = |game: &mut Game, name, modifiers| {
+            *game.world.get_mut(EntityId(0)).unwrap() = items::item(name, 50, modifiers);
+        };
+        let modifiers = vec![Modifier::EarnMore(5), Modifier::EarnTimes(2.5)];
+        set(&mut game, name, modifiers);
         let whole = format!("{name} · +5 € · ×2.5");
         assert_eq!(game.tip(text), Some(whole));
-        let item = game.items.get_mut(&ItemId(0)).unwrap();
-        (item.name, item.modifiers) = ("Waterproofhikingboots".to_string(), Vec::new());
+        set(&mut game, "Waterproofhikingboots", Vec::new());
         assert_eq!(game.tip(text), None);
-        game.save.owned.insert(ItemId(0), 1000);
+        let owned = Owned([(EntityId(0), 1000)].into());
+        game.world.get_mut(PLAYER).unwrap().set(owned);
         assert!(
             game.tip(text).is_some(),
             "the badge takes room from the name"
         );
-        let item = game.items.get_mut(&ItemId(0)).unwrap();
-        (item.name, item.modifiers) = ("Cap".to_string(), Vec::new());
-        assert_eq!(super::effect(item), None);
+        set(&mut game, "Cap", Vec::new());
+        assert_eq!(super::effect(game.world.get(EntityId(0)).unwrap()), None);
         assert_eq!(game.tip(text), None);
     }
 
@@ -884,10 +887,10 @@ mod tests {
     #[test]
     fn an_order_pays_more_with_the_cart() {
         let game = Game::new(50, 2, 3);
-        let shop = Shop::new(&game.save, &game.items, RATES, &game.walker, Pose::CALM);
-        let now = shop.save.earnings_with(shop.items, shop.rates, []);
+        let shop = Shop::new(&game.world, RATES, &game.walker, Pose::CALM);
+        let now = shop.world.earnings_with(shop.rates, []);
         assert_eq!(shop.will_earn(), now + 10);
-        let lacks = [0, 2].map(|i| shop.lacks(&game.items[&ItemId(i)]));
+        let lacks = [0, 2].map(|i| shop.lacks(game.world.get(EntityId(i)).unwrap()));
         assert_eq!(lacks, [0, 100]);
     }
 

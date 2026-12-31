@@ -8,7 +8,8 @@ use std::rc::Rc;
 use macroquad::prelude::*;
 use osm_walker::View;
 use osm_walker::areas::{self, AREAS, NEIGHBOURS, Outline, Ring};
-use osm_walker::conditions::{AreaProperties, Properties};
+use osm_walker::conditions;
+use osm_walker::entity::{Entity, World};
 use osm_walker::style::{self, hex, rgba};
 
 use crate::art::{self, Picture};
@@ -81,7 +82,7 @@ struct Label {
 
 pub struct AreaMap {
     /// What `shapes` was made for.
-    properties: AreaProperties,
+    world: World,
     /// One for each top area, in the order of `AREAS`.
     shapes: Vec<Shape>,
     /// The labels and the zoom and goals they were placed for.
@@ -104,8 +105,8 @@ struct Marked {
 
 impl Marked {
     /// The outline and the members it goes around.
-    fn outline(&mut self, areas: &[usize], properties: &AreaProperties) -> (&Outline, &[usize]) {
-        let members: Vec<usize> = areas.iter().flat_map(|&a| properties.members(a)).collect();
+    fn outline(&mut self, areas: &[usize], world: &World) -> (&Outline, &[usize]) {
+        let members: Vec<usize> = areas.iter().flat_map(|&a| world.members(a)).collect();
         if self.members != members {
             *self = Marked {
                 members,
@@ -120,16 +121,16 @@ impl Marked {
 
 /// How many areas a new player finds closed; merged ones count as one.
 #[cfg(debug_assertions)]
-pub fn closed_count(properties: &AreaProperties) -> usize {
-    let mut tops = properties.tops();
-    tops.retain(|&top| properties.is_closed(top, 0));
+pub fn closed_count(world: &World) -> usize {
+    let mut tops = world.tops();
+    tops.retain(|&top| world.is_area_closed(top, 0));
     tops.len()
 }
 
 impl AreaMap {
-    pub fn new(properties: &AreaProperties) -> Self {
+    pub fn new(world: &World) -> Self {
         let mut map = AreaMap {
-            properties: AreaProperties::default(),
+            world: conditions::areas(),
             shapes: Vec::new(),
             labels: None,
             singles: (0..AREAS.len())
@@ -140,33 +141,33 @@ impl AreaMap {
             selected: Marked::default(),
             hovered: Marked::default(),
         };
-        map.set(properties);
+        map.set(world);
         map
     }
 
     /// Takes edited properties; call it every frame before drawing. Only a new merged area gets a
     /// new geometry: conditions and names change none.
-    pub fn update(&mut self, properties: &AreaProperties) {
-        if self.properties != *properties {
-            self.set(properties);
+    pub fn update(&mut self, world: &World) {
+        if !self.world.same_areas(world) {
+            self.set(world);
         }
     }
 
-    fn set(&mut self, properties: &AreaProperties) {
+    fn set(&mut self, world: &World) {
         let old = std::mem::take(&mut self.shapes);
         let mut merged: HashMap<Vec<usize>, Rc<Geometry>> = old
             .into_iter()
             .map(|shape| (shape.members, shape.geometry))
             .collect();
-        let colors = shown_colors(&self.colors, &NEIGHBOURS, properties);
-        let tops = properties.tops();
+        let colors = shown_colors(&self.colors, &NEIGHBOURS, world);
+        let tops = world.tops();
         let mut names: HashMap<&str, usize> = HashMap::new();
         for &top in &tops {
-            *names.entry(bare(properties.name(top))).or_default() += 1;
+            *names.entry(bare(world.area_name(top))).or_default() += 1;
         }
         let shape = |&top: &usize| {
-            let members = properties.members(top);
-            let name = properties.name(top);
+            let members = world.members(top);
+            let name = world.area_name(top);
             let short = Some(bare(name)).filter(|short| names[short] == 1);
             let geometry = match members[..] {
                 [single] => self.singles[single].clone(),
@@ -184,7 +185,7 @@ impl AreaMap {
         };
         self.shapes = tops.iter().map(shape).collect();
         self.labels = None;
-        self.properties = properties.clone();
+        self.world = world.clone();
     }
 
     /// Under the routes: the colours and the borders.
@@ -196,7 +197,7 @@ impl AreaMap {
             .filter(|shape| bounds(&shape.geometry.outline, view, screen).overlaps(&window))
             .collect();
         for shape in &seen {
-            if self.properties.is_closed(shape.top(), goals) {
+            if self.world.is_area_closed(shape.top(), goals) {
                 self.fill(shape, view, screen, rgba(shape.color, 0.5));
                 self.fill(shape, view, screen, rgba(style::TEXT, 0.35));
             } else {
@@ -216,7 +217,7 @@ impl AreaMap {
     /// One outline around all of `areas`: top areas, or a child on its own.
     pub fn draw_hovered(&mut self, areas: &[usize], view: &View, screen: (f64, f64)) {
         if !areas.is_empty() {
-            let (outline, _) = self.hovered.outline(areas, &self.properties);
+            let (outline, _) = self.hovered.outline(areas, &self.world);
             mark(outline, view, screen, HOVERED);
         }
     }
@@ -224,7 +225,7 @@ impl AreaMap {
     /// One fill and one outline for all of `areas`, which are top areas.
     pub fn draw_selected(&mut self, areas: &[usize], view: &View, screen: (f64, f64)) {
         if !areas.is_empty() {
-            let (outline, members) = self.selected.outline(areas, &self.properties);
+            let (outline, members) = self.selected.outline(areas, &self.world);
             let color = rgba(style::ACCENT, 0.18);
             fill(&self.triangles, members, view, screen, color);
             mark(outline, view, screen, SELECTED);
@@ -257,7 +258,7 @@ impl AreaMap {
         if self.labels.as_ref().is_none_or(stale) {
             let labels = place(
                 &self.shapes,
-                &self.properties,
+                &self.world,
                 goals,
                 view.world_pixels(),
                 &font.measurer(),
@@ -319,11 +320,11 @@ pub(crate) fn wrap(name: &str, width: impl Fn(&str) -> f32) -> Option<Vec<&str>>
 /// What opens an area, as a name and a value for each: its conditions, then its price.
 type Row = (&'static str, String);
 
-fn rows(properties: &Properties) -> Vec<Row> {
-    let conditions = properties.conditions.iter();
+fn rows(area: &Entity) -> Vec<Row> {
+    let conditions = area.conditions().iter();
     let mut rows: Vec<Row> = conditions.map(|c| (c.name(), c.value())).collect();
-    if properties.price > 0 {
-        rows.push(("Unlock price", shop_card::price(properties.price)));
+    if area.price() > 0 {
+        rows.push(("Unlock price", shop_card::price(area.price())));
     }
     rows
 }
@@ -459,18 +460,12 @@ fn draw_block(block: &Block, centre: Vec2, closed: bool, halo: bool, font: &Labe
 
 /// Every area's label at `scale` pixels per world: closed areas first, then the larger ones.
 /// Off-screen areas count too, so the labels depend only on the zoom and the properties.
-fn place(
-    shapes: &[Shape],
-    properties: &AreaProperties,
-    goals: u64,
-    scale: f64,
-    measure: Measure,
-) -> Vec<Label> {
+fn place(shapes: &[Shape], world: &World, goals: u64, scale: f64, measure: Measure) -> Vec<Label> {
     let mut order: Vec<(&Shape, Vec<Row>, bool)> = shapes
         .iter()
         .map(|shape| {
-            let list = rows(properties.get(shape.top()));
-            (shape, list, properties.is_closed(shape.top(), goals))
+            let list = rows(world.area(shape.top()));
+            (shape, list, world.is_area_closed(shape.top(), goals))
         })
         .collect();
     let size = |shape: &Shape| size((shape.geometry.outline.min, shape.geometry.outline.max));
@@ -660,15 +655,15 @@ fn crosses(a: (f64, f64), b: (f64, f64), min: (f64, f64), max: (f64, f64)) -> bo
 /// `area` is the `AREAS` index of a top area.
 pub fn draw_card(
     area: usize,
-    properties: &AreaProperties,
+    world: &World,
     mouse: Vec2,
     screen: Vec2,
     avoid: Rect,
     font: &LabelFont,
 ) {
-    let name = properties.name(area);
-    let list = rows(properties.get(area));
-    let multiplier = properties.get(area).multiplier;
+    let name = world.area_name(area);
+    let list = rows(world.area(area));
+    let multiplier = world.area(area).multiplier();
     let pays = (multiplier != 1.0).then(|| format!("Orders pay ×{multiplier}"));
     let below = if pays.is_some() { 20.0 } else { 0.0 };
     let max = ((screen.y / 2.0 - 68.0 - below) / 20.0) as usize;
@@ -840,19 +835,15 @@ pub fn pixels(ring: &Ring, view: &View, screen: (f64, f64)) -> Vec<Vec2> {
 /// A colour for each of `AREAS` on the map with these merges; only the top areas' count. Each has
 /// its own of `base`, but a merged one takes one that no neighbour has, or the fewest when they
 /// have them all.
-fn shown_colors(
-    base: &[u32],
-    neighbours: &[HashSet<usize>],
-    properties: &AreaProperties,
-) -> Vec<u32> {
+fn shown_colors(base: &[u32], neighbours: &[HashSet<usize>], world: &World) -> Vec<u32> {
     let mut colors = base.to_vec();
-    for top in properties.tops() {
-        let members = properties.members(top);
+    for top in world.tops() {
+        let members = world.members(top);
         if members.len() == 1 {
             continue;
         }
         let near = members.iter().flat_map(|&i| &neighbours[i]);
-        let mut near: HashSet<usize> = near.map(|&i| properties.top(i)).collect();
+        let mut near: HashSet<usize> = near.map(|&i| world.top(i)).collect();
         near.remove(&top);
         let same = |color: &u32| near.iter().filter(|&&i| colors[i] == *color).count();
         // The first of the best, so its own when it can.
@@ -925,33 +916,33 @@ mod tests {
         let closed = |count: usize| {
             let goals = (1..=count as u64).map(|i| 5 * i);
             let list: Vec<Condition> = goals.map(Condition::GoalsCompleted).collect();
-            let mut properties = AreaProperties::default();
+            let mut world = conditions::areas();
             for area in (0..AREAS.len()).step_by(3) {
-                properties.set_conditions(area, list.clone());
-                properties.set_price(area, 300);
+                world.set_conditions(area, list.clone());
+                world.set_price(area, 300);
             }
-            let rows = rows(properties.get(0));
+            let rows = rows(world.area(0));
             assert_eq!(rows.last(), Some(&("Unlock price", "300 €".to_string())));
-            (properties, rows)
+            (world, rows)
         };
         for count in [3, LINE_VALUES + 2] {
-            let (properties, list) = closed(count);
-            check_labels(&properties, &list);
+            let (world, list) = closed(count);
+            check_labels(&world, &list);
         }
         // One closed and one open merged area, far apart parts in each.
-        let (mut properties, list) = closed(3);
+        let (mut world, list) = closed(3);
         let others = |from: usize| -> Vec<usize> { (from + 6..200).step_by(6).collect() };
-        properties.merge(0, &others(0));
-        properties.merge(1, &others(1));
-        check_labels(&properties, &list);
+        world.merge(0, &others(0));
+        world.merge(1, &others(1));
+        check_labels(&world, &list);
     }
 
     /// At zooms 10 to 19; every closed area has the rows `list`.
-    fn check_labels(properties: &AreaProperties, list: &[Row]) {
-        let (map, count) = (AreaMap::new(properties), list.len());
+    fn check_labels(world: &World, list: &[Row]) {
+        let (map, count) = (AreaMap::new(world), list.len());
         for zoom in (0..=36).map(|step| 10.0 + step as f64 * 0.25) {
             let scale = osm_walker::TILE_SIZE * 2f64.powf(zoom);
-            let labels = place(&map.shapes, properties, 0, scale, &fake_measure);
+            let labels = place(&map.shapes, world, 0, scale, &fake_measure);
             let boxes: Vec<Rect> = labels
                 .iter()
                 .map(|label| {
@@ -1015,13 +1006,13 @@ mod tests {
     #[test]
     fn merged_areas_are_one_shape_and_edits_rebuild_only_what_changed() {
         let [a, b, c] = of(["Център", "кв. Бояна", "ж.к. Изток"]);
-        let mut properties = AreaProperties::default();
-        let mut map = AreaMap::new(&properties);
+        let mut world = conditions::areas();
+        let mut map = AreaMap::new(&world);
         assert_eq!(map.shapes.len(), AREAS.len());
         let before: Vec<Rc<Geometry>> = map.shapes.iter().map(|s| s.geometry.clone()).collect();
 
-        properties.merge(a, &[b, c]);
-        map.update(&properties);
+        world.merge(a, &[b, c]);
+        map.update(&world);
         assert_eq!(map.shapes.len(), AREAS.len() - 2);
         assert_eq!(shape(&map, a).members, [a, b, c]);
         let merged = shape(&map, a).geometry.clone();
@@ -1032,21 +1023,21 @@ mod tests {
 
         // A condition or a name makes new labels, not new shapes.
         map.labels = Some((12.0, 0, Vec::new()));
-        properties.set_conditions(a, vec![Condition::GoalsCompleted(4)]);
-        properties.set_name(a, "ж.к. Σ нов");
-        map.update(&properties);
+        world.set_conditions(a, vec![Condition::GoalsCompleted(4)]);
+        world.set_area_name(a, "ж.к. Σ нов");
+        map.update(&world);
         assert!(map.labels.is_none());
         let renamed = shape(&map, a);
         assert!(Rc::ptr_eq(&renamed.geometry, &merged));
         assert_eq!((&*renamed.name, &*renamed.short), ("ж.к. Σ нов", "Σ нов"));
         // Nothing changed: the labels stay.
         map.labels = Some((12.0, 0, Vec::new()));
-        map.update(&properties);
+        map.update(&world);
         assert!(map.labels.is_some());
 
-        properties.split(b);
-        properties.split(c);
-        map.update(&properties);
+        world.split(b);
+        world.split(c);
+        map.update(&world);
         for (shape, before) in map.shapes.iter().zip(&before) {
             assert!(Rc::ptr_eq(&shape.geometry, before));
         }
@@ -1055,17 +1046,17 @@ mod tests {
     #[test]
     fn short_names_follow_the_names_on_the_map() {
         let [a, b, c] = of(["ж.к. Изток", "кв. Бояна", "Център"]);
-        let mut properties = AreaProperties::default();
-        let mut map = AreaMap::new(&properties);
+        let mut world = conditions::areas();
+        let mut map = AreaMap::new(&world);
         assert_eq!(shape(&map, a).short, "Изток");
         // Two areas would be "Изток".
-        properties.set_name(b, "кв. Изток");
-        map.update(&properties);
+        world.set_area_name(b, "кв. Изток");
+        map.update(&world);
         assert_eq!(shape(&map, a).short, "ж.к. Изток");
         assert_eq!(shape(&map, b).short, "кв. Изток");
         // Merged away, one of them is not on the map.
-        properties.merge(c, &[b]);
-        map.update(&properties);
+        world.merge(c, &[b]);
+        map.update(&world);
         assert_eq!(shape(&map, a).short, "Изток");
         assert_eq!(shape(&map, c).name, "Център");
     }
@@ -1077,9 +1068,9 @@ mod tests {
         let mut changed = 0;
         for a in 0..AREAS.len() {
             for &b in &neighbours[a] {
-                let mut properties = AreaProperties::default();
-                properties.merge(a, &[b]);
-                let colors = shown_colors(&base, neighbours, &properties);
+                let mut world = conditions::areas();
+                world.merge(a, &[b]);
+                let colors = shown_colors(&base, neighbours, &world);
                 let mut near = &neighbours[a] | &neighbours[b];
                 near.retain(|&i| i != a && i != b);
                 for i in (0..AREAS.len()).filter(|&i| i != a) {

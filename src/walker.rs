@@ -9,10 +9,11 @@ use std::rc::Rc;
 
 use crate::cell::{NodeId, RoadClass};
 use crate::conditions::Locks;
+use crate::entity::{EntityId, World};
 use crate::graph::{StreetGraph, closest_point, distance_m, node_world};
 use crate::mesh::GraphFilter;
 use crate::pathfind::{CellState, Loader, PathSettings, Run, Step, TILE_LIMIT};
-use crate::places::{PlaceId, Places};
+use crate::places::PlaceKind;
 use crate::route::{Path, Stop, snap, snap_cells};
 use crate::{TileId, world_lat_lon};
 
@@ -192,8 +193,8 @@ pub struct Goal {
     pub name_cells: Vec<TileId>,
     /// The share of the way he had walked before this route: 0, or after `resume` the saved one.
     progress_from: f64,
-    /// It is the node of a shop, and reaching it ends his trip there.
-    is_shop: bool,
+    /// The shop whose node it is; reaching it ends his trip there.
+    shop: Option<EntityId>,
 }
 
 /// His trip to a shop, which he starts once he has no other goal.
@@ -202,8 +203,8 @@ pub enum Trip {
     #[default]
     None,
     Queued,
-    /// A shop is his goal.
-    Going,
+    /// This shop is his goal.
+    Going(EntityId),
 }
 
 /// What an `update` reached.
@@ -211,14 +212,14 @@ pub enum Trip {
 pub enum Arrival {
     /// A goal he was given.
     Goal,
-    Shop,
+    Shop(EntityId),
 }
 
 /// What he has tried for his queued trip since the last goal he reached.
 #[derive(Debug, Default)]
 struct Tries {
     /// The shops with no street near them or no route there.
-    shops: Vec<PlaceId>,
+    shops: Vec<EntityId>,
     /// The tiles requested to find the streets near a shop: each once, also one that failed before.
     tiles: HashSet<TileId>,
 }
@@ -253,7 +254,9 @@ pub struct Walker {
     /// Set on exactly the `update` that reached the goal.
     pub arrived: Option<Arrival>,
     /// The placed shops, as world fractions.
-    shops: Vec<(PlaceId, (f64, f64))>,
+    shops: Vec<(EntityId, (f64, f64))>,
+    /// The shops his trip may go to.
+    wanted: BTreeSet<EntityId>,
     /// Set from when a trip to a shop is queued until he gets there.
     tries: Option<Tries>,
     /// He has an order or some to pick from, which come before a queued trip.
@@ -302,6 +305,8 @@ impl Walker {
             arrived: _,
             // From the shops' own file.
             shops: _,
+            // From the saved cart.
+            wanted: _,
             // In `trip`; the shops may be tried again.
             tries: _,
             // From the saved order.
@@ -319,7 +324,7 @@ impl Walker {
                 name: _,
                 name_cells: _,
                 // In `trip`.
-                is_shop: _,
+                shop: _,
             } = goal;
             *node
         };
@@ -344,6 +349,7 @@ impl Walker {
             tile_limit: TILE_LIMIT,
             arrived: None,
             shops: Vec::new(),
+            wanted: BTreeSet::new(),
             tries: None,
             has_order: false,
             wanders: None,
@@ -358,28 +364,33 @@ impl Walker {
         if let State::Searching { goal, .. } | State::Walking { goal, .. } = &mut self.state {
             if locks.is_closed(goal.node) {
                 self.state = State::Idle;
-            } else if !goal.is_shop {
+            } else if goal.shop.is_none() {
                 goal.name = goal_text(graph, goal.node, &locks);
             }
         }
         self.locks = locks;
     }
 
-    /// Takes the shops and, after `resume`, the saved `trip`: his goal is a shop when it was, and a
-    /// trip that lost its goal is queued again.
-    pub fn set_shops(&mut self, shops: &Places, trip: Trip) {
-        let placed = |(&id, shop): (&PlaceId, &crate::places::Place)| Some((id, shop.world()?));
-        self.shops = shops.iter().filter_map(placed).collect();
+    /// Takes the shops and, after `resume`, the saved `trip`: his goal is the shop it was, and a trip
+    /// that lost its goal or its shop is queued again. It may go to any shop until `set_shopping` says
+    /// which.
+    pub fn set_shops(&mut self, world: &World, trip: Trip) {
+        self.shops = PlaceKind::Shop.placed(world).collect();
+        self.wanted = self.shops.iter().map(|&(id, _)| id).collect();
         self.tries = (trip != Trip::None).then(Tries::default);
-        if trip == Trip::Going {
-            self.head_for_shop();
+        if let Trip::Going(shop) = trip {
+            if self.wanted.contains(&shop) {
+                self.head_for_shop(shop);
+            } else {
+                self.state = State::Idle;
+            }
         }
     }
 
-    /// Makes his goal, if he has one, that of his trip.
-    fn head_for_shop(&mut self) {
+    /// Makes his goal, if he has one, that of his trip to `shop`.
+    fn head_for_shop(&mut self, shop: EntityId) {
         if let State::Searching { goal, .. } | State::Walking { goal, .. } = &mut self.state {
-            goal.is_shop = true;
+            goal.shop = Some(shop);
             goal.name = GoalName {
                 kind: GoalKind::At,
                 name: "Shop".to_string(),
@@ -390,21 +401,27 @@ impl Walker {
 
     pub fn trip(&self) -> Trip {
         match (self.state.goal(), &self.tries) {
-            (Some(Goal { is_shop: true, .. }), _) => Trip::Going,
+            (
+                Some(Goal {
+                    shop: Some(shop), ..
+                }),
+                _,
+            ) => Trip::Going(*shop),
             (_, Some(_)) => Trip::Queued,
             (_, None) => Trip::None,
         }
     }
 
-    /// Queues a trip to the nearest shop while he `wants` something there, if he has none yet.
-    /// Without it the trip ends, and one that is running leaves him where he stands.
-    pub fn set_shopping(&mut self, graph: &StreetGraph, wants: bool) {
-        if wants {
+    /// Queues a trip to the nearest of the `wanted` shops, if he has none yet; None when he wants
+    /// nothing. One that is running to any other shop ends, and leaves him where he stands.
+    pub fn set_shopping(&mut self, graph: &StreetGraph, wanted: Option<BTreeSet<EntityId>>) {
+        if wanted.is_some() {
             self.tries.get_or_insert_default();
-            return;
+        } else {
+            self.tries = None;
         }
-        self.tries = None;
-        if self.trip() == Trip::Going {
+        self.wanted = wanted.unwrap_or_default();
+        if matches!(self.trip(), Trip::Going(shop) if !self.wanted.contains(&shop)) {
             self.stands = self.position();
             self.at = nearest_end(graph, self.stands).unwrap_or(self.at);
             self.state = State::Idle;
@@ -413,12 +430,16 @@ impl Walker {
 
     /// His trip to a shop comes before any order: he is on the way, or a shop is left to try.
     pub fn shops_first(&self) -> bool {
-        let untried = |tries: &Tries| self.open_shops().any(|(id, _)| !tries.shops.contains(&id));
-        self.trip() == Trip::Going || (!self.has_order && self.tries.as_ref().is_some_and(untried))
+        let untried = |tries: &Tries| {
+            let mut shops = self.open_shops();
+            shops.any(|(id, _)| self.wanted.contains(&id) && !tries.shops.contains(&id))
+        };
+        matches!(self.trip(), Trip::Going(_))
+            || (!self.has_order && self.tries.as_ref().is_some_and(untried))
     }
 
     /// The placed shops outside closed areas, as world fractions.
-    pub fn open_shops(&self) -> impl Iterator<Item = (PlaceId, (f64, f64))> {
+    pub fn open_shops(&self) -> impl Iterator<Item = (EntityId, (f64, f64))> {
         let shops = self.shops.iter().copied();
         shops.filter(|&(_, world)| !self.locks.is_closed_at(world))
     }
@@ -526,16 +547,17 @@ impl Walker {
                     .filter(|&t| !graph.has_cell(t))
                     .collect(),
                 progress_from,
-                is_shop: false,
+                shop: None,
             },
             loader: Box::new(Loader::new(settings, ends)),
             run: Run::default(),
         };
     }
 
-    /// For a queued trip, takes the nearest open shop not tried yet as his goal (`node_at`). The cells around the shop
-    /// must load or fail first: true while he waits for them, with the ones to request added to
-    /// `fetch`. When no shop is left he stays idle, to try them all again after his next goal.
+    /// For a queued trip, takes the nearest open one of the wanted shops not tried yet as his goal
+    /// (`node_at`). The cells around the shop must load or fail first: true while he waits for them,
+    /// with the ones to request added to `fetch`. When no shop is left he stays idle, to try them all
+    /// again after his next goal.
     fn take_shop(
         &mut self,
         graph: &StreetGraph,
@@ -546,7 +568,7 @@ impl Walker {
             return false;
         };
         let mut shops: Vec<_> = self.open_shops().collect();
-        shops.retain(|(id, _)| !tries.shops.contains(id));
+        shops.retain(|(id, _)| self.wanted.contains(id) && !tries.shops.contains(id));
         let away = |world| distance_m(self.stands, world);
         shops.sort_by(|a, b| away(a.1).total_cmp(&away(b.1)));
 
@@ -559,15 +581,15 @@ impl Walker {
             }
             // Whether or not he gets there: reaching a goal clears it.
             tries.shops.push(id);
-            found = node_at(graph, world, &self.locks);
+            found = node_at(graph, world, &self.locks).map(|node| (id, node));
             if found.is_some() {
                 break;
             }
         }
         self.tries = Some(tries);
-        if let Some(node) = found {
+        if let Some((shop, node)) = found {
             self.set_goal(graph, node, 0.0, self.tile_limit);
-            self.head_for_shop();
+            self.head_for_shop(shop);
         }
         waiting
     }
@@ -622,8 +644,8 @@ impl Walker {
                 if walked_m >= path.length_m {
                     self.at = goal.node;
                     self.stands = node_world(goal.node);
-                    if goal.is_shop {
-                        self.arrived = Some(Arrival::Shop);
+                    if let Some(shop) = goal.shop {
+                        self.arrived = Some(Arrival::Shop(shop));
                         self.tries = None;
                     } else {
                         self.arrived = Some(Arrival::Goal);
@@ -843,7 +865,9 @@ pub fn duration_text(seconds: f64) -> String {
 mod tests {
     use super::*;
     use crate::cell::{Cell, Place, Way, node_id};
-    use crate::conditions::{AreaProperties, Condition};
+    use crate::conditions::{self, Condition};
+    use crate::entity::Position;
+    use crate::player::{self, PLAYER};
 
     const CELL: TileId = TileId {
         z: 14,
@@ -949,11 +973,11 @@ mod tests {
             vec![way(RoadClass::Minor, "", street.clone())],
         )]);
         let (first, last) = (street[0], street[street.len() - 1]);
-        let mut properties = AreaProperties::default();
-        let end = properties.area_at(node_world(last)).unwrap();
-        properties.set_conditions(end, vec![Condition::GoalsCompleted(1)]);
-        properties.set_name(properties.area_at(node_world(street[1])).unwrap(), "Нов");
-        let locks = Rc::new(Locks::new(&properties, 0, BTreeSet::new()));
+        let mut world = conditions::areas();
+        let end = world.area_at(node_world(last)).unwrap();
+        world.set_conditions(end, vec![Condition::GoalsCompleted(1)]);
+        world.set_area_name(world.area_at(node_world(street[1])).unwrap(), "Нов");
+        let locks = Rc::new(Locks::new(&world, 0, BTreeSet::new()));
         let closed = street.iter().position(|&n| locks.is_closed(n)).unwrap();
         assert!(closed > 1 && locks.is_closed(last) && locks.any_closed());
         assert_eq!(all_open(&graph, first, &locks), street[..closed]);
@@ -1006,19 +1030,17 @@ mod tests {
             CELL,
             vec![way(RoadClass::Minor, "", street.clone())],
         )]);
-        let mut properties = AreaProperties::default();
-        let end = properties.area_at(node_world(last)).unwrap();
-        properties.set_price(end, 30);
-        properties.set_multiplier(end, 2.0);
-        let locks = Rc::new(Locks::new(&properties, 0, BTreeSet::new()));
+        let mut world = conditions::areas();
+        let end = world.area_at(node_world(last)).unwrap();
+        world.set_price(end, 30);
+        world.set_multiplier(end, 2.0);
+        let locks = Rc::new(Locks::new(&world, 0, BTreeSet::new()));
         let mut walker = Walker::new(first);
         walker.set_locks(&graph, locks.clone());
         assert!(!all_open(&graph, first, &locks).contains(&last));
-        let mut save = crate::save::Save {
-            money: 30,
-            ..Default::default()
-        };
-        assert!(save.buy_area(&locks, end));
+        let player = player::new(30, Vec::new(), Default::default());
+        world.load(vec![(PLAYER, player)]).unwrap();
+        assert!(world.buy_area(&locks, end));
         assert_eq!(all_open(&graph, first, &locks), street);
         walker.update(&graph, all_loaded, 0.0, |_, _| Some(last));
         // With the next goal picked already, `at` is still in the area that pays for this one.
@@ -1320,10 +1342,10 @@ mod tests {
     #[test]
     fn he_never_wanders_into_a_closed_area() {
         let (nodes, graph) = crossing();
-        let mut properties = AreaProperties::default();
-        let area = properties.area_at(node_world(nodes[0])).unwrap();
-        properties.set_conditions(area, vec![Condition::GoalsCompleted(1)]);
-        let locks = Rc::new(Locks::new(&properties, 0, BTreeSet::new()));
+        let mut world = conditions::areas();
+        let area = world.area_at(node_world(nodes[0])).unwrap();
+        world.set_conditions(area, vec![Condition::GoalsCompleted(1)]);
+        let locks = Rc::new(Locks::new(&world, 0, BTreeSet::new()));
         // Whichever of them it closes, an open one never leads to it.
         for start in nodes.into_iter().filter(|&n| !locks.is_closed(n)) {
             let mut walker = Walker::new(start);
@@ -1504,7 +1526,11 @@ mod tests {
             }],
         });
         assert_eq!(
-            goal_text(&graph, goal, &Locks::default()),
+            goal_text(
+                &graph,
+                goal,
+                &Locks::new(&conditions::areas(), 0, BTreeSet::new())
+            ),
             goal_name(GoalKind::In, "Център")
         );
     }
@@ -1660,12 +1686,27 @@ mod tests {
         assert_eq!(time_text(1330.0, SPEED_MPS * 3.0), "1 min");
     }
 
-    fn shops(nodes: &[(u64, NodeId)]) -> Places {
+    fn shops(nodes: &[(u64, NodeId)]) -> World {
         let shop = |&(id, node): &(u64, NodeId)| {
-            let position = Some(world_lat_lon(node_world(node)));
-            (PlaceId(id), crate::places::Place { position })
+            let shop = PlaceKind::Shop.new_entity();
+            (EntityId(id), shop.with(Position::at(node_world(node))))
         };
-        nodes.iter().map(shop).collect()
+        let mut world = World::default();
+        world.load(nodes.iter().map(shop).collect()).unwrap();
+        world
+    }
+
+    /// What `set_shopping` takes for these shops.
+    fn wants<const N: usize>(shops: [u64; N]) -> Option<BTreeSet<EntityId>> {
+        Some(shops.map(EntityId).into())
+    }
+
+    fn going(shop: u64) -> Trip {
+        Trip::Going(EntityId(shop))
+    }
+
+    fn at_shop(shop: u64) -> Arrival {
+        Arrival::Shop(EntityId(shop))
     }
 
     /// Every cell loaded.
@@ -1695,23 +1736,23 @@ mod tests {
         walker.set_shops(&shops(&[(1, e), (2, at(2390, 2050))]), Trip::None);
         walker.update(&graph, all_loaded, 0.0, |_, _| Some(b));
         walker.update(&graph, all_loaded, 0.0, |_, _| None);
-        walker.set_shopping(&graph, true);
-        walker.set_shopping(&graph, true);
+        walker.set_shopping(&graph, wants([1, 2]));
+        walker.set_shopping(&graph, wants([1, 2]));
         // He finishes his walk first.
         assert_eq!((walker.trip(), walker.goal()), (Trip::Queued, Some(b)));
         assert_eq!(walker.kept().trip, Trip::Queued);
         walker.update(&graph, all_loaded, 1000.0, |_, _| panic!("a pick"));
         assert_eq!(walker.arrived, Some(Arrival::Goal));
         // The shop at `d` is nearer than the one at `e`.
-        assert_eq!((walker.trip(), walker.goal()), (Trip::Going, Some(d)));
+        assert_eq!((walker.trip(), walker.goal()), (going(2), Some(d)));
         assert_eq!(walker.goal_name(), Some(&goal_name(GoalKind::At, "Shop")));
-        assert_eq!(walker.kept().trip, Trip::Going);
-        assert_eq!(arrive(&mut walker, &graph, c), (Arrival::Shop, d));
+        assert_eq!(walker.kept().trip, going(2));
+        assert_eq!(arrive(&mut walker, &graph, c), (at_shop(2), d));
         assert_eq!((walker.trip(), walker.goal()), (Trip::None, Some(c)));
 
         // With nothing to get there any more, he only takes the goals he picks.
-        walker.set_shopping(&graph, true);
-        walker.set_shopping(&graph, false);
+        walker.set_shopping(&graph, wants([1]));
+        walker.set_shopping(&graph, None);
         assert_eq!(walker.trip(), Trip::None);
         assert_eq!(arrive(&mut walker, &graph, a), (Arrival::Goal, c));
         assert_eq!(walker.goal(), Some(a));
@@ -1722,7 +1763,37 @@ mod tests {
         for _ in 0..3 {
             there.update(&graph, all_loaded, 0.0, |_, _| None);
         }
-        assert_eq!((there.arrived, there.at), (Some(Arrival::Shop), d));
+        assert_eq!((there.arrived, there.at), (Some(at_shop(1)), d));
+    }
+
+    #[test]
+    fn he_goes_only_to_the_shops_he_wants_one_after_another() {
+        let street: Vec<NodeId> = (0..4).map(|i| at(800 * i, 2000)).collect();
+        let [a, b, c, d] = street[..] else {
+            unreachable!()
+        };
+        let graph = graph_of(vec![(CELL, vec![way(RoadClass::Minor, "", street)])]);
+        let mut walker = Walker::new(a);
+        walker.set_shops(&shops(&[(1, b), (2, c), (3, d)]), Trip::None);
+        walker.set_shopping(&graph, wants([2, 3]));
+        assert_eq!(arrive(&mut walker, &graph, a), (at_shop(2), c));
+        walker.set_shopping(&graph, wants([3]));
+        // Back at the goal he picked on arrival, he sets off again.
+        for _ in 0..2 {
+            walker.update(&graph, all_loaded, 1000.0, |_, _| None);
+        }
+        assert_eq!(walker.trip(), going(3));
+        walker.update(&graph, all_loaded, 0.0, |_, _| None);
+        walker.update(&graph, all_loaded, 5.0, |_, _| None);
+        // What he wants now is at another shop.
+        let stood = walker.position();
+        walker.set_shopping(&graph, wants([1]));
+        assert_eq!((walker.trip(), walker.position()), (Trip::Queued, stood));
+        assert_eq!(arrive(&mut walker, &graph, a), (at_shop(1), b));
+        // No shop sells it.
+        walker.set_shopping(&graph, wants([]));
+        assert_eq!(walker.trip(), Trip::Queued);
+        assert_eq!(arrive(&mut walker, &graph, a).0, Arrival::Goal);
     }
 
     #[test]
@@ -1735,13 +1806,13 @@ mod tests {
             walker.update(&graph, all_loaded, dt, |_, _| None);
         }
         let stood = walker.position();
-        assert!(stood != node_world(a) && walker.trip() == Trip::Going);
-        walker.set_shopping(&graph, false);
+        assert!(stood != node_world(a) && walker.trip() == going(1));
+        walker.set_shopping(&graph, None);
         assert_eq!((walker.trip(), walker.goal()), (Trip::None, None));
         assert_eq!((walker.position(), walker.at), (stood, b));
         // An order's goal is not his trip's, so it stays.
         walker.update(&graph, all_loaded, 0.0, |_, _| Some(a));
-        walker.set_shopping(&graph, false);
+        walker.set_shopping(&graph, None);
         assert_eq!(walker.goal(), Some(a));
         assert_eq!(arrive(&mut walker, &graph, a), (Arrival::Goal, a));
     }
@@ -1759,7 +1830,7 @@ mod tests {
         let nowhere = at(100, 3300);
         let all = [(1, at(100, 2500)), (2, at(1700, 990)), (3, nowhere)];
         walker.set_shops(&shops(&all), Trip::Queued);
-        assert_eq!(arrive(&mut walker, &graph, b), (Arrival::Shop, c));
+        assert_eq!(arrive(&mut walker, &graph, b), (at_shop(2), c));
 
         // With the others only: a normal goal, then the shops again, then a normal goal.
         let mut walker = Walker::new(a);
@@ -1768,7 +1839,7 @@ mod tests {
         for goal in [b, a] {
             assert_eq!(
                 (walker.trip(), walker.goal()),
-                (Trip::Going, Some(at(100, 2500)))
+                (going(1), Some(at(100, 2500)))
             );
             // No route: the rest of the shops, then the pick.
             walker.update(&graph, all_loaded, 0.0, |_, _| Some(goal));
@@ -1783,10 +1854,9 @@ mod tests {
 
         // Without a shop he goes on as always.
         let mut walker = Walker::new(a);
-        walker.set_shops(
-            &Places::from([(PlaceId(1), Default::default())]),
-            Trip::Queued,
-        );
+        let mut world = World::default();
+        world.spawn(PlaceKind::Shop.new_entity());
+        walker.set_shops(&world, Trip::Queued);
         assert_eq!(walker.open_shops().count(), 0);
         walker.update(&graph, all_loaded, 0.0, |_, _| Some(b));
         assert_eq!((walker.trip(), walker.goal()), (Trip::Queued, Some(b)));
@@ -1800,11 +1870,11 @@ mod tests {
             CELL,
             vec![way(RoadClass::Minor, "", street.clone())],
         )]);
-        let mut properties = AreaProperties::default();
-        let end = properties.area_at(node_world(last)).unwrap();
-        properties.set_conditions(end, vec![Condition::GoalsCompleted(1)]);
+        let mut world = conditions::areas();
+        let end = world.area_at(node_world(last)).unwrap();
+        world.set_conditions(end, vec![Condition::GoalsCompleted(1)]);
         let mut walker = Walker::new(first);
-        walker.set_locks(&graph, Rc::new(Locks::new(&properties, 0, BTreeSet::new())));
+        walker.set_locks(&graph, Rc::new(Locks::new(&world, 0, BTreeSet::new())));
         walker.set_shops(&shops(&[(1, last)]), Trip::Queued);
         assert_eq!(walker.open_shops().count(), 0);
         assert_eq!(
@@ -1818,7 +1888,7 @@ mod tests {
         assert_eq!(walker.trip(), Trip::Queued, "the order comes first");
         walker.has_order = false;
         walker.update(&graph, all_loaded, 0.0, |_, _| panic!("a pick"));
-        assert_eq!((walker.trip(), walker.goal()), (Trip::Going, Some(last)));
+        assert_eq!((walker.trip(), walker.goal()), (going(1), Some(last)));
     }
 
     #[test]
@@ -1868,7 +1938,7 @@ mod tests {
             assert!(fetch.is_empty(), "{fetch:?}");
             // With the cell failed, the street up to its border is still in reach of the shop.
             let goal = if reached { b } else { cut };
-            assert_eq!((walker.trip(), walker.goal()), (Trip::Going, Some(goal)));
+            assert_eq!((walker.trip(), walker.goal()), (going(1), Some(goal)));
         }
     }
 
@@ -1895,12 +1965,17 @@ mod tests {
             walker
         };
         let kept = walker.kept();
-        assert_eq!((kept.trip, kept.goal), (Trip::Going, Some(b)));
+        assert_eq!((kept.trip, kept.goal), (going(1), Some(b)));
         let mut resumed = reload(kept, Some(b));
-        assert_eq!((resumed.trip(), resumed.goal()), (Trip::Going, Some(b)));
+        assert_eq!((resumed.trip(), resumed.goal()), (going(1), Some(b)));
         assert_eq!(resumed.goal_name(), Some(&goal_name(GoalKind::At, "Shop")));
         assert_eq!(resumed.progress(), walker.progress());
-        assert_eq!(arrive(&mut resumed, &graph, a), (Arrival::Shop, b));
+        assert_eq!(arrive(&mut resumed, &graph, a), (at_shop(1), b));
+
+        // The shop is gone.
+        let mut gone = Walker::resume(&graph, walker.position(), Some(b), 0.5).unwrap();
+        gone.set_shops(&World::default(), walker.trip());
+        assert_eq!((gone.trip(), gone.goal()), (Trip::Queued, None));
 
         // His goal is gone, or has no route any more: the trip is queued again.
         assert_eq!(reload(walker.kept(), None).trip(), Trip::Queued);
@@ -1908,6 +1983,6 @@ mod tests {
         resumed.update(&graph, all_loaded, 0.0, |_, _| {
             panic!("the shop comes first")
         });
-        assert_eq!((resumed.trip(), resumed.goal()), (Trip::Going, Some(a)));
+        assert_eq!((resumed.trip(), resumed.goal()), (going(1), Some(a)));
     }
 }

@@ -331,9 +331,9 @@ mod tests {
     fn every_closed_area_has_a_mark_at_every_zoom() {
         let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("assets/data/areas/properties.json");
-        let properties = conditions::load(&file).unwrap();
-        let locks = Locks::new(&properties, 0, BTreeSet::new());
-        let mut signs = Signs::new(&properties, &locks, &noto_measure);
+        let world = conditions::load(&file).unwrap();
+        let locks = Locks::new(&world, 0, BTreeSet::new());
+        let mut signs = Signs::new(&world, &locks, &noto_measure);
         let closed: BTreeSet<usize> = locks.closed_areas().into_iter().collect();
         assert_eq!(closed.len(), 311);
         let centre = osm_walker::world_fraction(42.7, 23.32);

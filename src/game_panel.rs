@@ -8,6 +8,7 @@
 //! names). The settings are saved to `settings.json` in the working directory whenever they change.
 
 use macroquad::prelude::*;
+use osm_walker::entity::World;
 use osm_walker::orders::{Orders, Stage};
 use osm_walker::style::{self, hex, rgba};
 use osm_walker::walker::{GoalName, Trip, Walker, distance_text, time_text};
@@ -153,7 +154,11 @@ pub struct PanelText {
     pub way: Way,
 }
 
-pub fn text(walker: &Walker, orders: &Orders, has_restaurant: bool) -> PanelText {
+pub fn text(
+    walker: &Walker,
+    (orders, world): (&Orders, &World),
+    has_restaurant: bool,
+) -> PanelText {
     let doing = |goal: &str, what, left: f64, way| PanelText {
         word: "",
         goal: Ok(goal.to_string()),
@@ -172,7 +177,7 @@ pub fn text(walker: &Walker, orders: &Orders, has_restaurant: bool) -> PanelText
         way,
     };
     let order = |before| {
-        let node = orders.target().expect("he is on the way");
+        let node = orders.target(world).expect("he is on the way");
         route(
             orders.name(node),
             Way::Order(before + walker.progress() / 2.0),
@@ -191,7 +196,7 @@ pub fn text(walker: &Walker, orders: &Orders, has_restaurant: bool) -> PanelText
                 },
             }
         }
-        _ if walker.trip() == Trip::Going => {
+        _ if matches!(walker.trip(), Trip::Going(_)) => {
             route(walker.goal_name(), Way::Shop(walker.progress()))
         }
         Stage::Waiting { .. } => PanelText {
@@ -814,10 +819,10 @@ mod tests {
     use super::*;
     use crate::ui::{corners, tests::noto_measure};
     use osm_walker::cell::{Cell, RoadClass, Way as Street, node_id};
+    use osm_walker::entity::{EntityId, World};
     use osm_walker::graph::{StreetGraph, distance_m, node_world};
-    use osm_walker::orders::Order;
+    use osm_walker::orders::Draft;
     use osm_walker::pathfind::CellState;
-    use osm_walker::places::{PlaceId, Places};
 
     fn settings(show_path: bool, camera: Camera) -> Settings {
         Settings { show_path, camera }
@@ -1287,26 +1292,30 @@ mod tests {
             ways: vec![way("бул. Витоша", vec![a, b]), way("", vec![b, c])],
         });
         let state = |_| CellState::InGraph;
-        let order = Order {
-            restaurant: PlaceId(1),
+        let mut world = World::default();
+        let order = Draft {
+            restaurant: EntityId(1),
             pickup: b,
             client: c,
             paid_m: 800.0,
             to_pickup_m: 1700.0,
         };
-        let shown = |stage: Stage, walker: &Walker| {
+        let order = order.spawn(&mut world);
+        let mut shown = |stage: Stage, walker: &Walker| {
             let mut orders = Orders::new(Some(stage), || 0);
-            let world = (&graph, walker, &Places::new());
-            orders.step(world, state, 0.0, |_| 1);
-            text(walker, &orders, true)
+            orders.step((&graph, walker, &mut world), state, 0.0, |_, _| 1);
+            text(walker, (&orders, &world), true)
         };
         let mut walker = Walker::new(a);
-        let waits = Orders::new(None, || 0);
-        assert_eq!(text(&walker, &waits, true), waiting());
-        assert_eq!(text(&walker, &waits, false).goal, Err(NO_RESTAURANTS));
+        let (waits, nothing) = (Orders::new(None, || 0), World::default());
+        assert_eq!(text(&walker, (&waits, &nothing), true), waiting());
+        assert_eq!(
+            text(&walker, (&waits, &nothing), false).goal,
+            Err(NO_RESTAURANTS)
+        );
 
         let choosing = Stage::Choosing {
-            offers: vec![order.clone(); 3],
+            offers: vec![order; 3],
             left: Some(7.4),
         };
         let t = shown(choosing, &walker);
@@ -1314,7 +1323,7 @@ mod tests {
         assert_eq!((t.goal, t.figures), (Ok("Pick an order".to_string()), left));
         assert_eq!(t.way, Way::Pick(Some(7.4)));
         let untimed = Stage::Choosing {
-            offers: vec![order.clone(); 3],
+            offers: vec![order; 3],
             left: None,
         };
         let t = shown(untimed, &walker);
@@ -1327,14 +1336,14 @@ mod tests {
             way: Way::Order(0.0),
         };
         walker.update(&graph, state, 0.0, |_, _| Some(b));
-        assert_eq!(shown(Stage::Fetching(order.clone()), &walker), want);
+        assert_eq!(shown(Stage::Fetching(order), &walker), want);
         walker.update(&graph, state, 0.0, |_, _| None);
         let m = distance_m(node_world(a), node_world(b));
         want.figures = Figures::Route(distance_text(m), " · 4 min".to_string());
-        assert_eq!(shown(Stage::Fetching(order.clone()), &walker), want);
+        assert_eq!(shown(Stage::Fetching(order), &walker), want);
 
         let cooking = Stage::Cooking {
-            order: order.clone(),
+            order,
             left: 12.0,
             of: 20.0,
         };

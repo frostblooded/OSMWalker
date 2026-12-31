@@ -14,9 +14,10 @@ use serde_json::{Value, json};
 use crate::TileId;
 use crate::cell::NodeId;
 use crate::conditions::Locks;
+use crate::entity::{Client, Entity, EntityId, Handle, World};
 use crate::graph::{StreetGraph, distance_m, node_world};
 use crate::pathfind::{CellState, Loader, PathSettings, Run, Step, TILE_LIMIT};
-use crate::places::{PlaceId, Places};
+use crate::places::PlaceKind;
 use crate::route::{Path, Stop, snap_cells};
 use crate::walker::{
     GoalName, NAME_RADIUS_M, SNAP_M, Search, Walker, cells_load, filter, goal_text, node_at,
@@ -40,12 +41,13 @@ const SEARCH_NODES: usize = 2000;
 /// Clients with no route from a restaurant before it is given up.
 const MAX_MISSES: usize = 5;
 
+/// What there is to deliver, which makes its entity an order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Order {
-    pub restaurant: PlaceId,
-    /// The node he picks it up at, and the client's.
+    pub restaurant: Handle,
+    /// The node he picks it up at.
     pub pickup: NodeId,
-    pub client: NodeId,
+    pub client: Handle<Client>,
     /// The way from the restaurant to the client, which he is paid for.
     pub paid_m: f64,
     /// The way to the restaurant from where he was when it was offered.
@@ -57,6 +59,56 @@ impl Order {
     pub fn seconds(&self, speed_mps: f64) -> f64 {
         (self.to_pickup_m + self.paid_m) / speed_mps + (COOK_S.0 + COOK_S.1) / 2.0
     }
+
+    /// The client's node.
+    pub fn to(&self, world: &World) -> NodeId {
+        self.client.get(world).expect(LOADED).0
+    }
+}
+
+/// An order and its client are loaded from the offer to the delivery.
+const LOADED: &str = "only `remove` unloads them";
+
+/// The order's component.
+pub fn get(world: &World, order: Handle<Order>) -> &Order {
+    order.get(world).expect(LOADED)
+}
+
+/// An order that has no entity yet.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Draft {
+    pub restaurant: EntityId,
+    pub pickup: NodeId,
+    pub client: NodeId,
+    pub paid_m: f64,
+    pub to_pickup_m: f64,
+}
+
+impl Draft {
+    /// Makes the entities of the order and its client.
+    pub fn spawn(self, world: &mut World) -> Handle<Order> {
+        let client = world.spawn(Entity::default().with(Client(self.client)));
+        Handle::to(world.spawn(Entity::default().with(Order {
+            restaurant: Handle::to(self.restaurant),
+            pickup: self.pickup,
+            client: Handle::to(client),
+            paid_m: self.paid_m,
+            to_pickup_m: self.to_pickup_m,
+        })))
+    }
+}
+
+/// An order that is over, and its client, are gone.
+fn remove(world: &mut World, order: Handle<Order>) {
+    world.remove(get(world, order).client.id());
+    world.remove(order.id());
+}
+
+/// What he has just delivered.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Delivered {
+    pub client: NodeId,
+    pub paid_m: f64,
 }
 
 /// What a save keeps. The times left are in seconds.
@@ -67,19 +119,19 @@ pub enum Stage {
         left: f64,
     },
     Choosing {
-        offers: Vec<Order>,
+        offers: Vec<Handle<Order>>,
         /// None once he has pointed at one: then none is taken for him.
         left: Option<f64>,
     },
     /// On the way to the restaurant.
-    Fetching(Order),
+    Fetching(Handle<Order>),
     /// At the restaurant, where it takes `of` seconds in all.
     Cooking {
-        order: Order,
+        order: Handle<Order>,
         left: f64,
         of: f64,
     },
-    Delivering(Order),
+    Delivering(Handle<Order>),
 }
 
 /// The routes of an offer: him to the restaurant, and from there to the client.
@@ -121,15 +173,15 @@ impl Orders {
     }
 
     /// The order he has taken.
-    pub fn taken(&self) -> Option<&Order> {
+    pub fn taken(&self) -> Option<Handle<Order>> {
         match &self.stage {
             Stage::Waiting { .. } | Stage::Choosing { .. } => None,
-            Stage::Fetching(order) | Stage::Delivering(order) => Some(order),
-            Stage::Cooking { order, .. } => Some(order),
+            Stage::Fetching(order) | Stage::Delivering(order) => Some(*order),
+            Stage::Cooking { order, .. } => Some(*order),
         }
     }
 
-    pub fn offers(&self) -> &[Order] {
+    pub fn offers(&self) -> &[Handle<Order>] {
         match &self.stage {
             Stage::Choosing { offers, .. } => offers,
             _ => &[],
@@ -137,14 +189,22 @@ impl Orders {
     }
 
     /// Where the order he has taken sends him now.
-    pub fn target(&self) -> Option<NodeId> {
-        target(&self.stage)
+    pub fn target(&self, world: &World) -> Option<NodeId> {
+        target(world, &self.stage)
     }
 
     /// The offer that brings the most euros for its time at `speed_mps`, which is the one taken for
     /// him.
-    pub fn best(&self, speed_mps: f64, pay: impl Fn(&Order) -> u64) -> usize {
-        let rate = |order: &Order| pay(order) as f64 / order.seconds(speed_mps);
+    pub fn best(
+        &self,
+        world: &World,
+        speed_mps: f64,
+        pay: impl Fn(&World, &Order) -> u64,
+    ) -> usize {
+        let rate = |&order: &Handle<Order>| {
+            let order = get(world, order);
+            pay(world, order) as f64 / order.seconds(speed_mps)
+        };
         let rates: Vec<f64> = self.offers().iter().map(rate).collect();
         // The first of equal ones.
         (0..rates.len())
@@ -161,9 +221,11 @@ impl Orders {
     }
 
     /// He takes offer `index`; the others are gone.
-    pub fn take(&mut self, index: usize) {
+    pub fn take(&mut self, world: &mut World, index: usize) {
         if let Stage::Choosing { offers, .. } = &mut self.stage {
-            self.stage = Stage::Fetching(offers.swap_remove(index));
+            let taken = offers.swap_remove(index);
+            offers.drain(..).for_each(|order| remove(world, order));
+            self.stage = Stage::Fetching(taken);
             self.routes.clear();
         }
     }
@@ -187,10 +249,10 @@ impl Orders {
     /// `state` gives any z14 tile's state. Returns the tiles to request now.
     pub fn step(
         &mut self,
-        (graph, walker, restaurants): (&StreetGraph, &Walker, &Places),
+        (graph, walker, world): (&StreetGraph, &Walker, &mut World),
         state: impl Fn(TileId) -> CellState,
         dt: f64,
-        pay: impl Fn(&Order) -> u64,
+        pay: impl Fn(&World, &Order) -> u64,
     ) -> Vec<TileId> {
         let mut fetch = Vec::new();
         match &mut self.stage {
@@ -201,12 +263,9 @@ impl Orders {
                     return fetch;
                 }
                 *left = (*left - dt).max(0.0);
-                let ready = self.scout.step(
-                    (graph, walker, restaurants),
-                    &state,
-                    self.random,
-                    &mut fetch,
-                );
+                let ready =
+                    self.scout
+                        .step((graph, walker, world), &state, self.random, &mut fetch);
                 if *left == 0.0 && self.scout.stuck {
                     // Tiles that failed may load now.
                     self.scout = Scout::default();
@@ -216,7 +275,8 @@ impl Orders {
                     && self.scout.measure((graph, walker), &state, &mut fetch)
                 {
                     let found = std::mem::take(&mut self.scout).found.into_iter();
-                    let (offers, routes) = found.map(|found| (found.order, found.routes)).unzip();
+                    let found = found.map(|found| (found.order.spawn(world), found.routes));
+                    let (offers, routes) = found.unzip();
                     self.routes = routes;
                     let left = Some(CHOOSE_S);
                     self.stage = Stage::Choosing { offers, left };
@@ -227,23 +287,24 @@ impl Orders {
             } => {
                 *left -= dt;
                 if *left <= 0.0 {
-                    self.take(self.best(walker.speed_mps, pay));
+                    let best = self.best(world, walker.speed_mps, pay);
+                    self.take(world, best);
                 }
             }
             Stage::Cooking { order, left, .. } => {
                 *left -= dt;
                 if *left <= 0.0 {
-                    self.stage = Stage::Delivering(order.clone());
+                    self.stage = Stage::Delivering(*order);
                 }
             }
             Stage::Choosing { left: None, .. } | Stage::Fetching(_) | Stage::Delivering(_) => {}
         }
-        self.name_nodes(graph, &walker.locks);
+        self.name_nodes(graph, world, &walker.locks);
         fetch
     }
 
-    fn name_nodes(&mut self, graph: &StreetGraph, locks: &Locks) {
-        let nodes = nodes(&self.stage);
+    fn name_nodes(&mut self, graph: &StreetGraph, world: &World, locks: &Locks) {
+        let nodes = nodes(world, &self.stage);
         self.names.retain(|node, _| nodes.contains(node));
         for node in nodes {
             let old = self.names.get(&node);
@@ -260,14 +321,15 @@ impl Orders {
     }
 
     /// The walker asks for his next goal, standing at node `at`; `goal` is the one he had. Moves on
-    /// to the next stage when he reached the one of his order, and returns the order when he has
-    /// delivered it. One with no route any more is dropped.
+    /// to the next stage when he reached the one of his order, and returns what he has delivered, if
+    /// any. One with no route any more is dropped.
     pub fn next_goal(
         &mut self,
+        world: &mut World,
         at: NodeId,
         goal: Option<NodeId>,
-    ) -> (Option<NodeId>, Option<Order>) {
-        let target = self.target();
+    ) -> (Option<NodeId>, Option<Delivered>) {
+        let target = self.target(world);
         if target.is_none() || goal != target {
             return (target, None);
         }
@@ -275,6 +337,9 @@ impl Orders {
             left: between(self.random, WAIT_S),
         };
         if goal != Some(at) {
+            if let Some(order) = self.taken() {
+                remove(world, order);
+            }
             self.stage = free;
             return (None, None);
         }
@@ -288,7 +353,11 @@ impl Orders {
                 };
                 None
             }
-            Stage::Delivering(order) => Some(order),
+            Stage::Delivering(order) => {
+                let Order { paid_m, .. } = *get(world, order);
+                remove(world, order);
+                Some(Delivered { client: at, paid_m })
+            }
             _ => unreachable!("only these have a target"),
         };
         (None, delivered)
@@ -296,35 +365,34 @@ impl Orders {
 }
 
 /// Where `stage` sends him.
-pub fn target(stage: &Stage) -> Option<NodeId> {
-    match stage {
-        Stage::Fetching(order) => Some(order.pickup),
-        Stage::Delivering(order) => Some(order.client),
+fn target(world: &World, stage: &Stage) -> Option<NodeId> {
+    match *stage {
+        Stage::Fetching(order) => Some(get(world, order).pickup),
+        Stage::Delivering(order) => Some(get(world, order).to(world)),
         _ => None,
     }
 }
 
 /// The nodes of every order in `stage`.
-pub fn nodes(stage: &Stage) -> Vec<NodeId> {
+pub fn nodes(world: &World, stage: &Stage) -> Vec<NodeId> {
     let orders = match stage {
         Stage::Waiting { .. } => &[],
         Stage::Choosing { offers, .. } => offers.as_slice(),
         Stage::Fetching(order) | Stage::Delivering(order) => std::slice::from_ref(order),
         Stage::Cooking { order, .. } => std::slice::from_ref(order),
     };
-    let ends = orders.iter().flat_map(|order| [order.pickup, order.client]);
+    let orders = orders.iter().map(|&order| get(world, order));
+    let ends = orders.flat_map(|order| [order.pickup, order.to(world)]);
     ends.collect()
 }
 
 /// The restaurants outside closed areas, as world fractions.
 pub fn open_restaurants<'a>(
-    restaurants: &'a Places,
+    world: &'a World,
     locks: &'a Locks,
-) -> impl Iterator<Item = (PlaceId, (f64, f64))> + 'a {
-    let placed = restaurants
-        .iter()
-        .filter_map(|(&id, place)| Some((id, place.world()?)));
-    placed.filter(|&(_, world)| !locks.is_closed_at(world))
+) -> impl Iterator<Item = (EntityId, (f64, f64))> + 'a {
+    let placed = PlaceKind::Restaurant.placed(world);
+    placed.filter(|&(_, at)| !locks.is_closed_at(at))
 }
 
 /// Makes up the next offers over many frames, as it may have to load tiles.
@@ -339,13 +407,13 @@ struct Scout {
     /// The tiles requested to find the streets near a restaurant.
     asked: HashSet<TileId>,
     /// The restaurants with no way there, or with no client to go to.
-    useless: HashSet<PlaceId>,
+    useless: HashSet<EntityId>,
     /// No open restaurant is left to try.
     stuck: bool,
 }
 
 struct Found {
-    order: Order,
+    order: Draft,
     routes: Routes,
     /// Where the first of `routes` starts.
     from: (f64, f64),
@@ -353,7 +421,7 @@ struct Found {
 
 /// One offer in the making.
 struct Task {
-    restaurant: (PlaceId, (f64, f64)),
+    restaurant: (EntityId, (f64, f64)),
     /// Its node and the route there, once found.
     pickup: Option<(NodeId, Path)>,
     /// The nodes a client may live at, once found.
@@ -368,7 +436,7 @@ struct Task {
 /// What a step of a `Task` came to.
 enum Tried {
     Busy,
-    Found(Order, Routes),
+    Found(Draft, Routes),
     Useless,
 }
 
@@ -389,7 +457,7 @@ impl Scout {
     /// True once all offers are found.
     fn step(
         &mut self,
-        (graph, walker, restaurants): (&StreetGraph, &Walker, &Places),
+        (graph, walker, world): (&StreetGraph, &Walker, &World),
         state: &impl Fn(TileId) -> CellState,
         random: fn() -> u32,
         fetch: &mut Vec<TileId>,
@@ -399,7 +467,7 @@ impl Scout {
             return true;
         }
         let Some(task) = &mut self.task else {
-            let mut near: Vec<_> = open_restaurants(restaurants, &walker.locks).collect();
+            let mut near: Vec<_> = open_restaurants(world, &walker.locks).collect();
             if near.iter().all(|(id, _)| self.useless.contains(id)) {
                 self.stuck = true;
                 return false;
@@ -495,7 +563,7 @@ impl Task {
             self.leg = None;
             match (&mut self.pickup, path) {
                 (Some((pickup, way)), Some(path)) => {
-                    let order = Order {
+                    let order = Draft {
                         restaurant: self.restaurant.0,
                         pickup: *pickup,
                         client: self.client,
@@ -544,19 +612,19 @@ impl Task {
     }
 }
 
-pub fn stage_json(stage: &Stage) -> Value {
-    let order = |order: &Order| {
+pub fn stage_json(world: &World, stage: &Stage) -> Value {
+    let order = |&order: &Handle<Order>| {
         let Order {
             restaurant,
             pickup,
-            client,
+            client: _,
             paid_m,
             to_pickup_m,
-        } = order;
+        } = get(world, order);
         json!({
-            "restaurant": restaurant.0,
+            "restaurant": restaurant.id().0,
             "pickup": pickup,
-            "client": client,
+            "client": get(world, order).to(world),
             "paid_m": paid_m,
             "to_pickup_m": to_pickup_m,
         })
@@ -577,13 +645,14 @@ pub fn stage_json(stage: &Stage) -> Value {
     }
 }
 
-/// None when anything in it is missing or can't be.
-pub fn parse_stage(json: &Value) -> Option<Stage> {
+/// Makes the entities of its orders in `world`. None, with none made, when anything in it is missing or
+/// can't be.
+pub fn parse_stage(json: &Value, world: &mut World) -> Option<Stage> {
     let number = |json: &Value| json.as_f64().filter(|n| (0.0..1e7).contains(n));
     let seconds = |key: &str, most| number(&json[key]).filter(|&s| s <= most);
     let order = |json: &Value| {
-        Some(Order {
-            restaurant: PlaceId(json["restaurant"].as_u64()?),
+        Some(Draft {
+            restaurant: EntityId(json["restaurant"].as_u64()?),
             pickup: parse_node(&json["pickup"])?,
             client: parse_node(&json["client"])?,
             paid_m: number(&json["paid_m"])?,
@@ -596,25 +665,31 @@ pub fn parse_stage(json: &Value) -> Option<Stage> {
         },
         "choosing" => {
             let offers = json["offers"].as_array()?.iter().map(order);
-            let offers: Vec<Order> = offers.collect::<Option<_>>()?;
+            let offers: Vec<Draft> = offers.collect::<Option<_>>()?;
+            let left = match json.get("left")? {
+                Value::Null => None,
+                _ => Some(seconds("left", CHOOSE_S)?),
+            };
+            if offers.len() != OFFERS {
+                return None;
+            }
+            let offers = offers.into_iter().map(|offer| offer.spawn(world));
             Stage::Choosing {
-                offers: Some(offers).filter(|offers| offers.len() == OFFERS)?,
-                left: match json.get("left")? {
-                    Value::Null => None,
-                    _ => Some(seconds("left", CHOOSE_S)?),
-                },
+                offers: offers.collect(),
+                left,
             }
         }
-        "fetching" => Stage::Fetching(order(&json["order"])?),
+        "fetching" => Stage::Fetching(order(&json["order"])?.spawn(world)),
         "cooking" => {
             let of = seconds("of", COOK_S.1)?;
+            let (order, left) = (order(&json["order"])?, seconds("left", of)?);
             Stage::Cooking {
-                order: order(&json["order"])?,
-                left: seconds("left", of)?,
+                order: order.spawn(world),
+                left,
                 of,
             }
         }
-        "delivering" => Stage::Delivering(order(&json["order"])?),
+        "delivering" => Stage::Delivering(order(&json["order"])?.spawn(world)),
         _ => return None,
     })
 }
@@ -635,10 +710,9 @@ mod tests {
 
     use super::*;
     use crate::cell::{Cell, RoadClass, Way, node_id};
-    use crate::conditions::{AreaProperties, Condition};
-    use crate::places::Place;
+    use crate::conditions::{self, Condition};
+    use crate::entity::Position;
     use crate::walker::{Arrival, SPEED_MPS, State};
-    use crate::world_lat_lon;
 
     const CELL: TileId = TileId {
         z: 14,
@@ -680,11 +754,13 @@ mod tests {
         graph
     }
 
-    fn restaurants(nodes: &[NodeId]) -> Places {
-        let place = |&node: &NodeId| Place {
-            position: Some(world_lat_lon(node_world(node))),
-        };
-        (0..).map(PlaceId).zip(nodes.iter().map(place)).collect()
+    fn restaurants(nodes: &[NodeId]) -> World {
+        let mut world = World::default();
+        for &node in nodes {
+            let at = Position::at(node_world(node));
+            world.spawn(PlaceKind::Restaurant.new_entity().with(at));
+        }
+        world
     }
 
     /// Every cell loaded.
@@ -692,7 +768,7 @@ mod tests {
         CellState::InGraph
     }
 
-    fn pay(order: &Order) -> u64 {
+    fn pay(_: &World, order: &Order) -> u64 {
         order.paid_m as u64
     }
 
@@ -700,29 +776,29 @@ mod tests {
         graph: StreetGraph,
         walker: Walker,
         orders: Orders,
-        restaurants: Places,
-        delivered: Vec<Order>,
+        world: World,
+        delivered: Vec<Delivered>,
     }
 
     impl Game {
-        fn new(restaurants: Places) -> Self {
+        fn new(world: World) -> Self {
             Game {
                 graph: street(),
                 walker: Walker::new(at(5)),
                 orders: Orders::new(None, random),
-                restaurants,
+                world,
                 delivered: Vec::new(),
             }
         }
 
         fn frame(&mut self, dt: f64) {
             self.walker.has_order = self.orders.has_any();
-            let world = (&self.graph, &self.walker, &self.restaurants);
+            let world = (&self.graph, &self.walker, &mut self.world);
             self.orders.step(world, loaded, dt, pay);
             self.walker.wanders = self.orders.wanders();
             let goal = self.walker.goal();
             self.walker.update(&self.graph, loaded, dt, |_, at| {
-                let (next, delivered) = self.orders.next_goal(at, goal);
+                let (next, delivered) = self.orders.next_goal(&mut self.world, at, goal);
                 self.delivered.extend(delivered);
                 next
             });
@@ -738,24 +814,33 @@ mod tests {
             }
             panic!("still {:?}", self.orders.stage);
         }
+
+        fn offers(&self) -> Vec<Order> {
+            let offers = self.orders.offers().iter();
+            offers
+                .map(|&order| get(&self.world, order).clone())
+                .collect()
+        }
     }
 
     #[test]
     fn the_best_order_counts_how_fast_he_walks() {
-        let order = |m, client| Order {
-            restaurant: PlaceId(0),
+        let order = |m, client| Draft {
+            restaurant: EntityId(0),
             pickup: at(10),
             client: at(client),
             paid_m: m,
             to_pickup_m: 0.0,
         };
-        let offers = vec![order(200.0, 12), order(3000.0, 20)];
+        let mut world = World::default();
+        let offers = [order(200.0, 12), order(3000.0, 20)];
+        let offers = offers.map(|order| order.spawn(&mut world)).into();
         let stage = Stage::Choosing { offers, left: None };
         let orders = Orders::new(Some(stage), random);
-        let pay = |order: &Order| if order.paid_m > 1000.0 { 40 } else { 5 };
+        let pay = |_: &World, order: &Order| if order.paid_m > 1000.0 { 40 } else { 5 };
         // 40 in 444 s against 5 in 44 s, then 40 in 58 s against 5 in 18 s.
-        assert_eq!(orders.best(SPEED_MPS, pay), 0);
-        assert_eq!(orders.best(SPEED_MPS * 10.0, pay), 1);
+        assert_eq!(orders.best(&world, SPEED_MPS, pay), 0);
+        assert_eq!(orders.best(&world, SPEED_MPS * 10.0, pay), 1);
     }
 
     #[test]
@@ -767,27 +852,39 @@ mod tests {
             assert_ne!(game.walker.position(), from, "he wandered");
             let stands = game.walker.position();
             assert!((9.9..61.0).contains(&waited), "{waited} s");
-            let offers = game.orders.offers().to_vec();
+            let offers = game.offers();
             assert_eq!((offers.len(), game.orders.routes.len()), (OFFERS, OFFERS));
             for (order, [to, on]) in offers.iter().zip(&game.orders.routes) {
+                let client = order.to(&game.world);
                 // Along this street the way is the distance.
                 let far = |a, b| distance_m(node_world(a), node_world(b));
-                assert!((order.paid_m - far(order.pickup, order.client)).abs() < 0.1);
+                assert!((order.paid_m - far(order.pickup, client)).abs() < 0.1);
                 let to_pickup = distance_m(game.walker.position(), node_world(order.pickup));
                 assert!((order.to_pickup_m - to_pickup).abs() < 0.1);
-                assert!(CLIENT_M.contains(&far(order.pickup, order.client)));
+                assert!(CLIENT_M.contains(&far(order.pickup, client)));
                 assert_eq!(on.first(), Some(&node_world(order.pickup)));
-                assert_eq!(on.last(), Some(&node_world(order.client)));
+                assert_eq!(on.last(), Some(&node_world(client)));
                 assert_eq!(to.last(), Some(&node_world(order.pickup)));
-                assert_eq!(game.orders.name(order.client).unwrap().name, "ул. А");
+                assert_eq!(game.orders.name(client).unwrap().name, "ул. А");
             }
-            let rate = |order: &Order| pay(order) as f64 / order.seconds(SPEED_MPS);
-            let best = offers.iter().map(rate).fold(0.0, f64::max);
+            let rate = |game: &Game, order: &Order| {
+                pay(&game.world, order) as f64 / order.seconds(SPEED_MPS)
+            };
+            let best = offers
+                .iter()
+                .map(|order| rate(&game, order))
+                .fold(0.0, f64::max);
             let chose = game.until(0.1, |game| game.orders.taken().is_some());
             assert!((chose - CHOOSE_S).abs() < 0.2, "{chose} s");
-            let taken = game.orders.taken().unwrap().clone();
+            let taken = get(&game.world, game.orders.taken().unwrap()).clone();
+            let client = taken.to(&game.world);
+            assert_eq!(
+                game.world.having::<Order>().count(),
+                1,
+                "the others are gone"
+            );
             assert_eq!(game.walker.position(), stands, "he waits for the pick");
-            assert_eq!(rate(&taken), best);
+            assert_eq!(rate(&game, &taken), best);
 
             let is_cooking = |game: &Game| matches!(game.orders.stage, Stage::Cooking { .. });
             game.until(0.1, is_cooking);
@@ -800,10 +897,16 @@ mod tests {
                 (cooked - of).abs() < 0.2 && of <= 30.0,
                 "{cooked} of {of} s"
             );
-            assert_eq!(game.orders.target(), Some(taken.client));
+            assert_eq!(game.orders.target(&game.world), Some(client));
             game.until(0.1, |game| !game.delivered.is_empty());
-            assert_eq!(game.walker.position(), node_world(taken.client));
-            assert_eq!(std::mem::take(&mut game.delivered), [taken]);
+            assert_eq!(game.walker.position(), node_world(client));
+            let Order { paid_m, .. } = taken;
+            assert_eq!(
+                std::mem::take(&mut game.delivered),
+                [Delivered { client, paid_m }]
+            );
+            let left = game.world.having::<Order>().count() + game.world.having::<Client>().count();
+            assert_eq!(left, 0);
             assert!(matches!(game.orders.stage, Stage::Waiting { .. }));
             assert!(matches!(game.walker.state, State::Idle));
         }
@@ -824,28 +927,40 @@ mod tests {
                 game.frame(1.0);
             }
             assert_eq!(game.orders.offers().len(), OFFERS);
-            game.orders.take(1);
+            game.orders.take(&mut game.world, 1);
             game.until(1.0, |game| game.orders.taken().is_none());
         }
+    }
+
+    /// Shops at the nodes, and their IDs, as the walker takes them.
+    fn shops(nodes: &[NodeId]) -> (World, BTreeSet<EntityId>) {
+        let mut world = World::default();
+        let ids = nodes.iter().map(|&node| {
+            let at = Position::at(node_world(node));
+            world.spawn(PlaceKind::Shop.new_entity().with(at))
+        });
+        let ids = ids.collect();
+        (world, ids)
     }
 
     #[test]
     fn no_orders_come_on_a_trip_to_a_shop() {
         let mut game = Game::new(restaurants(&[at(10)]));
-        let shops = restaurants(&[at(39)]);
+        let (shops, wanted) = shops(&[at(39)]);
         game.walker.set_shops(&shops, Default::default());
         game.walker.speed_mps = 1.0;
         for _ in 0..5 {
             game.frame(1.0);
         }
         // The way there takes far longer than any wait.
-        game.walker.set_shopping(&game.graph, true);
+        game.walker.set_shopping(&game.graph, Some(wanted.clone()));
         let walked = game.until(1.0, |game| {
             assert!(matches!(game.orders.stage, Stage::Waiting { .. }));
-            game.walker.arrived == Some(Arrival::Shop)
+            matches!(game.walker.arrived, Some(Arrival::Shop(_)))
         });
         assert!(walked > WAIT_S.1 + CHOOSE_S, "{walked} s");
-        // The wait starts there.
+        // The wait starts there, with the cart empty.
+        game.walker.set_shopping(&game.graph, None);
         let waited = game.until(0.1, |game| !game.orders.offers().is_empty());
         assert!((9.8..61.0).contains(&waited), "{waited} s");
 
@@ -853,20 +968,21 @@ mod tests {
         game.orders = Orders::new(None, random);
         game.walker = Walker::new(at(5));
         game.walker.set_shops(&shops, Default::default());
-        game.walker.set_shopping(&game.graph, true);
+        game.walker.set_shopping(&game.graph, Some(wanted.clone()));
         game.frame(0.1);
         assert_eq!(game.walker.goal(), Some(at(39)));
-        game.walker.set_shopping(&game.graph, false);
+        game.walker.set_shopping(&game.graph, None);
         game.until(1.0, |game| !game.orders.offers().is_empty());
     }
 
     #[test]
     fn orders_come_while_no_shop_can_be_reached() {
         let cut_off = node_id(9253 * 4096 + 2000, 6039 * 4096 + 3750);
-        for shops in [restaurants(&[]), restaurants(&[cut_off])] {
+        for nodes in [&[][..], &[cut_off]] {
+            let (shops, wanted) = shops(nodes);
             let mut game = Game::new(restaurants(&[at(10)]));
             game.walker.set_shops(&shops, Default::default());
-            game.walker.set_shopping(&game.graph, true);
+            game.walker.set_shopping(&game.graph, Some(wanted.clone()));
             game.until(1.0, |game| !game.orders.offers().is_empty());
         }
     }
@@ -874,15 +990,15 @@ mod tests {
     #[test]
     fn a_trip_to_a_shop_waits_for_the_orders_that_have_come() {
         let mut game = Game::new(restaurants(&[at(10)]));
-        game.walker
-            .set_shops(&restaurants(&[at(39)]), Default::default());
+        let (shops, wanted) = shops(&[at(39)]);
+        game.walker.set_shops(&shops, Default::default());
         game.until(1.0, |game| !game.orders.offers().is_empty());
-        let picked = game.orders.offers()[2].clone();
-        game.walker.set_shopping(&game.graph, true);
+        let picked = game.orders.offers()[2];
+        game.walker.set_shopping(&game.graph, Some(wanted));
         game.frame(0.1);
         assert_eq!(game.walker.goal(), None);
-        game.orders.take(2);
-        assert_eq!(game.orders.taken(), Some(&picked));
+        game.orders.take(&mut game.world, 2);
+        assert_eq!(game.orders.taken(), Some(picked));
         game.until(1.0, |game| {
             assert_ne!(game.walker.goal(), Some(at(39)));
             !game.delivered.is_empty()
@@ -896,24 +1012,20 @@ mod tests {
         let cut_off = node_id(9253 * 4096 + 2000, 6039 * 4096 + 3750);
         let mut game = Game::new(restaurants(&[cut_off, at(20)]));
         game.until(1.0, |game| !game.orders.offers().is_empty());
-        assert!(
-            game.orders
-                .offers()
-                .iter()
-                .all(|order| order.pickup == at(20))
-        );
+        assert!(game.offers().iter().all(|order| order.pickup == at(20)));
 
         // The end of the street is closed: no client lives there and its restaurant has no orders.
-        let mut properties = AreaProperties::default();
-        let end = properties.area_at(node_world(at(39))).unwrap();
-        properties.set_conditions(end, vec![Condition::GoalsCompleted(1)]);
-        let locks = Rc::new(Locks::new(&properties, 0, BTreeSet::new()));
+        let mut world = conditions::areas();
+        let end = world.area_at(node_world(at(39))).unwrap();
+        world.set_conditions(end, vec![Condition::GoalsCompleted(1)]);
+        let locks = Rc::new(Locks::new(&world, 0, BTreeSet::new()));
         let mut game = Game::new(restaurants(&[at(2), at(39)]));
         game.walker.set_locks(&game.graph, locks.clone());
         for _ in 0..10 {
             game.until(1.0, |game| !game.orders.offers().is_empty());
-            for order in game.orders.offers() {
-                assert!(order.pickup == at(2) && !locks.is_closed(order.client));
+            for order in game.offers() {
+                let client = order.to(&game.world);
+                assert!(order.pickup == at(2) && !locks.is_closed(client));
             }
             game.orders = Orders::new(None, random);
         }
@@ -924,7 +1036,7 @@ mod tests {
             game.frame(1.0);
             assert!(matches!(game.orders.stage, Stage::Waiting { .. }));
         }
-        game.restaurants = restaurants(&[at(20)]);
+        game.world = restaurants(&[at(20)]);
         game.until(1.0, |game| !game.orders.offers().is_empty());
     }
 
@@ -932,23 +1044,27 @@ mod tests {
     fn an_order_with_no_route_any_more_is_dropped() {
         let mut game = Game::new(restaurants(&[at(20)]));
         game.until(1.0, |game| !game.orders.offers().is_empty());
-        game.orders.take(0);
-        let Stage::Fetching(order) = &mut game.orders.stage else {
-            unreachable!()
-        };
+        game.orders.take(&mut game.world, 0);
+        let id = game.orders.taken().unwrap().id();
+        let mut order = game.world.get(id).unwrap().get::<Order>().unwrap().clone();
         order.pickup = node_id(9253 * 4096 + 2000, 6039 * 4096 + 3750);
+        game.world.get_mut(id).unwrap().set(order);
         game.until(0.0, |game| game.orders.taken().is_none());
-        assert!(game.delivered.is_empty());
+        assert!(game.delivered.is_empty() && game.world.get(id).is_none());
     }
 
     #[test]
     fn every_stage_survives_a_save() {
-        let order = |i: u64| Order {
-            restaurant: PlaceId(7 + i),
-            pickup: at(3),
-            client: at(9),
-            paid_m: 321.5,
-            to_pickup_m: 0.0,
+        let mut world = World::default();
+        let mut order = |i: u64| {
+            let draft = Draft {
+                restaurant: EntityId(7 + i),
+                pickup: at(3),
+                client: at(9),
+                paid_m: 321.5,
+                to_pickup_m: 0.0,
+            };
+            draft.spawn(&mut world)
         };
         let stages = [
             Stage::Waiting { left: 12.5 },
@@ -969,7 +1085,11 @@ mod tests {
             Stage::Delivering(order(0)),
         ];
         for stage in stages {
-            assert_eq!(parse_stage(&stage_json(&stage)), Some(stage));
+            let json = stage_json(&world, &stage);
+            let mut loaded = World::default();
+            let again = parse_stage(&json, &mut loaded).unwrap();
+            assert_eq!(stage_json(&loaded, &again), json);
+            assert_eq!(nodes(&loaded, &again), nodes(&world, &stage));
         }
         for bad in [
             "null",
@@ -980,11 +1100,9 @@ mod tests {
             r#"{"stage": "delivering", "order": {"restaurant": 1, "pickup": 5}}"#,
             r#"{"stage": "sleeping"}"#,
         ] {
-            assert_eq!(
-                parse_stage(&serde_json::from_str(bad).unwrap()),
-                None,
-                "{bad}"
-            );
+            let (json, mut world) = (serde_json::from_str(bad).unwrap(), World::default());
+            assert_eq!(parse_stage(&json, &mut world), None, "{bad}");
+            assert_eq!(world, World::default(), "{bad}");
         }
     }
 }

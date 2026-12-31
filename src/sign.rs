@@ -6,7 +6,8 @@
 use macroquad::prelude::*;
 use osm_walker::View;
 use osm_walker::areas::AREAS;
-use osm_walker::conditions::{AreaProperties, Condition, Locks};
+use osm_walker::conditions::{Condition, Locks};
+use osm_walker::entity::World;
 use osm_walker::style::{self, hex};
 
 use crate::area_map::{self, Geometry};
@@ -227,21 +228,21 @@ fn needed(conditions: &[Condition], goals: u64) -> Option<u64> {
 
 impl Signs {
     /// For the areas that are closed now: none closes later.
-    pub fn new(properties: &AreaProperties, locks: &Locks, measure: Measure) -> Self {
-        let mut tops = properties.tops();
+    pub fn new(world: &World, locks: &Locks, measure: Measure) -> Self {
+        let mut tops = world.tops();
         tops.retain(|&top| locks.is_top_closed(top));
         let closed = |top: usize| {
-            let own = properties.get(top);
-            let geometry = area_map::geometry(&properties.members(top));
-            let on_sign = Name::new(properties.name(top), measure);
-            let (pays, shut) = (own.multiplier != 1.0, !own.conditions.is_empty());
-            let room = height(on_sign.height(), pays, shut, own.price > 0) + LEGS;
+            let own = world.area(top);
+            let geometry = area_map::geometry(&world.members(top));
+            let on_sign = Name::new(world.area_name(top), measure);
+            let (pays, shut) = (own.multiplier() != 1.0, !own.conditions().is_empty());
+            let room = height(on_sign.height(), pays, shut, own.price() > 0) + LEGS;
             Closed {
                 top,
-                name: properties.name(top).to_string(),
-                conditions: own.conditions.clone(),
-                price: own.price,
-                multiplier: own.multiplier,
+                name: world.area_name(top).to_string(),
+                conditions: own.conditions().to_vec(),
+                price: own.price(),
+                multiplier: own.multiplier(),
                 foot: foot(&geometry, room),
                 geometry,
                 on_sign,
@@ -523,30 +524,32 @@ mod tests {
     use super::*;
     use crate::ui::tests::noto_measure;
     use osm_walker::areas;
+    use osm_walker::conditions;
+    use osm_walker::player::{self, PLAYER};
     use std::collections::BTreeSet;
 
     const SCREEN: (f64, f64) = (800.0, 600.0);
 
-    fn closed(goals: u64, price: u64) -> AreaProperties {
-        let mut properties = AreaProperties::default();
+    fn closed(goals: u64, price: u64) -> World {
+        let mut world = conditions::areas();
         for area in 0..AREAS.len() {
-            properties.set_conditions(area, vec![Condition::GoalsCompleted(goals)]);
-            properties.set_price(area, price);
-            properties.set_multiplier(area, 1.5);
+            world.set_conditions(area, vec![Condition::GoalsCompleted(goals)]);
+            world.set_price(area, price);
+            world.set_multiplier(area, 1.5);
         }
-        properties
+        world
     }
 
     /// Every area closed by `goals` and `price` but one next to `ж.к. Гоце Делчев`, for a player who
     /// has reached 12 goals.
     pub fn all_closed(goals: u64, price: u64) -> (Signs, Locks) {
-        let mut properties = closed(goals, price);
+        let mut world = closed(goals, price);
         let top = areas::index_of("ж.к. Гоце Делчев").unwrap();
         let near = areas::NEIGHBOURS[top].iter().min().unwrap();
-        properties.set_conditions(*near, Vec::new());
-        properties.set_price(*near, 0);
-        let locks = Locks::new(&properties, 12, BTreeSet::new());
-        (Signs::new(&properties, &locks, &noto_measure), locks)
+        world.set_conditions(*near, Vec::new());
+        world.set_price(*near, 0);
+        let locks = Locks::new(&world, 12, BTreeSet::new());
+        (Signs::new(&world, &locks, &noto_measure), locks)
     }
 
     pub fn view(center: (f64, f64), zoom: f64) -> View {
@@ -555,9 +558,9 @@ mod tests {
 
     #[test]
     fn every_area_has_room_for_a_whole_sign_when_zoomed_in() {
-        let properties = closed(25, 99999);
-        let locks = Locks::new(&properties, 0, BTreeSet::new());
-        let signs = Signs::new(&properties, &locks, &noto_measure);
+        let world = closed(25, 99999);
+        let locks = Locks::new(&world, 0, BTreeSet::new());
+        let signs = Signs::new(&world, &locks, &noto_measure);
         assert_eq!(signs.areas.len(), AREAS.len());
         let outside = |a: &&Closed| a.foot == a.geometry.outline.min;
         assert_eq!(signs.areas.iter().filter(outside).count(), 0);
@@ -848,11 +851,10 @@ mod tests {
         let far = areas::NEIGHBOURS[top].iter().copied();
         let far = far.filter(|&area| locks.is_top_closed(area) && !locks.borders_open(area));
         let far = far.min().unwrap();
-        let mut save = osm_walker::save::Save {
-            money: 200,
-            ..Default::default()
-        };
-        assert!(save.buy_area(&locks, top) && save.money == 20);
+        let player = player::new(200, Vec::new(), Default::default());
+        let mut world = World::default();
+        world.load(vec![(PLAYER, player)]).unwrap();
+        assert!(world.buy_area(&locks, top) && world.money() == 20);
         // It was far until he bought the one next to it.
         signs.point(&locks, &here, SCREEN, moved(mouse, far));
         let next = board(&signs, &locks, &here).unwrap();

@@ -2,7 +2,8 @@
 //! one he has taken. The game goes on beside it.
 
 use macroquad::prelude::*;
-use osm_walker::orders::{CHOOSE_S, Order, Orders, Stage};
+use osm_walker::entity::{Handle, World};
+use osm_walker::orders::{self, CHOOSE_S, Order, Orders, Stage};
 use osm_walker::style::{self, hex};
 use osm_walker::walker::{GoalKind, GoalName, Walker, distance_text, duration_text};
 
@@ -121,12 +122,13 @@ pub fn seconds(left: f64) -> String {
 impl View {
     /// `pay` is what an order would bring him now.
     pub fn new(
-        orders: &Orders,
+        (orders, world): (&Orders, &World),
         walker: &Walker,
         has_restaurant: bool,
-        pay: impl Fn(&Order) -> u64,
+        pay: impl Fn(&World, &Order) -> u64,
     ) -> Self {
-        let offer = |order: &Order| {
+        let offer = |&order: &Handle<Order>| {
+            let order = orders::get(world, order);
             let end = |node| {
                 let name = orders.name(node);
                 name.map_or(("", String::new()), |GoalName { kind, name }| {
@@ -134,8 +136,8 @@ impl View {
                 })
             };
             Offer {
-                ends: [end(order.pickup), end(order.client)],
-                pay: pay(order),
+                ends: [end(order.pickup), end(order.to(world))],
+                pay: pay(world, order),
                 distance: distance_text(order.paid_m),
                 time: duration_text(order.seconds(walker.speed_mps)),
             }
@@ -145,7 +147,7 @@ impl View {
             Stage::Waiting { .. } => View::Empty(NO_RESTAURANT),
             Stage::Choosing { offers, left } => View::Offers {
                 offers: offers.iter().map(offer).collect(),
-                best: orders.best(walker.speed_mps, &pay),
+                best: orders.best(world, walker.speed_mps, &pay),
                 left: *left,
             },
             Stage::Fetching(order) => View::Taken(offer(order), "Picking up", None),

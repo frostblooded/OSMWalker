@@ -14,12 +14,13 @@
 use macroquad::prelude::*;
 use osm_walker::TileId;
 use osm_walker::cell::RoadClass;
+use osm_walker::entity::World;
 use osm_walker::graph::StreetGraph;
 use osm_walker::mesh::{BRIDGE, GROUND, GraphFilter, JUNCTION_RADIUS, NODE_RADIUS, TUNNEL};
 use osm_walker::pathfind::{
     CellState, LOADING, Loader, PathSettings, Run, Step, partial, run_pathfind,
 };
-use osm_walker::places::Places;
+use osm_walker::places::PlaceKind;
 use osm_walker::route::Stop;
 use osm_walker::style::{self, hex};
 use serde_json::{Map, Value, json};
@@ -460,11 +461,11 @@ impl DebugUi {
         self.listing = true;
     }
 
-    /// Takes the shops and the restaurants.
-    pub fn count_places(&mut self, places: [&Places; 2]) {
-        self.places = places.map(|places| {
-            let placed = places.values().filter(|p| p.position.is_some()).count();
-            [placed, places.len() - placed]
+    /// Counts the shops and the restaurants.
+    pub fn count_places(&mut self, world: &World) {
+        self.places = PlaceKind::ALL.map(|kind| {
+            let placed = kind.placed(world).count();
+            [placed, kind.all(world).count() - placed]
         });
     }
 
@@ -1045,6 +1046,7 @@ fn areas_page(col: &mut Column, settings: &mut Settings, areas: usize, closed: u
 #[cfg(test)]
 mod tests {
     use super::*;
+    use osm_walker::entity::Position;
     use osm_walker::pathfind::TILE_LIMIT;
     use std::collections::HashMap;
 
@@ -1842,12 +1844,12 @@ mod tests {
 
     #[test]
     fn shops_are_counted_and_shown() {
-        let mut shops = Places::new();
-        let first = osm_walker::places::add(&mut shops);
-        osm_walker::places::add(&mut shops);
-        shops.get_mut(&first).unwrap().place((0.5, 0.4));
+        let mut world = World::default();
+        let placed = PlaceKind::Shop.new_entity().with(Position::at((0.5, 0.4)));
+        world.spawn(placed);
+        world.spawn(PlaceKind::Shop.new_entity());
         let mut ui = open_on(Page::Shops, false);
-        ui.count_places([&shops, &Places::new()]);
+        ui.count_places(&world);
         assert_eq!(ui.places, [[1, 1], [0, 0]]);
         let controls = frame(&mut ui, vec2(-1.0, -1.0), false, 0.0);
         frame(&mut ui, controls[3].center(), true, 0.0);

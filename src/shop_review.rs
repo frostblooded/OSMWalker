@@ -3,12 +3,14 @@
 
 use macroquad::prelude::*;
 use osm_walker::areas;
-use osm_walker::conditions::{AreaProperties, Condition};
+use osm_walker::conditions::{self, Condition};
+use osm_walker::entity::{Entity, EntityId, Handle, Position, Sells, World};
 use osm_walker::graph::StreetGraph;
-use osm_walker::items::{Item, ItemId, Items, Modifier};
-use osm_walker::orders::{Order, Orders, Stage};
-use osm_walker::places::{Place, PlaceId, Places};
-use osm_walker::save::{CartEntry, Save};
+use osm_walker::items::{self, Modifier};
+use osm_walker::orders::{self, Orders, Stage};
+use osm_walker::places::PlaceKind;
+use osm_walker::player::{CartEntry, PLAYER};
+use osm_walker::save::Save;
 use osm_walker::walker::{Trip, Walker};
 use osm_walker::world_fraction;
 
@@ -19,8 +21,12 @@ use crate::side_panel::{Page, SidePanel};
 
 /// Where he stands (latitude, longitude), in Strelbishte. It must be exactly on a street, or he spawns
 /// anywhere near it.
-const PLAYER: (f64, f64) = (42.6724338669399, 23.296380043029785);
+const START: (f64, f64) = (42.6724338669399, 23.296380043029785);
 const SHOPS: [(f64, f64); 2] = [(42.6694, 23.2923), (42.6700, 23.3034)];
+/// In areas that are closed.
+const CLOSED_SHOPS: [(f64, f64); 2] = [(42.67482, 23.32209), (42.66857, 23.28871)];
+/// The first shop, which he goes to; the other and the restaurants have the next IDs.
+const SHOP: EntityId = EntityId(100);
 const RESTAURANTS: [(f64, f64); 2] = [(42.67196, 23.2994), (42.6763, 23.3007)];
 
 pub const PAGES: [&str; 48] = [
@@ -101,7 +107,7 @@ impl Job {
         self,
         orders: &mut Orders,
         walker: &mut Walker,
-        (graph, shops): (&StreetGraph, &Places),
+        (graph, world): (&StreetGraph, &mut World),
     ) {
         let Stage::Choosing { offers, left } = &mut orders.stage else {
             return;
@@ -109,18 +115,21 @@ impl Job {
         if let Some(left) = left {
             *left = 8.0;
         }
-        let order = offers[0].clone();
-        let mut at_pickup = |order: &Order| {
-            let mut there = Walker::new(order.pickup);
+        let order = offers[0];
+        if matches!(self, Job::Waits | Job::Chooses) {
+            return;
+        }
+        orders.take(world, 0);
+        let mut at_pickup = || {
+            let mut there = Walker::new(orders::get(world, order).pickup);
             there.set_locks(graph, walker.locks.clone());
-            there.set_shops(shops, Trip::None);
+            there.set_shops(world, Trip::None);
             *walker = there;
         };
         match self {
-            Job::Waits | Job::Chooses => {}
-            Job::Fetches => orders.take(0),
+            Job::Waits | Job::Chooses | Job::Fetches => {}
             Job::Cooks => {
-                at_pickup(&order);
+                at_pickup();
                 orders.stage = Stage::Cooking {
                     order,
                     left: 12.0,
@@ -128,7 +137,7 @@ impl Job {
                 };
             }
             Job::Delivers => {
-                at_pickup(&order);
+                at_pickup();
                 orders.stage = Stage::Delivering(order);
             }
         }
@@ -138,10 +147,8 @@ impl Job {
 /// What a page shows.
 pub struct Review {
     pub save: Save,
-    pub items: Items,
-    /// The shops and the restaurants.
-    pub places: [Places; 2],
-    pub areas: AreaProperties,
+    /// The areas, the items, the shops, the restaurants and the player.
+    pub world: World,
     pub zoom: f64,
     pub panel: SidePanel,
     pub card: ShopCard,
@@ -162,41 +169,34 @@ impl Review {
         if !PAGES.contains(&name) {
             return None;
         }
-        let mut items = items();
+        let mut goods = goods();
         let full = name == "shop_full";
         if full {
-            let item = items.get_mut(&ItemId(0)).expect("the first item");
-            *item = Item {
-                name: "Waterproof jacket with a detachable hood".to_string(),
-                price: 12500,
-                sold: true,
-                modifiers: vec![
-                    Modifier::EarnMore(1000),
-                    Modifier::EarnTimes(1.1),
-                    Modifier::WalkTimes(1.2),
-                ],
-            };
+            let modifiers = vec![
+                Modifier::EarnMore(1000),
+                Modifier::EarnTimes(1.1),
+                Modifier::WalkTimes(1.2),
+            ];
+            let name = "Waterproof jacket with a detachable hood";
+            goods[0].1 = items::item(name, 12500, modifiers);
         }
         let mut save = Save {
             money: 175,
-            position: Some(world_fraction(PLAYER.0, PLAYER.1)),
+            position: Some(world_fraction(START.0, START.1)),
             cart: cart(
-                &items,
+                &goods,
                 if full {
                     [12, 1, 1, 0, 1, 1]
                 } else {
                     [2, 0, 1, 0, 0, 1]
                 },
             ),
-            owned: [(ItemId(0), 1), (ItemId(3), 1)].into(),
+            owned: [(EntityId(0), 1), (EntityId(3), 1)].into(),
             ..Save::default()
         };
         let signs = name.starts_with("sign");
         let orders = name.starts_with("order");
         let received = name == "shop_received";
-        if received {
-            save.receive_cart();
-        }
         if name == "shop_empty" || signs || (orders && name != "orders_shop") {
             save.cart.clear();
         }
@@ -214,14 +214,17 @@ impl Review {
             save.bought_areas = [area(FOR_SALE)].into();
             save.money = 60;
         }
-        let places = |all: [(f64, f64); 2], placed: bool| {
-            let position = |at| placed.then_some(at);
-            let place = |(at, id)| {
-                let position = position(at);
-                (PlaceId(id), Place { position })
-            };
-            all.into_iter().zip(0..).map(place).collect::<Places>()
+        let areas = if signs {
+            signed_areas()
+        } else {
+            closed_areas(1)
         };
+        let mut world = world(areas, goods, name);
+        let player = vec![(PLAYER, save.player())];
+        world.load(player).expect("nothing has his ID");
+        if received {
+            world.receive_cart(SHOP);
+        }
         let job = match name {
             "orders" | "orders_hover" | "orders_closed" | "orders_shop" | "orders_tab_tip" => {
                 Job::Chooses
@@ -231,14 +234,13 @@ impl Review {
             "order_deliver" | "order_card" => Job::Delivers,
             _ => Job::Waits,
         };
-        save.stage = Some(Stage::Waiting {
-            left: if job == Job::Waits { 30.0 } else { 0.0 },
-        });
+        let left = if job == Job::Waits { 30.0 } else { 0.0 };
+        save.order = orders::stage_json(&world, &Stage::Waiting { left });
         // With no order he sets off at once.
         let trip = match name {
-            _ if save.cart.is_empty() => Trip::None,
+            _ if world.cart().is_empty() => Trip::None,
             "shop_queued" | "shop_none" | "orders_shop" => Trip::Queued,
-            _ => Trip::Going,
+            _ => Trip::Going(SHOP),
         };
         let p = match name {
             _ if signs => 0.0,
@@ -250,16 +252,7 @@ impl Review {
         };
         Some(Review {
             save,
-            items,
-            places: [
-                places(SHOPS, name != "shop_none"),
-                places(RESTAURANTS, name != "orders_no_restaurant"),
-            ],
-            areas: if signs {
-                signed_areas()
-            } else {
-                closed_areas(1)
-            },
+            world,
             zoom: match name {
                 "sign_z12" | "sign_far_z12" | "sign_z12_buy" => 12.0,
                 "sign_z13" | "sign_far_z13" | "sign_far_goals" | "sign_dear_z13" => 13.0,
@@ -324,19 +317,19 @@ fn area(key: &str) -> usize {
 }
 
 /// Closes every area but the one he stands in until he has reached `goals`.
-fn closed_areas(goals: u64) -> AreaProperties {
-    let mut properties = AreaProperties::default();
+fn closed_areas(goals: u64) -> World {
+    let mut world = conditions::areas();
     for area in (0..areas::AREAS.len()).filter(|&at| at != area(HIS)) {
-        properties.set_conditions(area, vec![Condition::GoalsCompleted(goals)]);
+        world.set_conditions(area, vec![Condition::GoalsCompleted(goals)]);
     }
-    properties
+    world
 }
 
 /// Areas in every state a sign shows, to one with 12 goals and 240 €.
-fn signed_areas() -> AreaProperties {
-    let mut properties = closed_areas(25);
+fn signed_areas() -> World {
+    let mut world = closed_areas(25);
     for area in (0..areas::AREAS.len()).filter(|&at| at != area(HIS)) {
-        properties.set_price(area, 100);
+        world.set_price(area, 100);
     }
     // Goals (0 for no condition), price, multiplier.
     for (key, goals, price, multiplier) in [
@@ -354,11 +347,11 @@ fn signed_areas() -> AreaProperties {
     ] {
         let area = area(key);
         let condition = (goals > 0).then_some(Condition::GoalsCompleted(goals));
-        properties.set_conditions(area, condition.into_iter().collect());
-        properties.set_price(area, price);
-        properties.set_multiplier(area, multiplier);
+        world.set_conditions(area, condition.into_iter().collect());
+        world.set_price(area, price);
+        world.set_multiplier(area, multiplier);
     }
-    properties
+    world
 }
 
 /// Every face at every size the app draws it in, a size to a row.
@@ -379,16 +372,47 @@ pub fn draw_faces() {
     }
 }
 
-/// So many of each of `items`, for what they cost now.
-fn cart(items: &Items, counts: [usize; 6]) -> Vec<CartEntry> {
-    let entries = items.iter().zip(counts).map(|((&item, of), n)| {
-        let paid = of.price;
-        std::iter::repeat_n(CartEntry { item, paid }, n)
+/// So many of each of `goods`, for what they cost now.
+fn cart(goods: &[(EntityId, Entity)], counts: [usize; 6]) -> Vec<CartEntry> {
+    let entries = goods.iter().zip(counts).map(|((id, item), n)| {
+        let entry = CartEntry {
+            item: Handle::to(*id),
+            paid: item.price(),
+        };
+        std::iter::repeat_n(entry, n)
     });
     entries.flatten().collect()
 }
 
-fn items() -> Items {
+/// The areas in `world`, `goods`, two shops that sell all of them, and two restaurants, as page `name`
+/// needs them.
+fn world(mut world: World, goods: Vec<(EntityId, Entity)>, name: &str) -> World {
+    let sells = Sells(goods.iter().map(|&(id, _)| Handle::to(id)).collect());
+    let shops = if name == "shop_none" {
+        CLOSED_SHOPS
+    } else {
+        SHOPS
+    };
+    let shops = shops.map(|(lat, lon)| {
+        let shop = PlaceKind::Shop.new_entity().with(sells.clone());
+        shop.with(Position(lat, lon))
+    });
+    let restaurants = RESTAURANTS.map(|(lat, lon)| {
+        let restaurant = PlaceKind::Restaurant.new_entity();
+        if name == "orders_no_restaurant" {
+            restaurant
+        } else {
+            restaurant.with(Position(lat, lon))
+        }
+    });
+    let ids = (SHOP.0..).map(EntityId);
+    let places = ids.zip(shops.into_iter().chain(restaurants));
+    let loaded = world.load(goods.into_iter().chain(places).collect());
+    loaded.expect("no area has a low ID");
+    world
+}
+
+fn goods() -> Vec<(EntityId, Entity)> {
     use Modifier::{EarnMore, EarnTimes, WalkTimes};
     [
         ("Walking shoes", 50, vec![WalkTimes(1.1)]),
@@ -400,14 +424,6 @@ fn items() -> Items {
     ]
     .into_iter()
     .zip(0..)
-    .map(|((name, price, modifiers), id)| {
-        let item = Item {
-            name: name.to_string(),
-            price,
-            sold: name != "Umbrella",
-            modifiers,
-        };
-        (ItemId(id), item)
-    })
+    .map(|((name, price, modifiers), id)| (EntityId(id), items::item(name, price, modifiers)))
     .collect()
 }

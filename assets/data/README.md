@@ -28,6 +28,9 @@ Rules for every data file, old and new:
 5. **Files must merge well in git:** JSON, pretty-printed, one value per line, keys sorted, a
    newline at the end. Saving without a change must give the same bytes.
 6. **Ids never change** once other data or a save names them.
+   In the game each thing is an entity (`src/entity.rs`), and no two may have the same id, whatever
+   they are. A new one is the time in milliseconds, so later things have higher ids. Only areas have
+   a name for an id, which the entity's number is made from.
 7. **Imported data stays apart from decisions**, so importing it again never loses our work. Say in
    this README where it came from and how it was made.
 8. **One Rust module reads and writes a file.** A missing file means nothing is set. A broken or
@@ -55,15 +58,14 @@ By area: its name, with " (2)" on the second area of the same name.
 
 ## `items/properties.json`
 
-What shops sell, the same in every shop, by item: `{"1798387200000": {"modifiers": [{"by": 1.5,
-"type": "earn_times"}], "name": "Bicycle", "price": 200, "sold": true}}`. All four are always there.
+What shops can sell, by item: `{"1798387200000": {"modifiers": [{"by": 1.5,
+"type": "earn_times"}], "name": "Bicycle", "price": 200}}`. All three are always there.
 
 - The id is a number that is never used again, also after the item is deleted, because saves name
-  the items a player has. A new one is the time in milliseconds, so later items have higher ids.
+  the items a player has. An item that is deleted stops working; to only stop selling it, take it out
+  of the shops.
 - `name`: as the player sees it.
 - `price`: in whole euros.
-- `sold`: shops offer it. Turn it off, instead of deleting the item, for players to keep what they
-  have: an item that is deleted stops working, and is refunded from a cart.
 - `modifiers`: what each one that he has does for him. `earn_more`: `euros` more for each order.
   `earn_times`: the euros for each order times `by`, a number above 0. All additions count before the
   multipliers. `walk_times`: his walking speed times `by`, a number above 0.
@@ -76,6 +78,10 @@ By shop or restaurant, with ids like those of the items: `{"1798387200000": {"po
 
 - `position`: latitude and longitude. Left out until it is placed on the map; it is kept, as
   `{}`, but not in the game yet.
+- `sells`, of a shop: the ids of the items it sells, each once. Left out when it sells none. An id
+  that no item has is kept, and means nothing in the game.
+
+An item in a cart that no shop on the map sells any more is refunded when the game starts.
 
 Orders come from the restaurants in open areas; without one there are none.
 

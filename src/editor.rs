@@ -11,15 +11,16 @@ use std::time::Instant;
 use macroquad::prelude::*;
 use osm_walker::areas::AREAS;
 use osm_walker::conditions;
+use osm_walker::entity::{EntityId, Handle, Position, Sells, World};
 use osm_walker::fetch::TileFetcher;
 use osm_walker::gameplay;
 #[cfg(debug_assertions)]
 use osm_walker::graph::StreetGraph;
 #[cfg(debug_assertions)]
 use osm_walker::hover::hit_test;
-use osm_walker::items::{self, Item, Items, Modifier};
+use osm_walker::items::{self, Modifier};
 use osm_walker::labels;
-use osm_walker::places::{self, Place, PlaceKind, Places};
+use osm_walker::places::{self, PlaceKind};
 use osm_walker::pois;
 use osm_walker::style::{self, hex};
 use osm_walker::{TileId, View, world_fraction};
@@ -49,7 +50,8 @@ pub const WINDOW: (f32, f32) = (1280.0, 720.0);
 /// selection box from there to the mouse), `;mouse=<x>,<y>`,
 /// `;scroll=<px>`, `;w=<panel width>`, `;z=<zoom>`, `;at=<lat>,<lon>`, `;debug=<debug page>`,
 /// `;pages` (the open list of debug pages). Counted from 0, after `items`: `;item=<item>`
-/// (open), `;types=<item>` (the open list of its first modifier's types); after `shops` or
+/// (open), `;types=<item>` (the open list of its first modifier's types); after `shops`: `;shop=<shop>`
+/// (open), `;add=<shop>` (the popup that adds an item to it), then `;search=<text>`; after `shops` or
 /// `restaurants`: `;placing=<place>`. `none` or nothing is for mode None.
 const SHOT_ENV: &str = "OSM_WALKER_EDITOR_SHOT";
 const START_ZOOM: f64 = 12.0;
@@ -65,21 +67,31 @@ pub fn is_wanted() -> bool {
     std::env::args().nth(1).is_some_and(|arg| arg == "editor")
 }
 
-/// The shops, restaurants and items of a shot; the last shop has no position, one item is not sold, and the last
-/// has a name too long for its row.
-fn samples() -> ([Places; 2], Items) {
-    let positions = [
-        Some((42.67482, 23.29933)),
-        Some((42.66857, 23.28871)),
-        Some((42.67482, 23.32209)),
-        None,
+/// The first shop of `samples`; the others and then the restaurants have the next IDs. The items are
+/// 0 and on.
+const SAMPLE_PLACES: u64 = 100;
+
+/// `areas` with the shops, restaurants and items of a shot; the last shop has no position and sells nothing, two
+/// sell an item that is not loaded, and the last item has a name too long for its row.
+fn samples(areas: World) -> World {
+    let shops = [
+        (Some((42.67482, 23.29933)), &[0, 99, 5, 7][..]),
+        (Some((42.66857, 23.28871)), &[0, 1, 2, 3, 4, 5, 6, 7]),
+        (Some((42.67482, 23.32209)), &[1, 98]),
+        (None, &[]),
     ];
+    let shops = shops.map(|(position, items)| {
+        let items = items.iter().map(|&id| Handle::to(EntityId(id)));
+        let shop = PlaceKind::Shop.new_entity();
+        (position, shop.with(Sells(items.collect())))
+    });
     let restaurants = [Some((42.6700, 23.3014)), None];
-    let places = |positions: &[Option<(f64, f64)>]| -> Places {
-        let places = positions.iter().map(|&position| Place { position });
-        (0..).map(places::PlaceId).zip(places).collect()
-    };
-    let places = [places(&positions), places(&restaurants)];
+    let restaurants = restaurants.map(|at| (at, PlaceKind::Restaurant.new_entity()));
+    let places = shops.into_iter().chain(restaurants);
+    let places = places.map(|(position, place)| match position {
+        Some((lat, lon)) => place.with(Position(lat, lon)),
+        None => place,
+    });
     let items = [
         ("Walking shoes", 50, vec![Modifier::WalkTimes(1.1)]),
         ("Thermos", 120, vec![Modifier::EarnMore(10)]),
@@ -98,13 +110,13 @@ fn samples() -> ([Places; 2], Items) {
             vec![Modifier::EarnMore(80)],
         ),
     ]
-    .map(|(name, price, modifiers)| Item {
-        name: name.to_string(),
-        price,
-        sold: price != 5,
-        modifiers,
-    });
-    (places, (0..).map(items::ItemId).zip(items).collect())
+    .map(|(name, price, modifiers)| items::item(name, price, modifiers));
+    let items = (0..).map(EntityId).zip(items);
+    let places = (SAMPLE_PLACES..).map(EntityId).zip(places);
+    let mut world = areas;
+    let loaded = world.load(items.chain(places).collect());
+    loaded.expect("no area has a low ID");
+    world
 }
 
 /// A left press on the map that is still down.
@@ -177,7 +189,7 @@ impl Splitter {
 pub async fn run() {
     prevent_quit();
     /// Going on with a broken file would overwrite it with the next edit.
-    fn read<T>(path: &Path, load: fn(&Path) -> Result<T, String>) -> T {
+    fn read<T>(path: &Path, load: impl FnOnce(&Path) -> Result<T, String>) -> T {
         load(path).unwrap_or_else(|error| fail(&format!("{}: {error}", path.display())))
     }
     let paths = Paths {
@@ -187,9 +199,13 @@ pub async fn run() {
         pois: pois::path(),
         gameplay: gameplay::path(),
     };
-    let properties = read(&paths.areas, conditions::load);
-    let mut places = PlaceKind::ALL.map(|kind| read(&paths.places[kind as usize], places::load));
-    let mut items = read(&paths.items, items::load);
+    let areas = read(&paths.areas, conditions::load);
+    let mut world = areas.clone();
+    read(&paths.items, |path| items::load(path, &mut world));
+    for kind in PlaceKind::ALL {
+        let path = &paths.places[kind as usize];
+        read(path, |path| places::load(kind, path, &mut world));
+    }
     let pois = read(&paths.pois, pois::load);
     let rates = read(&paths.gameplay, gameplay::load);
     let smoke = std::env::var(SMOKE_ENV).ok();
@@ -199,9 +215,9 @@ pub async fn run() {
         matches!(mode, Some("shops" | "restaurants" | "items"))
     };
     if shot.as_ref().is_some_and(sampled) {
-        (places, items) = samples();
+        world = samples(areas);
     }
-    let mut panel = Panel::new(properties, places, items, pois, rates, paths);
+    let mut panel = Panel::new(world, pois, rates, paths);
     let mut splitter = Splitter {
         panel_w: PANEL_W,
         grab: None,
@@ -232,21 +248,35 @@ pub async fn run() {
                     let (lat, lon) = at.split_once(',').expect("lat,lon");
                     start = (number(lat) as f64, number(lon) as f64);
                 }
-                Some(("item", i)) => panel.fold(Fold::Item(items::ItemId(number(i) as u64))),
-                Some(("types", i)) => panel.list_types(items::ItemId(number(i) as u64), 0),
+                Some(("item", i)) => panel.fold(Fold::Item(EntityId(number(i) as u64))),
+                Some(("shop", i)) => {
+                    panel.fold(Fold::Shop(EntityId(SAMPLE_PLACES + number(i) as u64)));
+                }
+                Some(("add", i)) => {
+                    panel.pick_item(EntityId(SAMPLE_PLACES + number(i) as u64), 1e9);
+                }
+                Some(("search", text)) => {
+                    let keys = Keys {
+                        typed: text.chars().collect(),
+                        ..Default::default()
+                    };
+                    panel.keys(&keys, false, false, 1e9);
+                }
+                Some(("types", i)) => panel.list_types(EntityId(number(i) as u64), 0),
                 Some(("placing", i)) => {
                     let Mode::Places(kind) = panel.mode else {
                         fail(&format!("{SHOT_ENV}: placing needs shops or restaurants"));
                     };
-                    panel.placing = Some((kind, places::PlaceId(number(i) as u64)));
+                    let places: Vec<_> = kind.all(panel.edits.world()).map(|(id, _)| id).collect();
+                    panel.placing = Some((kind, places[number(i) as usize]));
                 }
                 Some(("z", zoom)) => start_zoom = number(zoom) as f64,
                 Some((how @ ("type" | "select"), field)) => {
                     let (field, part) = field.split_once(':').unwrap_or((field, ""));
                     let field = match field {
                         "name" => Field::Name,
-                        "item" => Field::ItemName(items::ItemId(0)),
-                        "price" => Field::Price(items::ItemId(0)),
+                        "item" => Field::ItemName(EntityId(0)),
+                        "price" => Field::Price(EntityId(0)),
                         row => Field::Row(number(row) as usize),
                     };
                     // Never blinks off in the shot.
@@ -275,7 +305,7 @@ pub async fn run() {
                     for key in part.split('+') {
                         let area = AREAS.iter().position(|area| area.key == key);
                         let area = area.unwrap_or_else(|| fail(&format!("no area {key}")));
-                        edits.add(&[edits.properties().top(area)]);
+                        edits.add(&[edits.world().top(area)]);
                     }
                 }),
                 _ => fail(&format!("{SHOT_ENV}: unknown {part}")),
@@ -290,7 +320,7 @@ pub async fn run() {
     let font = LabelFont::load();
     let icons = label_draw::Icons::load();
     let map_pipeline = render::pipeline(false);
-    let mut area_map = AreaMap::new(panel.edits.properties());
+    let mut area_map = AreaMap::new(panel.edits.world());
     let mut fps = FpsCounter::default();
     // As in the game, but with no player and with settings of its own.
     #[cfg(debug_assertions)]
@@ -336,7 +366,7 @@ pub async fn run() {
         };
         let pressed = is_mouse_button_pressed(MouseButton::Left);
         #[cfg(debug_assertions)]
-        let debug_keys = debug_ui.wants_esc();
+        let debug_keys = debug_ui.wants_esc() && !panel.has_popup();
         #[cfg(not(debug_assertions))]
         let debug_keys = false;
         // The debug window reads the characters itself. Else they are taken every frame, so those
@@ -429,7 +459,7 @@ pub async fn run() {
                 if let Some((_, areas)) = boxed.take() {
                     panel.select(|edits| edits.add(&areas));
                 } else if !down.moved && selects {
-                    let area = panel.edits.properties().area_at(world);
+                    let area = panel.edits.world().area_at(world);
                     if !(ctrl || shift) {
                         panel.select(|edits| edits.select(area));
                     } else if let Some(area) = area {
@@ -511,7 +541,7 @@ pub async fn run() {
         let show_areas = debug_ui.settings.show_areas;
         #[cfg(not(debug_assertions))]
         let show_areas = panel.mode == Mode::Areas;
-        let properties = panel.edits.properties();
+        let properties = panel.edits.world();
         let hovered = (on_map && !dragging)
             .then(|| properties.area_at(drawn.screen_to_world(pixel, screen)))
             .flatten();
@@ -568,7 +598,7 @@ pub async fn run() {
         {
             let to_screen = |world| drawn.pixel(world, screen);
             let lit = |id| panel.lights(kind, id);
-            ui::draw_all_places(kind, panel.edits.places(kind), lit, to_screen);
+            ui::draw_all_places(kind, panel.edits.world(), lit, to_screen);
         }
         #[cfg(debug_assertions)]
         {
@@ -599,7 +629,7 @@ pub async fn run() {
         {
             debug_ui.closed_areas = area_map::closed_count(properties);
             debug_ui.areas = properties.tops().len();
-            debug_ui.count_places(PlaceKind::ALL.map(|kind| panel.edits.places(kind)));
+            debug_ui.count_places(panel.edits.world());
             let counts = if debug_ui.wants_tile_counts() {
                 tile_overlay::counts(&tiles, &graph, &drawn, screen)
             } else {
@@ -649,6 +679,12 @@ pub async fn run() {
             }
         }
         splitter.draw(map.x);
+        let tip = if panel.has_popup() {
+            let window = vec2(screen_width(), screen_height());
+            panel.show_popup(window, Some(&font), measure, input, wheel, get_time())
+        } else {
+            tip
+        };
         let alpha = tip_fade.step(tip.as_ref().map(|tip| tip.label.as_str()), get_time());
         if let Some(tip) = &tip {
             ui::tooltip(&font, tip, alpha);

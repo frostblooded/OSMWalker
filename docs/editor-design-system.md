@@ -6,7 +6,7 @@ The look and parts of the editor (`cargo run editor`, `src/editor.rs`; the panel
 
 - The editor is the game without the player: the same map, pan, wheel zoom, Debug button and bottom line, plus one panel.
 - A mode takes care of one thing: shops, restaurants, items and the pay of orders (Gameplay) each have their own.
-- Properties are edited where they are shown. No OK button, no dialog: every change is saved at once.
+- Properties are edited where they are shown. No OK button: every change is saved at once. Only picking an object from a list of them opens a popup, and one press there is enough.
 - The panel is generic. It shows the values the data has, in the data's order, and a new thing starts with the data's own defaults (`Condition::default()`), never with ones the editor makes up.
 - Borrow ideas from Godot's inspector (property rows, folded arrays), not its look.
 
@@ -44,12 +44,12 @@ The look and parts of the editor (`cargo run editor`, `src/editor.rs`; the panel
 
 **Dropdown.** A value button with a down chevron. Its list opens 4 under it, as wide, `SURFACE`, radius 8, a soft shadow, 4 padding, rows 28 high. The hovered row is `TRACK`; the chosen one is SemiBold with an `ACCENT` check. It shows at most 8 rows, then scrolls. A cut name shows in full in a tooltip, on the button and in the list. It lies over the panel, which ignores the mouse until the list closes. A press off the list or Esc only closes it. The debug window's page dropdown is the same one.
 
-**Array.** Holds any kind of element. A property row whose value button says "Size N", with a right chevron (folded) or a down chevron (open). Open, 4 under it: a frame (1 px `HAIRLINE`, radius 8, 8 padding) with one row per element, 4 apart, and an "Add element" Secondary button over the whole width. A list filled elsewhere (Children) has no button, and its rows end in a split icon button.
+**Array.** Holds any kind of element. A property row whose value button says "Size N", with a right chevron (folded) or a down chevron (open). Open, 4 under it: a frame (1 px `HAIRLINE`, radius 8, 8 padding) with one row per element, 4 apart, and an "Add element" Secondary button over the whole width, `Disabled` with a tooltip that says why when there is nothing to add. A list filled elsewhere (Children) has no button, and its rows end in a split icon button.
 
 - Element row: the index from 0 (Caption `TEXT_SUBTLE`, 24 wide), the element's own content, a close icon button at the right with the tooltip "Remove element", or with several selected "Remove from all 3" or "Remove from 1 object".
 - The list of mode Shops, Restaurants or Items is the elements and the button alone, over the panel's whole width: the mode names it, so it has no property row, no fold and no frame.
 - An empty array shows only the button. A new element goes last, is scrolled into view and is ready to type in.
-- An element with properties of its own (an item) folds: a chevron after the index, its name and a short value. Open, its property rows stand under it, 4 apart, and 12 before the next element.
+- An element with properties of its own (an item, a shop) folds: a chevron after the index, its name and a short value. Open, its property rows stand under it, 4 apart, and 12 before the next element.
 
 **Several values.** With several areas selected, a property shows what all of them have, and an edit sets it for all of them.
 
@@ -64,9 +64,15 @@ The look and parts of the editor (`cargo run editor`, `src/editor.rs`; the panel
 
 **Condition** (an array element). The type's name (Body `TEXT`, cut with "…") and its values as number fields, 52 wide, right-aligned.
 
-**Shop** and **restaurant** (array elements). The name of the area it stands in, "Outside the areas" or "No position", a pin icon button "Set position" and the close icon button. Pressed, the pin button is armed and the row says "Click on the map"; the next click there sets the position. Panning keeps it armed; Esc or the pin cancels. A new one starts armed.
+**Shop** and **restaurant** (array elements). The name of the area it stands in, "Outside the areas" or "No position", a pin icon button "Set position" and the close icon button. Pressed, the pin button is armed and the row says "Click on the map"; the next click there sets the position. Panning keeps it armed; Esc or the pin cancels. A new one starts armed. A shop folds, and a new one starts open: under it the array "Items", the names of what it sells, which only the popup adds to. Folded, its row says "1 missing" or "Empty" when that is so. An item that no longer exists is a warning icon and "Missing item", with its ID in a tooltip.
 
-**Item** (a folding array element). Its price or "Not sold" on its row; open, its Name, Price, "Sold in shops" switch and Modifiers.
+**Item** (a folding array element). Its price on its row; open, its Name, Price and Modifiers.
+
+**Popup** (`src/picker.rs`). Picks one object of any kind: a title, a search field and rows of a name and an optional note, such as "Add an item" with prices. A Card over a `SCRIM` in the window's middle, at most 400 wide, with a close icon button.
+
+- The search is always being typed in and leaves the names that have it, whatever the case. The popup keeps its size and place while it filters. With nothing left: "No matches", Body `TEXT_SUBTLE`.
+- Rows are 28 high, `TRACK` under the mouse, at most 12, then the wheel scrolls them one by one. A cut name shows in full in a tooltip.
+- A press on a row picks it and closes the popup, as Enter does when one row is left. The close button, Esc and a press outside only close it. Ctrl+Z empties the search. Nothing else takes input meanwhile.
 
 **Modifier** (an array element). A dropdown with its type, "+ pay", "× pay" or "× speed", and its value as a number field.
 
@@ -96,6 +102,7 @@ Drawn by `src/area_map.rs`, in the editor and on the debug window's Areas page. 
 ## Adding to it
 
 - **A property:** a `property_row` in `Panel::properties`, and its value in the class's `properties.json` (`assets/data/README.md`).
+- **A pick among objects:** a `Picker` with the names; the one who opens it keeps what they stand for.
 - **A list:** a `property_row` with a `folding_button`, then a `frame` with one row per element.
 - **A condition type:** a variant of `Condition` in `src/conditions.rs` with its default, name and value.
 - **A modifier type:** the same, for what an item changes; its short name must fit the dropdown.
