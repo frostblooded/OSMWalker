@@ -40,7 +40,7 @@ const SEMIBOLD_SIZES: [u16; 3] = [11, 13, 17];
 const BOLD_SIZES: [u16; 4] = [13, 15, 17, 20];
 
 /// Font weights; chrome uses all three, map labels only Regular.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Weight {
     Regular,
     SemiBold,
@@ -58,6 +58,7 @@ pub struct LabelFont {
     rare: Font,
     semibold: Font,
     bold: Font,
+    smooth: Smooth,
 }
 
 impl LabelFont {
@@ -91,6 +92,14 @@ impl LabelFont {
             rare: load(regular),
             semibold: prepared(load(semibold), &SEMIBOLD_SIZES),
             bold: prepared(load(bold), &BOLD_SIZES),
+            smooth: Smooth::new(
+                &characters,
+                [
+                    (Weight::Regular, regular, &SIZES),
+                    (Weight::SemiBold, semibold, &SEMIBOLD_SIZES),
+                    (Weight::Bold, bold, &BOLD_SIZES),
+                ],
+            ),
         }
     }
 
@@ -112,10 +121,148 @@ impl LabelFont {
         measure_text(text, Some(self.font(text, weight)), size, 1.0).width
     }
 
+    /// Draws `text` from `at` on its baseline; on a layer (`pixel::begin_layer`) with `Smooth`.
+    // shortcut: text with a rare character pulses a little while it moves; add it to `Smooth` if it shows.
+    pub fn draw(
+        &self,
+        text: &str,
+        at: Vec2,
+        angle: f32,
+        (size, weight): (u16, Weight),
+        color: Color,
+    ) {
+        if pixel::layer().is_some() && self.smooth.draw(text, at, angle, (size, weight), color) {
+            return;
+        }
+        let params = TextParams {
+            font: Some(self.font(text, weight)),
+            font_size: size,
+            rotation: angle,
+            color,
+            ..Default::default()
+        };
+        draw_text_ex(text, at.x, at.y, params);
+    }
+
     /// `measure` as a function, for the `ui` layouts.
     pub fn measurer(&self) -> impl Fn(&str, u16, Weight) -> f32 {
         |text, size, weight| self.measure(text, size, weight)
     }
+}
+
+/// A glyph in `Smooth`'s atlas.
+struct Glyph {
+    source: Rect,
+    /// Its top left corner from where it starts on the baseline, and its advance, in atlas pixels.
+    corner: Vec2,
+    advance: f32,
+}
+
+/// The common characters for text that moves by parts of a pixel: `FINER` times as large and blurred
+/// over one screen pixel, so they look the same wherever they lie between two pixels.
+/// Its own atlas because macroquad's, once full, grows by a random number of doublings.
+struct Smooth {
+    atlas: Texture2D,
+    glyphs: HashMap<(Weight, u16, char), Glyph>,
+}
+
+/// Odd, so that the blur stays centred.
+const FINER: usize = 3;
+const ATLAS_WIDTH: usize = 2048;
+
+impl Smooth {
+    fn new(characters: &[char], fonts: [(Weight, &[u8], &[u16]); 3]) -> Self {
+        let mut glyphs = HashMap::new();
+        // Coverage, row by row.
+        let mut atlas: Vec<u8> = Vec::new();
+        let (mut x, mut y, mut row_h) = (0, 0, 0);
+        for (weight, bytes, sizes) in fonts {
+            let font = fontdue::Font::from_bytes(bytes, Default::default()).expect("bundled font");
+            for (&size, &c) in sizes
+                .iter()
+                .flat_map(|s| characters.iter().map(move |c| (s, c)))
+            {
+                let px = pixel::glyph_size(size) as usize * FINER;
+                let (metrics, coverage) = font.rasterize(c, px as f32);
+                let (w, h, coverage) = blurred(metrics.width, metrics.height, &coverage);
+                if x + w > ATLAS_WIDTH {
+                    (x, y, row_h) = (0, y + row_h, 0);
+                }
+                row_h = row_h.max(h);
+                atlas.resize(atlas.len().max((y + h) * ATLAS_WIDTH), 0);
+                for (i, row) in coverage.chunks(w).enumerate() {
+                    let at = (y + i) * ATLAS_WIDTH + x;
+                    atlas[at..at + w].copy_from_slice(row);
+                }
+                let border = (FINER - 1) as f32;
+                let top = metrics.ymin as f32 + metrics.height as f32 + border;
+                let glyph = Glyph {
+                    source: Rect::new(x as f32, y as f32, w as f32, h as f32),
+                    corner: vec2(metrics.xmin as f32 - border, -top),
+                    advance: metrics.advance_width,
+                };
+                glyphs.insert((weight, size, c), glyph);
+                x += w;
+            }
+        }
+        let image = Image {
+            width: ATLAS_WIDTH as u16,
+            height: (atlas.len() / ATLAS_WIDTH) as u16,
+            bytes: atlas.iter().flat_map(|&a| [255, 255, 255, a]).collect(),
+        };
+        let atlas = Texture2D::from_image(&image);
+        atlas.set_filter(FilterMode::Linear);
+        Smooth { atlas, glyphs }
+    }
+
+    /// False, with nothing drawn, when a character or the size is missing.
+    fn draw(
+        &self,
+        text: &str,
+        at: Vec2,
+        angle: f32,
+        (size, weight): (u16, Weight),
+        color: Color,
+    ) -> bool {
+        let glyphs = text.chars().map(|c| self.glyphs.get(&(weight, size, c)));
+        let Some(glyphs) = glyphs.collect::<Option<Vec<_>>>() else {
+            return false;
+        };
+        let scale = 1.0 / (FINER as f32 * screen_dpi_scale());
+        let mut x = 0.0;
+        for glyph in glyphs {
+            let corner = at + (glyph.corner + vec2(x, 0.0)) * scale;
+            let params = DrawTextureParams {
+                dest_size: Some(glyph.source.size() * scale),
+                source: Some(glyph.source),
+                rotation: angle,
+                pivot: Some(at),
+                ..Default::default()
+            };
+            draw_texture_ex(&self.atlas, corner.x, corner.y, color, params);
+            x += glyph.advance;
+        }
+        true
+    }
+}
+
+/// A glyph's `w` x `h` coverage averaged over `FINER` x `FINER` pixels, with the border that needs and an
+/// empty pixel around it; its new width and height come first.
+fn blurred(w: usize, h: usize, coverage: &[u8]) -> (usize, usize, Vec<u8>) {
+    let border = FINER - 1;
+    let (wide, high) = (w + 2 * border, h + 2 * border);
+    let mut sums = vec![0u32; wide * high];
+    for (i, &a) in coverage.iter().enumerate() {
+        let (x, y) = (i % w + border - FINER / 2, i / w + border - FINER / 2);
+        for row in y..y + FINER {
+            for sum in &mut sums[row * wide + x..][..FINER] {
+                *sum += a as u32;
+            }
+        }
+    }
+    let area = (FINER * FINER) as u32;
+    let mean = sums.into_iter().map(|sum| (sum / area) as u8);
+    (wide, high, mean.collect())
 }
 
 const COMMON_EXTRA: &str = "„“”«»–—№·…©€×";
@@ -186,7 +333,6 @@ fn draw_halo_text(
     angle: f32,
     shade: fn(Color) -> Color,
 ) {
-    let font = font.font(&candidate.text, Weight::Regular);
     let direction = vec2(angle.cos(), angle.sin());
     let normal = vec2(-direction.y, direction.x);
     // macroquad rotates around the start of the baseline.
@@ -197,30 +343,32 @@ fn draw_halo_text(
     } else {
         (from_corner + offset, 1.0)
     };
-    let params = |color| TextParams {
-        font: Some(font),
-        font_size: candidate.size,
-        rotation: angle,
-        color,
-        ..Default::default()
-    };
+    let look = (candidate.size, Weight::Regular);
+    let draw = |at, color| font.draw(&candidate.text, at, angle, look, shade(color));
 
     for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-        let at = origin + vec2(dx, dy) * halo;
-        draw_text_ex(&candidate.text, at.x, at.y, params(shade(WHITE)));
+        draw(origin + vec2(dx, dy) * halo, WHITE);
     }
-
-    draw_text_ex(
-        &candidate.text,
-        origin.x,
-        origin.y,
-        params(shade(candidate.color)),
-    );
+    draw(origin, candidate.color);
 }
 
 #[cfg(test)]
 mod tests {
-    use super::is_common;
+    use super::*;
+
+    #[test]
+    fn a_blurred_glyph_keeps_its_ink_inside_an_empty_edge() {
+        let (w, h, blurred) = blurred(2, 1, &[90, 180]);
+        assert_eq!((w, h), (6, 5));
+        assert_eq!(blurred[w..2 * w], [0, 10, 30, 30, 20, 0]);
+        assert!(
+            blurred[..w]
+                .iter()
+                .chain(&blurred[4 * w..])
+                .all(|&a| a == 0)
+        );
+        assert_eq!(blurred.iter().map(|&a| a as u32).sum::<u32>(), 270);
+    }
 
     #[test]
     fn latin_and_cyrillic_are_common_other_scripts_are_not() {

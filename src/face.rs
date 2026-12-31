@@ -202,16 +202,15 @@ pub fn draw_mark(c: Vec2, pose: Pose, alpha: f32) {
     }
 }
 
-/// What an order paid him, on a baseline `rise` above him at `c`.
-pub fn draw_gain(font: &LabelFont, c: Vec2, (earned, rise, alpha): (u64, f32, f32)) {
+/// What an order paid him, centred on x 0 with its baseline on y 0 of the current layer.
+pub fn draw_gain(font: &LabelFont, earned: u64, alpha: f32) {
     let label = format!("+{earned} €");
     let look = |rgb| Look(ui::TITLE, Weight::Bold, rgba(rgb, alpha));
-    let x = pixel::round(c.x - font.measure(&label, ui::TITLE, Weight::Bold) / 2.0);
-    let y = pixel::round(c.y - rise);
+    let x = pixel::round(-font.measure(&label, ui::TITLE, Weight::Bold) / 2.0);
     for by in HALO {
-        ui::text_on(font, &label, x + by.x, y + by.y, look(style::SURFACE));
+        ui::text_on(font, &label, x + by.x, by.y, look(style::SURFACE));
     }
-    ui::text_on(font, &label, x, y, look(style::ACCENT_STRONG));
+    ui::text_on(font, &label, x, 0.0, look(style::ACCENT_STRONG));
 }
 
 #[cfg(test)]

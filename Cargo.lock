@@ -709,6 +709,7 @@ version = "0.1.0"
 dependencies = [
  "criterion",
  "earcutr",
+ "fontdue",
  "geo-types",
  "macroquad",
  "mvt-reader",
