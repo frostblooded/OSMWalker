@@ -6,19 +6,19 @@
         "type": "earn_more"
       }
     ],
-    "name": "Better Shoes",
+    "name": "Prettier Clothes",
     "price": 10,
     "sold": true
   },
-  "1798549708219": {
+  "1798697447163": {
     "modifiers": [
       {
-        "by": 1.1,
-        "type": "earn_times"
+        "by": 2.0,
+        "type": "walk_times"
       }
     ],
-    "name": "Better Hat",
-    "price": 30,
+    "name": "Better Shoes",
+    "price": 50,
     "sold": true
   }
 }
