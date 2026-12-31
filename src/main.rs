@@ -872,6 +872,9 @@ async fn play() {
             if !menu.is_open() || smoke_screenshot.is_some() {
                 let goals = locks.goals();
                 let dt = if opaque { 0.0 } else { get_frame_time() as f64 };
+                // On a review page with a queued trip, also before its order has come.
+                walker.has_order =
+                    orders.has_any() || review.is_some_and(|(trip, ..)| trip == Trip::Queued);
                 if let Some(file) = &save {
                     walker.set_shopping(&graph, !file.save.cart.is_empty());
                     let fetch = orders.step(
@@ -885,9 +888,6 @@ async fn play() {
                 if let Some(job) = job {
                     job.pose(&mut orders, walker, (&graph, shops));
                 }
-                // On a review page with a queued trip, also before its order has come.
-                walker.has_order = orders.taken().is_some()
-                    || review.is_some_and(|(trip, ..)| trip == Trip::Queued);
                 // In a shot of a review page he stays where it needs him.
                 walker.wanders = orders
                     .wanders()

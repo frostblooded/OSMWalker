@@ -4,7 +4,8 @@
 //! waits there for it, and carries it to the client. `Scout` makes the next offers up during the
 //! wait: a random restaurant and client each, and the real route between them, which is what he is
 //! paid for. He wanders during the wait and stops when it is over, so that the ways to the
-//! restaurants are measured from where he stands. `walker` does the walking.
+//! restaurants are measured from where he stands. A trip to a shop starts the wait
+//! over once he gets there. `walker` does the walking.
 
 use std::collections::{HashMap, HashSet};
 
@@ -70,7 +71,7 @@ pub enum Stage {
         /// None once he has pointed at one: then none is taken for him.
         left: Option<f64>,
     },
-    /// On the way to the restaurant, or first to a shop when he was going there.
+    /// On the way to the restaurant.
     Fetching(Order),
     /// At the restaurant, where it takes `of` seconds in all.
     Cooking {
@@ -112,6 +113,11 @@ impl Orders {
             names: HashMap::new(),
             random,
         }
+    }
+
+    /// He has an order or some to pick from.
+    pub fn has_any(&self) -> bool {
+        !matches!(self.stage, Stage::Waiting { .. })
     }
 
     /// The order he has taken.
@@ -189,6 +195,11 @@ impl Orders {
         let mut fetch = Vec::new();
         match &mut self.stage {
             Stage::Waiting { left } => {
+                if walker.shops_first() {
+                    self.scout = Scout::default();
+                    *left = between(self.random, WAIT_S);
+                    return fetch;
+                }
                 *left = (*left - dt).max(0.0);
                 let ready = self.scout.step(
                     (graph, walker, restaurants),
@@ -319,7 +330,7 @@ pub fn open_restaurants<'a>(
 /// Makes up the next offers over many frames, as it may have to load tiles.
 #[derive(Default)]
 struct Scout {
-    /// Where he was when it started, or the shop he is going to. Another shop starts it over.
+    /// Where he was when it started.
     from: Option<(f64, f64)>,
     found: Vec<Found>,
     /// The search of `measure`, and where it starts.
@@ -383,18 +394,7 @@ impl Scout {
         random: fn() -> u32,
         fetch: &mut Vec<TileId>,
     ) -> bool {
-        let shop = walker.goal().map(node_world);
-        let from = match self.from {
-            Some(from) if shop.is_none_or(|shop| shop == from) => from,
-            _ => {
-                let from = starts_from(walker);
-                *self = Scout {
-                    from: Some(from),
-                    ..Scout::default()
-                };
-                from
-            }
-        };
+        let from = *self.from.get_or_insert_with(|| walker.position());
         if self.found.len() == OFFERS {
             return true;
         }
@@ -442,7 +442,7 @@ impl Scout {
         state: &impl Fn(TileId) -> CellState,
         fetch: &mut Vec<TileId>,
     ) -> bool {
-        let here = starts_from(walker);
+        let here = walker.position();
         let Some(found) = self.found.iter_mut().find(|found| found.from != here) else {
             return true;
         };
@@ -470,11 +470,6 @@ impl Scout {
         }
         false
     }
-}
-
-/// Where he will set off to a restaurant from: on a trip to a shop he starts from there.
-fn starts_from(walker: &Walker) -> (f64, f64) {
-    walker.goal().map_or_else(|| walker.position(), node_world)
 }
 
 impl Task {
@@ -642,7 +637,7 @@ mod tests {
     use crate::cell::{Cell, RoadClass, Way, node_id};
     use crate::conditions::{AreaProperties, Condition};
     use crate::places::Place;
-    use crate::walker::{SPEED_MPS, State};
+    use crate::walker::{Arrival, SPEED_MPS, State};
     use crate::world_lat_lon;
 
     const CELL: TileId = TileId {
@@ -721,9 +716,9 @@ mod tests {
         }
 
         fn frame(&mut self, dt: f64) {
+            self.walker.has_order = self.orders.has_any();
             let world = (&self.graph, &self.walker, &self.restaurants);
             self.orders.step(world, loaded, dt, pay);
-            self.walker.has_order = self.orders.taken().is_some();
             self.walker.wanders = self.orders.wanders();
             let goal = self.walker.goal();
             self.walker.update(&self.graph, loaded, dt, |_, at| {
@@ -835,22 +830,59 @@ mod tests {
     }
 
     #[test]
-    fn he_takes_the_one_he_picks_and_a_trip_to_a_shop_comes_between_orders() {
+    fn no_orders_come_on_a_trip_to_a_shop() {
+        let mut game = Game::new(restaurants(&[at(10)]));
+        let shops = restaurants(&[at(39)]);
+        game.walker.set_shops(&shops, Default::default());
+        game.walker.speed_mps = 1.0;
+        for _ in 0..5 {
+            game.frame(1.0);
+        }
+        // The way there takes far longer than any wait.
+        game.walker.set_shopping(&game.graph, true);
+        let walked = game.until(1.0, |game| {
+            assert!(matches!(game.orders.stage, Stage::Waiting { .. }));
+            game.walker.arrived == Some(Arrival::Shop)
+        });
+        assert!(walked > WAIT_S.1 + CHOOSE_S, "{walked} s");
+        // The wait starts there.
+        let waited = game.until(0.1, |game| !game.orders.offers().is_empty());
+        assert!((9.8..61.0).contains(&waited), "{waited} s");
+
+        // Emptying the cart on the way there lets them come again.
+        game.orders = Orders::new(None, random);
+        game.walker = Walker::new(at(5));
+        game.walker.set_shops(&shops, Default::default());
+        game.walker.set_shopping(&game.graph, true);
+        game.frame(0.1);
+        assert_eq!(game.walker.goal(), Some(at(39)));
+        game.walker.set_shopping(&game.graph, false);
+        game.until(1.0, |game| !game.orders.offers().is_empty());
+    }
+
+    #[test]
+    fn orders_come_while_no_shop_can_be_reached() {
+        let cut_off = node_id(9253 * 4096 + 2000, 6039 * 4096 + 3750);
+        for shops in [restaurants(&[]), restaurants(&[cut_off])] {
+            let mut game = Game::new(restaurants(&[at(10)]));
+            game.walker.set_shops(&shops, Default::default());
+            game.walker.set_shopping(&game.graph, true);
+            game.until(1.0, |game| !game.orders.offers().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_trip_to_a_shop_waits_for_the_orders_that_have_come() {
         let mut game = Game::new(restaurants(&[at(10)]));
         game.walker
             .set_shops(&restaurants(&[at(39)]), Default::default());
         game.until(1.0, |game| !game.orders.offers().is_empty());
         let picked = game.orders.offers()[2].clone();
-        // He sets off to the shop, and takes an order on the way.
         game.walker.set_shopping(&game.graph, true);
         game.frame(0.1);
-        assert_eq!(game.walker.goal(), Some(at(39)));
+        assert_eq!(game.walker.goal(), None);
         game.orders.take(2);
         assert_eq!(game.orders.taken(), Some(&picked));
-        game.until(1.0, |game| game.walker.position() == node_world(at(39)));
-        // Asked for on the way to the restaurant, the next trip waits for the delivery.
-        game.until(1.0, |game| game.walker.goal() == Some(picked.pickup));
-        game.walker.set_shopping(&game.graph, true);
         game.until(1.0, |game| {
             assert_ne!(game.walker.goal(), Some(at(39)));
             !game.delivered.is_empty()
