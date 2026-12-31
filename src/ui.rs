@@ -8,7 +8,6 @@ use macroquad::prelude::*;
 use osm_walker::places::{PlaceId, PlaceKind, Places};
 use osm_walker::style::{self, hex, rgba};
 
-use crate::area_map::HALO;
 use crate::art::{self, Picture};
 use crate::face::{self, Emotion, Pose};
 use crate::label_draw::{LabelFont, Weight};
@@ -1282,31 +1281,17 @@ pub fn place_picture(kind: PlaceKind) -> Picture {
     }
 }
 
-/// Every placed shop or restaurant with its number; `to_screen` gives the pixel of a world fraction.
+/// Every placed shop or restaurant; `to_screen` gives the pixel of a world fraction.
 pub fn draw_all_places(
     kind: PlaceKind,
     places: &Places,
     lit: impl Fn(PlaceId) -> bool,
     to_screen: impl Fn((f64, f64)) -> Vec2,
-    font: &LabelFont,
 ) {
-    for (i, (&id, place)) in places.iter().enumerate() {
-        let Some(c) = place.world().map(&to_screen) else {
-            continue;
-        };
-        draw_place(place_picture(kind), c, lit(id));
-        let look = |rgb| Look(CAPTION, Weight::SemiBold, hex(rgb));
-        let (x, y) = (c.x + 19.0, baseline(c.y, CAPTION));
-        for by in HALO {
-            text_on(
-                font,
-                &i.to_string(),
-                x + by.x,
-                y + by.y,
-                look(style::SURFACE),
-            );
+    for (&id, place) in places {
+        if let Some(world) = place.world() {
+            draw_place(place_picture(kind), to_screen(world), lit(id));
         }
-        text_on(font, &i.to_string(), x, y, look(style::TEXT));
     }
 }
 

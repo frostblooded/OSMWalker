@@ -1245,7 +1245,7 @@ async fn play() {
         let previewed = preview.map(|i| &orders.offers()[i]);
         if show_places[0] {
             #[cfg(debug_assertions)]
-            ui::draw_all_places(PlaceKind::Shop, shops, |_| false, to_screen, font);
+            ui::draw_all_places(PlaceKind::Shop, shops, |_| false, to_screen);
         } else if let Some(walker) = walker.as_ref().filter(|_| show_fps) {
             for (_, world) in walker.open_shops() {
                 ui::draw_place(Picture::Shop, to_screen(world), false);
@@ -1253,13 +1253,7 @@ async fn play() {
         }
         if show_places[1] {
             #[cfg(debug_assertions)]
-            ui::draw_all_places(
-                PlaceKind::Restaurant,
-                restaurants,
-                |_| false,
-                to_screen,
-                font,
-            );
+            ui::draw_all_places(PlaceKind::Restaurant, restaurants, |_| false, to_screen);
         } else if show_fps {
             for (id, world) in orders::open_restaurants(restaurants, &locks) {
                 let lit = previewed.is_some_and(|order| order.restaurant == id);

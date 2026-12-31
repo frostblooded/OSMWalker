@@ -564,7 +564,7 @@ pub async fn run() {
         {
             let to_screen = |world| drawn.pixel(world, screen);
             let lit = |id| panel.lights(kind, id);
-            ui::draw_all_places(kind, panel.edits.places(kind), lit, to_screen, &font);
+            ui::draw_all_places(kind, panel.edits.places(kind), lit, to_screen);
         }
         #[cfg(debug_assertions)]
         {
