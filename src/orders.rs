@@ -823,7 +823,7 @@ mod tests {
         game.until(1.0, |game| !game.orders.offers().is_empty());
         let picked = game.orders.offers()[2].clone();
         // He sets off to the shop, and takes an order on the way.
-        game.walker.queue_trip();
+        game.walker.set_shopping(&game.graph, true);
         game.frame(0.1);
         assert_eq!(game.walker.goal(), Some(at(39)));
         game.orders.take(2);
@@ -831,7 +831,7 @@ mod tests {
         game.until(1.0, |game| game.walker.position() == node_world(at(39)));
         // Asked for on the way to the restaurant, the next trip waits for the delivery.
         game.until(1.0, |game| game.walker.goal() == Some(picked.pickup));
-        game.walker.queue_trip();
+        game.walker.set_shopping(&game.graph, true);
         game.until(1.0, |game| {
             assert_ne!(game.walker.goal(), Some(at(39)));
             !game.delivered.is_empty()

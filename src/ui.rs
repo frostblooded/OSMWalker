@@ -33,8 +33,6 @@ pub const CONTROL_RADIUS: f32 = 6.0;
 pub const CONTROL_H: f32 = 28.0;
 pub const SWITCH_W: f32 = 36.0;
 pub const SWITCH_H: f32 = 20.0;
-/// How far the segmented control's cells sit inside its track.
-const SEGMENTED_INSET: f32 = 3.0;
 const CORNER_SEGMENTS: usize = 6;
 /// Sideways padding inside buttons.
 const BUTTON_PAD: f32 = 10.0;
@@ -369,47 +367,6 @@ pub fn button(font: &LabelFont, r: Rect, label: &str, kind: ButtonKind, hovered:
     text_centred(font, label, face, Look(BODY, Weight::SemiBold, ink));
 }
 
-/// The cells of a segmented control: equal, inset 3 in the track.
-pub fn segment_rects(track: Rect, n: usize) -> Vec<Rect> {
-    let w = (track.w - 2.0 * SEGMENTED_INSET) / n as f32;
-    let h = track.h - 2.0 * SEGMENTED_INSET;
-    let (x, y) = (track.x + SEGMENTED_INSET, track.y + SEGMENTED_INSET);
-    let cell = |i| Rect::new(x + i as f32 * w, y, w, h);
-    (0..n).map(cell).collect()
-}
-
-/// A segment's label weight and ink: SemiBold `TEXT` when selected, else Regular, in `TEXT` when
-/// hovered and `TEXT_MUTED` otherwise.
-pub fn segment_ink(i: usize, selected: usize, hovered: Option<usize>) -> (Weight, u32) {
-    if i == selected {
-        (Weight::SemiBold, style::TEXT)
-    } else if hovered == Some(i) {
-        (Weight::Regular, style::TEXT)
-    } else {
-        (Weight::Regular, style::TEXT_MUTED)
-    }
-}
-
-pub fn segmented(
-    font: &LabelFont,
-    track: Rect,
-    labels: &[&str],
-    selected: usize,
-    hovered: Option<usize>,
-) {
-    rounded_rect(track, CONTROL_RADIUS + SEGMENTED_INSET, hex(style::TRACK));
-    let cells = segment_rects(track, labels.len());
-    for (i, (cell, label)) in cells.into_iter().zip(labels).enumerate() {
-        if i == selected {
-            let face = Rect::new(cell.x, cell.y, cell.w, cell.h - 2.0);
-            rounded_rect(lower(face, 2.0), CONTROL_RADIUS, hex(style::EDGE));
-            rounded_rect(face, CONTROL_RADIUS, hex(style::SURFACE));
-        }
-        let (weight, ink) = segment_ink(i, selected, hovered);
-        text_centred(font, label, cell, Look(BODY, weight, hex(ink)));
-    }
-}
-
 /// The focused field's text cursor.
 #[derive(Clone, Copy)]
 pub struct Caret {
@@ -530,6 +487,8 @@ pub enum Icon {
     Warning,
     /// Two upright bars, 10x12.
     Pause,
+    /// A line 10 wide.
+    Minus,
 }
 
 pub fn icon(icon: Icon, c: Vec2, color: Color) {
@@ -633,6 +592,7 @@ pub fn icon(icon: Icon, c: Vec2, color: Color) {
                 rounded_rect(bar, 1.0, color);
             }
         }
+        Icon::Minus => draw_line(c.x - 5.0, c.y, c.x + 5.0, c.y, 2.0, color),
     }
 }
 
@@ -1316,7 +1276,6 @@ pub enum Control {
     Field,
     /// A whole-row hit target: switch rows and the collapsible row.
     Row,
-    Segmented,
 }
 
 /// Draws only inside `clip` until called with `None`.
@@ -1527,26 +1486,6 @@ impl<'a> Column<'a> {
         self.pressed(r)
     }
 
-    /// A segmented control over `labels`; a press on a cell selects it.
-    pub fn segmented(&mut self, track: Rect, labels: &[&str], selected: &mut usize) -> bool {
-        self.controls.push((track, Control::Segmented));
-        let mut changed = false;
-        let mut hovered = None;
-        for (i, cell) in segment_rects(track, labels.len()).into_iter().enumerate() {
-            if self.hovered(cell) {
-                hovered = Some(i);
-            }
-            if self.pressed(cell) && *selected != i {
-                *selected = i;
-                changed = true;
-            }
-        }
-        if let Some(font) = self.font {
-            segmented(font, track, labels, *selected, hovered);
-        }
-        changed
-    }
-
     /// A row that opens in place: `label` left, `summary` and a chevron right.
     pub fn collapsible(&mut self, label: &str, summary: &str, open: &mut bool) {
         let r = self.take(CONTROL_H);
@@ -1660,31 +1599,6 @@ pub mod tests {
     }
 
     #[test]
-    fn segments_are_equal_and_inside_the_track() {
-        let track = Rect::new(0.0, 0.0, 276.0, 32.0);
-        let cells = segment_rects(track, 3);
-        assert_eq!(cells.len(), 3);
-        for c in &cells {
-            assert_eq!((c.w, c.h), (90.0, 26.0));
-            assert!(c.x >= track.x && c.right() <= track.right() + 1e-3);
-            assert!(c.y >= track.y && c.bottom() <= track.bottom());
-        }
-    }
-
-    #[test]
-    fn a_hovered_unselected_segment_is_inked_in_text() {
-        let regular = |rgb| (Weight::Regular, rgb);
-        assert_eq!(segment_ink(0, 1, None), regular(style::TEXT_MUTED));
-        assert_eq!(segment_ink(0, 1, Some(0)), regular(style::TEXT));
-        // Hovering another cell leaves this one muted.
-        assert_eq!(segment_ink(0, 1, Some(1)), regular(style::TEXT_MUTED));
-        // The selected cell looks the same hovered or not.
-        for hovered in [None, Some(0), Some(1)] {
-            assert_eq!(segment_ink(1, 1, hovered), (Weight::SemiBold, style::TEXT));
-        }
-    }
-
-    #[test]
     fn ellipsize_cuts_to_fit() {
         let m = |s: &str| s.chars().count() as f32 * 10.0;
         assert_eq!(ellipsize("бул. Витоша", 200.0, &m), "бул. Витоша");
@@ -1740,7 +1654,6 @@ pub mod tests {
             "With the way to the restaurant and the wait",
             "Orders · 0123456789 to pick from",
             "0123456789 orders",
-            "Go to shop now",
             "Delivered!",
             "0123456789 <· min km",
             "Levels · Classes · Paths",
@@ -1776,8 +1689,6 @@ pub mod tests {
             "× pay",
             "× per order",
             "Shop · 0123456789 in the cart",
-            "Items",
-            "Cart · 0123456789",
             "Close",
             "Add to cart",
             "0123456789 € more needed",
@@ -1794,16 +1705,14 @@ pub mod tests {
             "Multiplier",
             "No effect",
             "Nothing for sale",
-            "Remove, get 0123456789 € back",
-            "Your cart is empty",
-            "Go to shop after this order",
-            "Add items first",
-            "Shop is next",
-            "On the way to the shop",
-            "No shop in the open areas yet",
+            "Take one out, get 0123456789 € back",
+            "0123456789 in the cart",
+            "Going to the shop",
+            "Shop after this order",
+            "No shop to go to yet",
+            "Open an area with a shop",
             "0123456789 items received",
             "1 item received",
-            "Nothing to pick up",
         ];
         let fixed = fixed.into_iter().chain(RESET_WARNING).chain(RESET_FAILED);
         for s in fixed {

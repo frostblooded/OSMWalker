@@ -76,7 +76,7 @@ pub const ACCENT: u32 = 0x1a73e8;
 pub const ACCENT_STRONG: u32 = 0x0b57d0;
 /// Armed button fill (waiting for a map click), icon toggles that are on, the bar on arrival.
 pub const ACCENT_TINT: u32 = 0xe8f0fe;
-/// Lower edge of cards and of the selected segment, the side panel's left edge.
+/// Lower edge of cards, the side panel's left edge.
 pub const EDGE: u32 = 0xb6c2cf;
 /// Border and lower edge of white buttons (3:1 on white).
 pub const CONTROL_EDGE: u32 = 0x7f8b98;

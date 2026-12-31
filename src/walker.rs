@@ -44,6 +44,13 @@ fn walkable_links(graph: &StreetGraph, n: NodeId) -> impl Iterator<Item = (NodeI
         .filter(move |&(m, _)| graph.edge(n, m).is_some_and(|e| e.2 != RoadClass::Rail))
 }
 
+/// The nearer end of the walkable edge within `SNAP_M` of `position`.
+fn nearest_end(graph: &StreetGraph, position: (f64, f64)) -> Option<NodeId> {
+    let (a, b) = snap(graph, position, &filter(), SNAP_M)?.edge;
+    let away = |n| distance_m(position, node_world(n));
+    Some(if away(b) < away(a) { b } else { a })
+}
+
 /// An unfinished `open_nodes`.
 pub struct Search {
     seen: HashSet<NodeId>,
@@ -385,16 +392,18 @@ impl Walker {
         }
     }
 
-    /// Sends him to the nearest shop once he is done with his goal; nothing changes when a trip is
-    /// queued or running already.
-    pub fn queue_trip(&mut self) {
-        self.tries.get_or_insert_default();
-    }
-
-    /// Drops a queued trip; one that is running goes on.
-    pub fn cancel_trip(&mut self) {
-        if self.trip() == Trip::Queued {
-            self.tries = None;
+    /// Queues a trip to the nearest shop while he `wants` something there, if he has none yet.
+    /// Without it the trip ends, and one that is running leaves him where he stands.
+    pub fn set_shopping(&mut self, graph: &StreetGraph, wants: bool) {
+        if wants {
+            self.tries.get_or_insert_default();
+            return;
+        }
+        self.tries = None;
+        if self.trip() == Trip::Going {
+            self.stands = self.position();
+            self.at = nearest_end(graph, self.stands).unwrap_or(self.at);
+            self.state = State::Idle;
         }
     }
 
@@ -422,9 +431,7 @@ impl Walker {
         goal: Option<NodeId>,
         progress: f64,
     ) -> Option<Self> {
-        let (a, b) = snap(graph, position, &filter(), SNAP_M)?.edge;
-        let away = |n| distance_m(position, node_world(n));
-        let mut walker = Walker::new(if away(b) < away(a) { b } else { a });
+        let mut walker = Walker::new(nearest_end(graph, position)?);
         walker.stands = position;
         if let Some(goal) = goal {
             walker.set_goal(graph, goal, progress, usize::MAX);
@@ -1656,8 +1663,8 @@ mod tests {
         walker.set_shops(&shops(&[(1, e), (2, at(2390, 2050))]), Trip::None);
         walker.update(&graph, all_loaded, 0.0, |_, _| Some(b));
         walker.update(&graph, all_loaded, 0.0, |_, _| None);
-        walker.queue_trip();
-        walker.queue_trip();
+        walker.set_shopping(&graph, true);
+        walker.set_shopping(&graph, true);
         // He finishes his walk first.
         assert_eq!((walker.trip(), walker.goal()), (Trip::Queued, Some(b)));
         assert_eq!(walker.kept().trip, Trip::Queued);
@@ -1666,18 +1673,13 @@ mod tests {
         // The shop at `d` is nearer than the one at `e`.
         assert_eq!((walker.trip(), walker.goal()), (Trip::Going, Some(d)));
         assert_eq!(walker.goal_name(), Some(&goal_name(GoalKind::At, "Shop")));
-        walker.cancel_trip();
-        assert_eq!(
-            walker.kept().trip,
-            Trip::Going,
-            "a running trip was cancelled"
-        );
+        assert_eq!(walker.kept().trip, Trip::Going);
         assert_eq!(arrive(&mut walker, &graph, c), (Arrival::Shop, d));
         assert_eq!((walker.trip(), walker.goal()), (Trip::None, Some(c)));
 
-        // Cancelled, he only takes the goals he picks.
-        walker.queue_trip();
-        walker.cancel_trip();
+        // With nothing to get there any more, he only takes the goals he picks.
+        walker.set_shopping(&graph, true);
+        walker.set_shopping(&graph, false);
         assert_eq!(walker.trip(), Trip::None);
         assert_eq!(arrive(&mut walker, &graph, a), (Arrival::Goal, c));
         assert_eq!(walker.goal(), Some(a));
@@ -1689,6 +1691,27 @@ mod tests {
             there.update(&graph, all_loaded, 0.0, |_, _| None);
         }
         assert_eq!((there.arrived, there.at), (Some(Arrival::Shop), d));
+    }
+
+    #[test]
+    fn a_running_trip_that_ends_leaves_him_where_he_stands() {
+        let (a, b, c) = (at(1000, 1000), at(1100, 1000), at(3000, 1000));
+        let graph = graph_of(vec![(CELL, vec![way(RoadClass::Minor, "", vec![a, b, c])])]);
+        let mut walker = Walker::new(a);
+        walker.set_shops(&shops(&[(1, c)]), Trip::Queued);
+        for dt in [0.0, 0.0, 10.0] {
+            walker.update(&graph, all_loaded, dt, |_, _| None);
+        }
+        let stood = walker.position();
+        assert!(stood != node_world(a) && walker.trip() == Trip::Going);
+        walker.set_shopping(&graph, false);
+        assert_eq!((walker.trip(), walker.goal()), (Trip::None, None));
+        assert_eq!((walker.position(), walker.at), (stood, b));
+        // An order's goal is not his trip's, so it stays.
+        walker.update(&graph, all_loaded, 0.0, |_, _| Some(a));
+        walker.set_shopping(&graph, false);
+        assert_eq!(walker.goal(), Some(a));
+        assert_eq!(arrive(&mut walker, &graph, a), (Arrival::Goal, a));
     }
 
     #[test]

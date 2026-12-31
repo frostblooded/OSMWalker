@@ -29,7 +29,7 @@ Map labels slide under the chrome, like roads and buildings; never hide a label 
 
 - The map is the main task. Chrome takes the least room that still reads at a glance.
 - Three type sizes across all chrome, plus two larger ones for the shop's figures. Rank with colour and weight, not more sizes.
-- At most one prominent (filled) control in view. Everything else is quiet. In the game it is the shop's "Go to shop after this order" or Take on the best order, beside the prices, in the shop and on the open sign of an area for sale, which are all filled because buying is what they are for; the tabs stay white. The Esc menu dims it.
+- At most one prominent (filled) control in view. Everything else is quiet. In the game it is Take on the best order, beside the prices, in the shop and on the open sign of an area for sale, which are all filled because buying is what they are for; the tabs stay white. The Esc menu dims it.
 - Status (goal, distance, searching) is a compact line or chip next to what it describes, never a full-width block.
 
 ## Grouping and placement
@@ -51,7 +51,7 @@ Map labels slide under the chrome, like roads and buildings; never hide a label 
 
 - Chrome fits on one row per place. Only the bar may take a second row: for a moment on arrival, and always while it is under 500 wide.
 - Never give a single control its own row or box when it can join a neighbour.
-- Show a control only when it applies. The bar's Follow, Path and menu button and the panel's tabs are the exception: they stay, so they never move under the mouse. So is the shop's trip button, which is disabled while the cart is empty.
+- Show a control only when it applies. The bar's Follow, Path and menu button and the panel's tabs are the exception: they stay, so they never move under the mouse.
 - Shorten text: drop words the context gives.
 
 ## Spacing and size

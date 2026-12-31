@@ -1737,8 +1737,8 @@ fn debug_window_pages_and_number_field_keys() {
     app.assert_running();
 }
 
-/// The shop from its tab to the backpack: he buys an item, sends himself to the shop, and there gets
-/// it. The save has it at every step, and he pays once.
+/// The shop from its tab to the backpack: he buys an item, takes it out and buys it again, which
+/// sends him to the shop, and there gets it. The save has it at every step, and he pays once.
 #[test]
 fn he_buys_an_item_and_fetches_it_at_the_shop() {
     if !window_tests_enabled() {
@@ -1766,13 +1766,18 @@ fn he_buys_an_item_and_fetches_it_at_the_shop() {
     let pid = app.child.id();
     // The shop's tab, then the first price.
     click_window(pid, (778, 126));
-    click_window(pid, (750, 128));
+    click_window(pid, (750, 88));
     let bought = save();
     assert_eq!(bought["cart"][0]["item"], 0, "{bought}");
     assert_eq!(bought["money"], 70, "{bought}");
-    assert!(bought["trip"].is_null(), "{bought}");
+    assert!(bought["trip"].is_string(), "{bought}");
+    // The minus.
+    click_window(pid, (690, 88));
+    let refunded = save();
+    assert_eq!(refunded["money"], 120, "{refunded}");
+    assert!(refunded["trip"].is_null(), "{refunded}");
 
-    click_window(pid, (662, 572));
+    click_window(pid, (750, 88));
     let sent = save();
     assert!(sent["trip"].is_string(), "{sent}");
 

@@ -1,5 +1,5 @@
-//! The shop page of the side panel: the items he can buy, his cart, what an order pays him, and the
-//! button that sends him to the nearest shop. The game goes on beside it.
+//! The shop page of the side panel: the items he can buy, how many of each are in his cart, what an
+//! order pays him, and his trip to the shop. The game goes on beside it.
 
 use macroquad::prelude::*;
 use osm_walker::items::{Item, ItemId, Items, Modifier};
@@ -15,61 +15,38 @@ use crate::ui::{
 };
 
 const SCROLL_STEP: f32 = 32.0;
-const ITEMS: usize = 0;
-const CART: usize = 1;
 const PULSE_S: f64 = 0.22;
-const UNKNOWN: &str = "Unknown item";
 const AN_ORDER: &str = "an order";
+const NO_SHOP: &str = "No shop to go to yet";
 
 /// Where the page's fixed parts go.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Layout {
     panel: Rect,
-    tabs: Rect,
-    /// What is under the tabs, down to the divider.
+    /// The list, down to the divider.
     content: Rect,
     divider: f32,
-    /// The top of the line that says what an order pays.
-    pay: f32,
-    footer: Rect,
+    /// What an order pays, and his trip.
+    pay: Rect,
 }
 
 /// The page on the side panel as drawn, `wide` or not.
 pub fn layout(panel: Rect, wide: bool) -> Layout {
     let (x, w) = (panel.x + PAD, panel.w - 2.0 * PAD);
-    let footer = Rect::new(x, panel.bottom() - 44.0, w, 32.0);
-    let (tabs, top, pay) = if wide {
-        let tabs = Rect::new(x, panel.y + 68.0, w, 32.0);
-        (tabs, panel.y + 108.0, footer.y - 36.0)
-    } else {
-        // Its close button is on the same row.
-        let tabs = Rect::new(x, panel.y + 10.0, panel.w - 60.0, 30.0);
-        (tabs, panel.y + 48.0, footer.y - 33.0)
-    };
+    let (top, under) = if wide { (68.0, 12.0) } else { (48.0, 8.0) };
+    let pay = Rect::new(x, panel.bottom() - under - 32.0, w, 32.0);
     let (bottom, divider) = if wide {
-        (pay - 8.0, pay - 5.0)
+        (pay.y - 11.0, pay.y - 8.0)
     } else {
-        (pay - 4.0, pay - 4.0)
+        (pay.y - 6.0, pay.y - 6.0)
     };
-    let content = Rect::new(x, top, w, bottom - top);
+    let top = panel.y + top;
     Layout {
         panel,
-        tabs,
-        content,
+        content: Rect::new(x, top, w, bottom - top),
         divider,
         pay,
-        footer,
     }
-}
-
-/// What the footer says about the trip to the shop.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Footer {
-    Going,
-    Queued,
-    NoShop,
-    EmptyCart,
-    Ready,
 }
 
 /// What the page shows, besides its own state.
@@ -97,13 +74,30 @@ impl<'a> Shop<'a> {
         }
     }
 
-    fn footer(&self) -> Footer {
+    /// The items on sale, then those in the cart that no longer are.
+    fn rows(&self) -> Vec<Row<'a>> {
+        let rows = self.items.iter().map(|(&id, item)| {
+            let in_cart = self.save.cart.iter().filter(|entry| entry.item == id);
+            Row {
+                id,
+                item,
+                in_cart: in_cart.count(),
+            }
+        });
+        let (mut rows, others): (Vec<_>, Vec<_>) = rows.partition(|row| row.item.sold);
+        rows.extend(others.into_iter().filter(|row| row.in_cart > 0));
+        rows
+    }
+
+    /// What he is told about his trip; None with nothing to get.
+    fn status(&self) -> Option<&'static str> {
+        const GOING: &str = "Going to the shop";
         match self.trip {
-            Trip::Going => Footer::Going,
-            Trip::Queued => Footer::Queued,
-            Trip::None if !self.has_shop => Footer::NoShop,
-            Trip::None if self.save.cart.is_empty() => Footer::EmptyCart,
-            Trip::None => Footer::Ready,
+            Trip::Going => Some(GOING),
+            _ if self.save.cart.is_empty() => None,
+            _ if !self.has_shop => Some(NO_SHOP),
+            _ if self.has_order => Some("Shop after this order"),
+            _ => Some(GOING),
         }
     }
 
@@ -119,6 +113,12 @@ impl<'a> Shop<'a> {
     }
 }
 
+struct Row<'a> {
+    id: ItemId,
+    item: &'a Item,
+    in_cart: usize,
+}
+
 /// What a press on the page does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
@@ -127,8 +127,6 @@ pub enum Action {
     TooDear,
     /// The cart's entry at this index.
     Remove(usize),
-    Queue,
-    Cancel,
 }
 
 /// One frame of the page.
@@ -143,8 +141,6 @@ struct Shown {
 
 #[derive(Debug, Default, PartialEq)]
 pub struct ShopCard {
-    /// `ITEMS` or `CART`.
-    tab: usize,
     scroll: f32,
     /// When he last bought an item.
     bought: Option<f64>,
@@ -165,18 +161,11 @@ fn rows_h(n: usize) -> f32 {
 }
 
 impl ShopCard {
-    pub fn on_cart() -> Self {
-        ShopCard {
-            tab: CART,
-            ..ShopCard::default()
-        }
-    }
-
     /// Takes this frame's press and wheel, and says what the press did.
     pub fn input(
         &mut self,
         l: &Layout,
-        (save, items, walker): (&mut Save, &Items, &mut Walker),
+        (save, items, walker): (&mut Save, &Items, &Walker),
         input: Input,
         wheel: f32,
         now: f64,
@@ -195,9 +184,7 @@ impl ShopCard {
                 self.bought = Some(now);
             }
             Action::TooDear => {}
-            Action::Remove(index) => save.remove_from_cart(index, walker),
-            Action::Queue => walker.queue_trip(),
-            Action::Cancel => walker.cancel_trip(),
+            Action::Remove(index) => save.remove_from_cart(index),
         }
         shown.action
     }
@@ -235,77 +222,57 @@ impl ShopCard {
         measure: Measure,
     ) -> Shown {
         let mut action = None;
-        let mut column = Column::new(l.tabs, l.panel, input, font, measure);
-        let cart = match shop.save.cart.len() {
-            0 => "Cart".to_string(),
-            n => format!("Cart · {n}"),
-        };
-        if column.segmented(l.tabs, &["Items", &cart], &mut self.tab) {
-            self.scroll = 0.0;
-        }
-
-        let sold = shop.items.iter().filter(|(_, item)| item.sold);
-        let rows = if self.tab == ITEMS {
-            sold.clone().count()
-        } else {
-            shop.save.cart.len()
-        };
+        let mut column = Column::new(l.content, l.panel, input, font, measure);
+        let rows = shop.rows();
         let list = l.content;
-        let full = rows_h(rows);
+        let full = rows_h(rows.len());
         self.scroll = self.scroll.clamp(0.0, (full - list.h).max(0.0));
-        let row = |i: usize| {
-            let y = list.y + 1.0 - self.scroll + i as f32 * ROW_PITCH;
-            Rect::new(list.x, y, list.w, ROW_H)
-        };
         column.clip = list;
         if font.is_some() {
             ui::scissor(Some(list));
         }
-        if rows == 0 {
-            let empty = if self.tab == ITEMS {
-                "Nothing for sale"
-            } else {
-                "Your cart is empty"
-            };
-            if let Some(font) = font {
-                let look = ui::body(style::TEXT_SUBTLE);
-                let x = list.center().x - column.width(empty) / 2.0;
-                ui::text_on(font, empty, x, list.y + 38.0, look);
-            }
-        } else if self.tab == ITEMS {
-            let price_w = |(_, item): (_, &Item)| strong_width(measure, &price(item.price));
-            let price_w = sold.clone().map(price_w).fold(0.0, f32::max).ceil();
-            let price_w = (price_w + 16.0).max(58.0);
-            for (i, (&id, item)) in sold.enumerate() {
-                let r = row(i);
-                draw_row(&column, r);
-                let owned = shop.save.owned.get(&id).copied().unwrap_or(0);
-                let button = Rect::new(r.right() - 6.0 - price_w, r.y + 5.0, price_w, CONTROL_H);
-                row_text(&mut column, r, button.x - 8.0, Some(item), owned);
-                if price_button(&mut column, button, item.price, shop.save.money) {
-                    action = Some(if shop.lacks(item) == 0 {
-                        Action::Add(id)
-                    } else {
-                        Action::TooDear
-                    });
+        if let (true, Some(font)) = (rows.is_empty(), font) {
+            let empty = "Nothing for sale";
+            let x = list.center().x - column.width(empty) / 2.0;
+            let look = ui::body(style::TEXT_SUBTLE);
+            ui::text_on(font, empty, x, list.y + 38.0, look);
+        }
+        let widest = |labels: &mut dyn Iterator<Item = String>| {
+            let widths = labels.map(|label| strong_width(measure, &label));
+            widths.fold(0.0, f32::max).ceil()
+        };
+        let sold = rows.iter().filter(|row| row.item.sold);
+        let price_w = (widest(&mut sold.map(|row| price(row.item.price))) + 14.0).max(52.0);
+        let count_w = (widest(&mut rows.iter().map(|row| row.in_cart.to_string())) + 8.0).max(20.0);
+        for (i, &Row { id, item, in_cart }) in rows.iter().enumerate() {
+            let y = list.y + 1.0 - self.scroll + i as f32 * ROW_PITCH;
+            let r = Rect::new(list.x, y, list.w, ROW_H);
+            draw_row(&column, r);
+            let button = Rect::new(r.right() - 6.0 - price_w, r.y + 5.0, price_w, CONTROL_H);
+            let mut right = button.x - 8.0;
+            // The last one he added.
+            let last = shop.save.cart.iter().rposition(|entry| entry.item == id);
+            if let Some(last) = last {
+                let w = CONTROL_H + count_w;
+                let count = Rect::new(button.x - 6.0 - w, button.y, w, CONTROL_H);
+                right = count.x - 4.0;
+                if cart_count(&mut column, count, in_cart, shop.save.cart[last].paid) {
+                    action = Some(Action::Remove(last));
                 }
             }
-        } else {
-            for (i, entry) in shop.save.cart.iter().enumerate() {
-                let r = row(i);
-                let item = shop.items.get(&entry.item);
-                draw_row(&column, r);
-                let paid = price(entry.paid);
-                let x = l.panel.right() - 48.0 - strong_width(measure, &paid);
+            let owned = shop.save.owned.get(&id).copied().unwrap_or(0);
+            row_text(&mut column, r, right, item, owned);
+            if !item.sold {
                 if let Some(font) = font {
-                    ui::text_on(font, &paid, x, r.y + 24.5, ui::strong(style::TEXT_MUTED));
+                    let look = ui::caption(style::TEXT_SUBTLE);
+                    ui::text_centred(font, "Not sold", button, look);
                 }
-                row_text(&mut column, r, x - 8.0, item, 0);
-                let x = l.panel.right() - 44.0;
-                let r = Rect::new(x, r.y + 6.0, CONTROL_H, CONTROL_H);
-                if column.icon_button(r, Icon::Close, &format!("Remove, get {paid} back")) {
-                    action = Some(Action::Remove(i));
-                }
+            } else if price_button(&mut column, button, item.price, shop.save.money) {
+                action = Some(if shop.lacks(item) == 0 {
+                    Action::Add(id)
+                } else {
+                    Action::TooDear
+                });
             }
         }
         column.clip = l.panel;
@@ -318,8 +285,11 @@ impl ShopCard {
             }
             ui::divider(list.x, l.divider, list.w);
         }
+        if shop.status() == Some(NO_SHOP) && column.hovered(l.pay) {
+            column.tooltip = Some(Tip::under(l.pay, "Open an area with a shop"));
+        }
         Shown {
-            action: footer(&mut column, l.footer, shop.footer(), shop.has_order).or(action),
+            action,
             tip: column.tooltip,
             controls: column.controls,
         }
@@ -379,21 +349,20 @@ fn draw_row(column: &Column, r: Rect) {
 
 /// A row's two lines, up to `right`: an item's name and what it does. A long name goes on in the
 /// second line; what is cut then shows whole in a tooltip. After the first line a badge says how many
-/// he has, if any. The item is `None` when it no longer exists.
-fn row_text(column: &mut Column, r: Rect, right: f32, item: Option<&Item>, owned: u64) {
+/// he has, if any.
+fn row_text(column: &mut Column, r: Rect, right: f32, item: &Item, owned: u64) {
     let x = r.x + ROW_TEXT_X;
     let max = right - x;
     let measure = column.measure;
     let strong_w = |s: &str| strong_width(measure, s);
-    let name = item.map_or(UNKNOWN, |item| &item.name);
-    let effect = item.map(|item| effect(item).ok_or("No effect"));
+    let name = item.name.as_str();
+    let effect = effect(item);
     let (does, look) = match &effect {
-        Some(Ok(does)) => {
+        Some(does) => {
             let look = Look(ui::BODY, Weight::Bold, hex(style::ACCENT_STRONG));
             (does.as_str(), look)
         }
-        Some(Err(none)) => (*none, ui::caption(style::TEXT_SUBTLE)),
-        None => ("", ui::caption(style::TEXT_SUBTLE)),
+        None => ("No effect", ui::caption(style::TEXT_SUBTLE)),
     };
     let does_w = |s: &str| measure(s, look.0, look.1);
 
@@ -435,7 +404,7 @@ fn row_text(column: &mut Column, r: Rect, right: f32, item: Option<&Item>, owned
         let goal_x = effect_x + does_w(&does_cut) + 5.0;
         let subtle = ui::caption(style::TEXT_SUBTLE);
         let goal_w = measure(AN_ORDER, subtle.0, subtle.1);
-        if matches!(effect, Some(Ok(_))) && goal_x + goal_w <= max {
+        if effect.is_some() && goal_x + goal_w <= max {
             ui::text_on(font, AN_ORDER, x + goal_x, lower, subtle);
         }
     }
@@ -444,6 +413,30 @@ fn row_text(column: &mut Column, r: Rect, right: f32, item: Option<&Item>, owned
     if cut && column.hovered(text) {
         column.tooltip = Some(Tip::under(text, &format!("{name} · {does}")));
     }
+}
+
+/// The box at `r` with a minus and how many of an item are `in_cart`; true when the minus, which
+/// gives back what he `paid`, is pressed.
+fn cart_count(column: &mut Column, r: Rect, in_cart: usize, paid: u64) -> bool {
+    let minus = Rect { w: CONTROL_H, ..r };
+    column.controls.push((minus, Control::Button));
+    let hovered = column.hovered(minus);
+    if hovered {
+        let label = format!("Take one out, get {} back", price(paid));
+        column.tooltip = Some(Tip::under(minus, &label));
+    } else if column.hovered(r) {
+        column.tooltip = Some(Tip::under(r, &format!("{in_cart} in the cart")));
+    }
+    if let Some(font) = column.font {
+        ui::rounded_rect(ui::lower(r, 3.0), 8.0, hex(style::ROW_EDGE));
+        ui::bordered(r, 8.0, hex(style::SURFACE), style::CONTROL_BORDER);
+        let (at, ink) = ui::raised(minus, ButtonKind::Secondary.face(), hovered);
+        ui::icon(Icon::Minus, at.center(), ink);
+        let count = Rect::new(minus.right(), r.y, r.w - minus.w, r.h);
+        let look = ui::strong(style::TEXT);
+        ui::text_centred(font, &in_cart.to_string(), count, look);
+    }
+    column.pressed(minus)
 }
 
 /// The bar under a price at `r` that he can't pay: how much of `euros` is in his `money`.
@@ -485,21 +478,29 @@ fn price_button(column: &mut Column, r: Rect, euros: u64, money: u64) -> bool {
 }
 
 /// What an order of 1 km pays him, and with what is in the cart will pay, the amount drawn `pulse` times
-/// as large.
+/// as large. Under its label how his trip to the shop stands.
 fn draw_pay(font: &LabelFont, l: &Layout, shop: &Shop, pulse: f32) {
-    let (x, right) = (l.panel.x, l.footer.right());
-    face::draw(shop.pose, vec2(x + 25.0, l.pay + 13.0), 26.0, 1.0);
+    let (x, y, right) = (l.panel.x, l.pay.y, l.pay.right());
+    face::draw(shop.pose, vec2(x + 25.0, y + 16.0), 26.0, 1.0);
     let (pays, will_pay) = (shop.save.earnings_with(shop.items, []), shop.will_earn());
     let label = "1 km order pays";
     let (baseline, look) = if pays == will_pay {
         let look = Look(ui::TITLE, Weight::Bold, hex(style::TEXT));
-        (l.pay + 19.0, look)
+        (y + 22.0, look)
     } else {
         let look = Look(ui::FIGURE, Weight::Bold, hex(style::ACCENT_STRONG));
-        (l.pay + 20.0, look)
+        (y + 23.0, look)
     };
     let muted = ui::body(style::TEXT_MUTED);
-    ui::text_on(font, label, x + 46.0, l.pay + 17.5, muted);
+    let mut text_w = font.measure(label, muted.0, muted.1);
+    let mut label_y = y + 20.5;
+    if let Some(status) = shop.status() {
+        label_y = y + 13.0;
+        let look = Look(ui::CAPTION, Weight::SemiBold, hex(style::TEXT));
+        ui::text_on(font, status, x + 46.0, y + 28.0, look);
+        text_w = text_w.max(font.measure(status, look.0, look.1));
+    }
+    ui::text_on(font, label, x + 46.0, label_y, muted);
     let amount = price(will_pay);
     let amount_x = right - font.measure(&amount, look.0, look.1);
     ui::grown(vec2(right, baseline - 6.0), pulse, || {
@@ -508,54 +509,13 @@ fn draw_pay(font: &LabelFont, l: &Layout, shop: &Shop, pulse: f32) {
     if pays != will_pay {
         let old = price(pays);
         let old_x = amount_x - 24.0 - strong_width(&font.measurer(), &old);
-        if old_x >= x + 46.0 + font.measure(label, muted.0, muted.1) + 6.0 {
+        if old_x >= x + 46.0 + text_w + 6.0 {
             let subtle = ui::strong(style::TEXT_SUBTLE);
             ui::text_on(font, &old, old_x, baseline, subtle);
             let c = vec2(pixel::round(amount_x - 12.0), baseline - 5.0);
             ui::icon(Icon::Arrow, c, subtle.2);
         }
     }
-}
-
-/// The trip's state and its button, the same on both tabs.
-fn footer(column: &mut Column, r: Rect, state: Footer, has_order: bool) -> Option<Action> {
-    let go = if has_order {
-        "Go to shop after this order"
-    } else {
-        "Go to shop now"
-    };
-    let status = |column: &Column, s: &str, look| {
-        if let Some(font) = column.font {
-            ui::text_on(font, s, r.x, r.y + 20.0, look);
-        }
-    };
-    let strong = ui::strong(style::TEXT);
-    match state {
-        Footer::Going => status(column, "On the way to the shop", strong),
-        Footer::Queued => {
-            status(column, "Shop is next", strong);
-            let cancel = Rect::new(r.right() - 66.0, r.y, 66.0, 30.0);
-            if column.button(cancel, ui::CANCEL_LABEL, ButtonKind::Secondary) {
-                return Some(Action::Cancel);
-            }
-        }
-        Footer::NoShop => {
-            let look = ui::body(style::TEXT_SUBTLE);
-            status(column, "No shop in the open areas yet", look);
-        }
-        Footer::EmptyCart => {
-            column.button(r, go, ButtonKind::Disabled);
-            if column.hovered(r) {
-                column.tooltip = Some(Tip::under(r, "Add items first"));
-            }
-        }
-        Footer::Ready => {
-            if column.button(r, go, ButtonKind::Primary) {
-                return Some(Action::Queue);
-            }
-        }
-    }
-    None
 }
 
 #[cfg(test)]
@@ -565,13 +525,6 @@ mod tests {
     use osm_walker::places::{self, PlaceId, Places};
     use osm_walker::save::CartEntry;
 
-    const FOOTERS: [Footer; 5] = [
-        Footer::Going,
-        Footer::Queued,
-        Footer::NoShop,
-        Footer::EmptyCart,
-        Footer::Ready,
-    ];
     const SCREENS: [Vec2; 2] = [vec2(800.0, 600.0), vec2(480.0, 360.0)];
 
     fn at(screen: Vec2) -> (Rect, Layout) {
@@ -628,7 +581,7 @@ mod tests {
         }
 
         fn input(&mut self, mouse: Vec2, pressed: bool, wheel: f32) -> Option<Action> {
-            let his = (&mut self.save, &self.items, &mut self.walker);
+            let his = (&mut self.save, &self.items, &self.walker);
             let input = Input { mouse, pressed };
             self.card
                 .input(&self.l, his, input, wheel, 0.0, &noto_measure)
@@ -650,22 +603,13 @@ mod tests {
             shown.tip.map(|tip| tip.label)
         }
 
-        /// The button in row `i`: a price, or the cart's X.
-        fn row_button(&mut self, i: usize) -> Rect {
+        /// Every control: in each row the minus, if any, and the price.
+        fn buttons(&mut self) -> Vec<Rect> {
             let shop = Shop::new(&self.save, &self.items, &self.walker, Pose::CALM);
             let shown = self
                 .card
                 .show(&self.l, &shop, ui::NO_INPUT, None, &noto_measure);
-            shown.controls[1 + i].0
-        }
-
-        fn footer(&self) -> Footer {
-            Shop::new(&self.save, &self.items, &self.walker, Pose::CALM).footer()
-        }
-
-        fn tab(&mut self, i: usize) {
-            let cell = ui::segment_rects(self.l.tabs, 2)[i];
-            assert!(!self.press(cell), "a tab changes no save");
+            shown.controls.into_iter().map(|(r, _)| r).collect()
         }
     }
 
@@ -674,127 +618,88 @@ mod tests {
         let (panel, l) = at(SCREENS[0]);
         let want = Layout {
             panel,
-            tabs: Rect::new(536.0, 68.0, 252.0, 32.0),
-            content: Rect::new(536.0, 108.0, 252.0, 404.0),
-            divider: 515.0,
-            pay: 520.0,
-            footer: Rect::new(536.0, 556.0, 252.0, 32.0),
+            content: Rect::new(536.0, 68.0, 252.0, 477.0),
+            divider: 548.0,
+            pay: Rect::new(536.0, 556.0, 252.0, 32.0),
         };
         assert_eq!(l, want);
         let (_, l) = at(SCREENS[1]);
-        assert_eq!(l.tabs, Rect::new(244.0, 102.0, 188.0, 30.0));
-        assert_eq!(l.content, Rect::new(244.0, 140.0, 224.0, 115.0));
-        assert_eq!((l.divider, l.pay, l.footer.y), (255.0, 259.0, 292.0));
+        assert_eq!(l.content, Rect::new(244.0, 140.0, 224.0, 150.0));
+        assert_eq!(l.divider, 290.0);
+        assert_eq!(l.pay, Rect::new(244.0, 296.0, 224.0, 32.0));
     }
 
     #[test]
-    fn nothing_overlaps_in_any_tab_footer_or_window() {
-        let items = goods(9);
+    fn nothing_overlaps_in_any_window() {
+        let mut items = goods(9);
+        items.get_mut(&ItemId(8)).unwrap().price = 12500;
         for screen in SCREENS {
             let (panel, l) = at(screen);
-            let inside = |a: Rect, b: Rect| {
-                a.x >= b.x && a.y >= b.y && a.right() <= b.right() && a.bottom() <= b.bottom()
+            let mut save = wallet(12345, 100);
+            save.cart.extend((1..9).map(|id| CartEntry {
+                item: ItemId(id),
+                paid: 50,
+            }));
+            let shop = Shop {
+                save: &save,
+                items: &items,
+                trip: Trip::Queued,
+                has_shop: true,
+                has_order: true,
+                pose: Pose::CALM,
             };
-            for state in FOOTERS {
-                for tab in [ITEMS, CART] {
-                    let mut card = ShopCard {
-                        tab,
-                        ..ShopCard::default()
-                    };
-                    let save = wallet(12345, if state == Footer::EmptyCart { 0 } else { 9 });
-                    let shop = Shop {
-                        save: &save,
-                        items: &items,
-                        trip: match state {
-                            Footer::Going => Trip::Going,
-                            Footer::Queued => Trip::Queued,
-                            _ => Trip::None,
-                        },
-                        has_shop: state != Footer::NoShop,
-                        has_order: true,
-                        pose: Pose::CALM,
-                    };
-                    assert_eq!(shop.footer(), state);
-                    let shown = card.show(&l, &shop, ui::NO_INPUT, None, &noto_measure);
-                    let case = format!("{screen}, {state:?}, tab {}", card.tab);
-                    let mut seen: Vec<Rect> = Vec::new();
-                    for (i, (r, _)) in shown.controls.into_iter().enumerate() {
-                        // After the tabs, all but the footer is cut to the list.
-                        let row = i >= 1 && r.y != l.footer.y;
-                        let r = if row { r.intersect(l.content) } else { Some(r) };
-                        let Some(r) = r else { continue };
-                        assert!(r.x >= panel.x && r.right() <= panel.right(), "{case}");
-                        for other in &seen {
-                            assert!(!ui::inset(r, -3.9).overlaps(other), "{case}: {r:?}");
-                        }
-                        seen.push(r);
-                    }
-                    assert!(inside(seen[0], panel), "{case}");
-                    assert!(
-                        l.divider >= l.content.bottom()
-                            && l.divider + 1.0 < l.pay
-                            && l.pay + 28.0 < l.footer.y,
-                        "{case}"
-                    );
-                    assert!(inside(l.footer, panel), "{case}");
+            let mut card = ShopCard::default();
+            let shown = card.show(&l, &shop, ui::NO_INPUT, None, &noto_measure);
+            let controls: Vec<Rect> = shown.controls.into_iter().map(|(r, _)| r).collect();
+            assert_eq!(controls.len(), 18, "a minus and a price in each row");
+            for (i, r) in controls.iter().enumerate() {
+                // Some of the name shows left of them.
+                assert!(r.x >= panel.x + 60.0 && r.right() <= panel.right());
+                for other in &controls[..i] {
+                    assert!(!ui::inset(*r, -3.9).overlaps(other), "{screen}: {r:?}");
                 }
             }
+            assert!(l.divider >= l.content.bottom() && l.divider + 1.0 < l.pay.y);
+            assert!(l.pay.bottom() < panel.bottom());
         }
     }
 
     #[test]
-    fn the_trip_button_is_the_same_on_both_tabs() {
-        for state in FOOTERS {
-            let (_, l) = at(SCREENS[0]);
-            let mut last = None;
-            for tab in [ITEMS, CART] {
-                let items = goods(3);
-                let save = wallet(0, usize::from(state != Footer::EmptyCart));
-                let shop = Shop {
-                    save: &save,
-                    items: &items,
-                    trip: match state {
-                        Footer::Going => Trip::Going,
-                        Footer::Queued => Trip::Queued,
-                        _ => Trip::None,
-                    },
-                    has_shop: state != Footer::NoShop,
-                    has_order: true,
-                    pose: Pose::CALM,
-                };
-                let mut card = ShopCard {
-                    tab,
-                    ..ShopCard::default()
-                };
-                let shown = card.show(&l, &shop, ui::NO_INPUT, None, &noto_measure);
-                let in_footer = shown
-                    .controls
-                    .into_iter()
-                    .filter(|(r, _)| r.y == l.footer.y);
-                let in_footer: Vec<_> = in_footer.collect();
-                if let Some(last) = last.replace(in_footer.clone()) {
-                    assert_eq!(last, in_footer, "{state:?}");
-                }
-            }
-            let has_button = !matches!(state, Footer::Going | Footer::NoShop);
-            assert_eq!(last.map(|l| l.len()), Some(usize::from(has_button)));
-        }
+    fn it_says_how_his_trip_stands() {
+        let (items, full, empty) = (goods(1), wallet(0, 1), wallet(0, 0));
+        let status = |save, trip, has_shop, has_order| {
+            let shop = Shop {
+                save,
+                items: &items,
+                trip,
+                has_shop,
+                has_order,
+                pose: Pose::CALM,
+            };
+            shop.status()
+        };
+        let going = Some("Going to the shop");
+        assert_eq!(status(&full, Trip::Going, true, true), going);
+        assert_eq!(status(&full, Trip::Queued, true, false), going);
+        let after = Some("Shop after this order");
+        assert_eq!(status(&full, Trip::Queued, true, true), after);
+        assert_eq!(status(&full, Trip::Queued, false, true), Some(NO_SHOP));
+        assert_eq!(status(&empty, Trip::None, false, true), None);
     }
 
     #[test]
-    fn it_starts_on_items_and_each_tab_at_the_top() {
-        let mut game = Game::new(0, 1, 20);
-        assert_eq!((game.card.tab, game.card.scroll), (ITEMS, 0.0));
-        game.input(game.l.content.center(), false, -1.0);
-        assert!(game.card.scroll > 0.0);
-        game.tab(CART);
-        assert_eq!((game.card.tab, game.card.scroll), (CART, 0.0));
+    fn without_an_open_shop_a_tooltip_says_what_to_do() {
+        let mut game = Game::new(0, 1, 1);
+        let pay = game.l.pay.center();
+        assert_eq!(game.tip(pay), None);
+        game.walker.set_shops(&Places::new(), Trip::None);
+        assert_eq!(game.tip(pay).as_deref(), Some("Open an area with a shop"));
     }
 
     #[test]
     fn a_press_buys_only_what_he_can_pay() {
         let mut game = Game::new(120, 0, 3);
-        let prices = [0, 1, 2].map(|i| game.row_button(i));
+        let prices = game.buttons();
         assert_eq!(game.tip(prices[0].center()).as_deref(), Some("Add to cart"));
         let lacks = game.tip(prices[2].center());
         assert_eq!(lacks.as_deref(), Some("30 € more needed"));
@@ -808,55 +713,41 @@ mod tests {
     }
 
     #[test]
-    fn removing_gives_back_what_he_paid_and_drops_a_queued_trip() {
-        let mut game = Game::new(0, 2, 1);
+    fn the_minus_takes_out_the_last_one_added_at_what_he_paid() {
+        let mut game = Game::new(100, 0, 2);
+        let price = game.buttons()[0];
+        assert_eq!(game.buttons().len(), 2, "no minus with none in the cart");
+        assert!(game.press(price));
         // The price has gone up since.
-        game.items.get_mut(&ItemId(0)).unwrap().price = 80;
-        game.tab(CART);
-        let x = game.row_button(0);
-        let tip = game.tip(x.center());
-        assert_eq!(tip.as_deref(), Some("Remove, get 50 € back"));
-        assert!(game.press(game.l.footer));
-        assert_eq!(game.footer(), Footer::Queued);
-        assert!(game.press(x));
-        assert_eq!((game.save.money, game.footer()), (50, Footer::Queued));
-        assert!(game.press(x));
-        assert_eq!((game.save.money, game.footer()), (100, Footer::EmptyCart));
-        assert_eq!(game.walker.trip(), Trip::None);
+        game.items.get_mut(&ItemId(0)).unwrap().price = 30;
+        assert!(game.press(price), "it stays where it was");
+        assert_eq!((game.save.money, game.save.cart.len()), (20, 2));
+        let minus = game.buttons()[0];
+        let count = vec2(minus.right() + 10.0, minus.center().y);
+        assert_eq!(game.tip(count).as_deref(), Some("2 in the cart"));
+        for (back, money) in [(30, 50), (50, 100)] {
+            let tip = game.tip(minus.center()).unwrap();
+            assert_eq!(tip, format!("Take one out, get {back} € back"));
+            assert!(game.press(minus));
+            assert_eq!(game.save.money, money);
+        }
+        assert!(game.save.cart.is_empty() && !game.press(minus));
     }
 
     #[test]
-    fn the_footer_queues_and_cancels_the_trip_on_both_tabs() {
-        for tab in [ITEMS, CART] {
-            let mut game = Game::new(0, 0, 3);
-            if tab == CART {
-                game.tab(CART);
-            }
-            let footer = game.l.footer;
-            assert_eq!(game.footer(), Footer::EmptyCart);
-            let tip = game.tip(footer.center());
-            assert_eq!(tip.as_deref(), Some("Add items first"));
-            assert!(!game.press(footer));
-            assert_eq!(game.walker.trip(), Trip::None);
-
-            game.save = wallet(0, 1);
-            assert_eq!(game.footer(), Footer::Ready);
-            assert!(game.press(footer));
-            assert_eq!(game.walker.trip(), Trip::Queued);
-            assert!(!game.press(footer), "the status text is no button");
-            let cancel = Rect::new(footer.right() - 60.0, footer.y, 50.0, footer.h);
-            assert!(game.press(cancel));
-            assert_eq!(game.walker.trip(), Trip::None);
-
-            game.walker.set_shops(&Places::new(), Trip::None);
-            assert_eq!(game.footer(), Footer::NoShop);
-            assert!(!game.press(footer));
-        }
+    fn an_item_no_longer_sold_is_last_while_it_is_in_the_cart() {
+        let mut game = Game::new(0, 1, 3);
+        game.items.get_mut(&ItemId(0)).unwrap().sold = false;
+        let buttons = game.buttons();
+        assert_eq!(buttons.len(), 3, "two prices and its minus");
+        assert!(buttons[2].y > buttons[1].y);
+        assert!(game.press(buttons[2]));
+        assert_eq!((game.save.money, game.buttons().len()), (50, 2));
     }
 
     #[test]
     fn the_wheel_scrolls_the_rows_that_do_not_fit() {
-        let mut game = Game::new(0, 12, 15);
+        let mut game = Game::new(0, 0, 15);
         let (over, list) = (game.l.content.center(), game.l.content.h);
         game.input(over, false, -1.0);
         assert_eq!(game.card.scroll, 32.0);
@@ -866,23 +757,15 @@ mod tests {
             game.input(over, false, -1.0);
         }
         assert_eq!(game.card.scroll, 15.0 * 46.0 - 3.0 - list);
-        // A row scrolled under the tabs takes no press.
+        // A row scrolled off the list takes no press.
         game.save.money = 999;
-        let hidden = game.row_button(0);
+        let hidden = game.buttons()[0];
         assert!(hidden.bottom() < game.l.content.y);
         assert!(!game.press(hidden));
-
-        game.tab(CART);
-        assert_eq!(game.card.scroll, 0.0);
-        for _ in 0..20 {
-            game.input(over, false, -1.0);
-        }
-        let end = game.card.scroll;
-        assert_eq!(end, 12.0 * 46.0 - 3.0 - game.l.content.h);
-        let last = game.row_button(11);
-        assert!(game.press(last));
+        // Without its rows the list goes back.
+        game.items = goods(1);
         game.input(ui::NO_INPUT.mouse, false, 0.0);
-        assert_eq!(game.card.scroll, end - 46.0, "a removal clamps it");
+        assert_eq!(game.card.scroll, 0.0);
     }
 
     #[test]
@@ -933,7 +816,7 @@ mod tests {
     fn a_purchase_grows_the_money_once() {
         let mut game = Game::new(100, 0, 1);
         assert_eq!(game.card.pulse(0.0), 1.0);
-        let button = game.row_button(0);
+        let button = game.buttons()[0];
         assert!(game.press(button) && game.press(button));
         assert!((game.card.pulse(PULSE_S / 2.0) - 1.25).abs() < 0.001);
         assert!((game.card.pulse(PULSE_S) - 1.0).abs() < 0.001);

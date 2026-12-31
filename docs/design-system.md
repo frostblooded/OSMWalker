@@ -13,9 +13,9 @@ All values are in logical pixels at the 800x600 window; Windows' display scale m
 | `TEXT_MUTED` | `#44505c` | Secondary values, FPS, unselected tabs |
 | `TEXT_SUBTLE` | `#5f6b77` | Section headings, units, time left, labels of disabled buttons, edge of a closed tab, "near" and "in" before a goal name, the loading screen's tile count, the filled part of a sign's bar (4.5:1 on white) |
 | `HAIRLINE` | `#e4e7eb` | Dividers, the debug window's progress track, the way left on the loading screen |
-| `CONTROL_BORDER` | `#cfd5dc` | Field borders |
+| `CONTROL_BORDER` | `#cfd5dc` | Borders of fields and of the count in the cart |
 | `CONTROL_EDGE` | `#7f8b98` | Border and lower edge of Secondary buttons (3:1 on white) |
-| `EDGE` | `#b6c2cf` | Lower edge of cards, the bar, the Debug pill, the open tab, the selected segment; the side panel's left edge |
+| `EDGE` | `#b6c2cf` | Lower edge of cards, the bar, the Debug pill, the open tab; the side panel's left edge |
 | `ACCENT_EDGE` | `#0b47a8` | Lower edge of what is filled with `ACCENT` |
 | `FOOD` | `#e2503c` | The awning of the orders page |
 | `FOOD_EDGE` | `#b93625` | Its lower edge |
@@ -23,11 +23,11 @@ All values are in logical pixels at the 800x600 window; Windows' display scale m
 | `DISABLED` | `#e6ebf0` | Disabled buttons |
 | `BAR_TRACK` | `#dde3ea` | The way left in the bar, the time to pick an order and what is left of a sign's condition |
 | `BAR_TRACK_TINT` | `#c4d8f7` | The same on arrival; the ring around the player while an order is made |
-| `ROW` | `#f3f6fa` | Shop and cart rows, the cards of orders |
+| `ROW` | `#f3f6fa` | Shop rows, the cards of orders |
 | `ROW_EDGE` | `#d5dde6` | Their lower edge |
 | `SAVINGS_TRACK` | `#cdd5de` | The part of a price he still lacks, the board of a far area's mark and of its sign |
 | `SWITCH_OFF` | `#8a96a3` | Switch track when off (3:1 on white), the scrollbar of a shop list, the lower edge of a far area's mark and of its sign |
-| `TRACK` | `#eef1f4` | Segmented control track, hovered buttons, tabs and rows |
+| `TRACK` | `#eef1f4` | Hovered buttons, tabs and rows |
 | `ACCENT` | `#1a73e8` | Walk route, the way of the order he points at with its tag and ring, edge goal marker wedge, the player's halo, switch on, primary button, the awning, progress fill, a shop or restaurant being placed in the editor, the way walked on the loading screen |
 | `ACCENT_STRONG` | `#0b57d0` | Text and icons on `ACCENT_TINT` (armed state, icon toggles that are on, arrival), item effects, what an order will pay, what orders pay in an area, "+18 €" over the player |
 | `ACCENT_TINT` | `#e8f0fe` | Armed button fill (waiting for a map click), icon toggles that are on, the bar on arrival, selected text in a field |
@@ -57,7 +57,7 @@ Numbers that change (distances, FPS, counts, coordinates) use the same advance f
 ## Shape and spacing
 
 - Spacing: 4, 8, 12, 16, 24 only. Card padding 12. Gap between groups 12, inside a group 6 or 8.
-- Radius: card 12, tab 10, segmented track 9, corner pill, button and icon toggle 8, field, icon button and the selected segment 6, switch fully round.
+- Radius: card 12, tab 10, corner pill, button and icon toggle 8, field and icon button 6, switch fully round.
 - Screen margin: 12 from every window edge for cards and pills. The attribution strip sits flush in the bottom-left corner, the side panel and its tab at the right edge.
 - Hit targets: 24 high at least; buttons and fields 28.
 
@@ -100,14 +100,14 @@ Keyboard actions and values that change all the time (distance, FPS) never anima
 
 **Switch.** The on/off control in the debug window and the editor; there are no checkboxes. In the bar, icon toggles do this. Track 36x20, fully round, `ACCENT` when on, `SWITCH_OFF` when off; white knob 16 with 2 inset, right when on. The label sits left in the row, the switch right-aligned; the whole row is the hit target.
 
-**Button.** Height 28 (the shop's trip button 32), radius 8, Body SemiBold, padding 10 sideways, a lower edge of 3. While pressed it sits 2 lower.
+**Button.** Height 28, radius 8, Body SemiBold, padding 10 sideways, a lower edge of 3. While pressed it sits 2 lower.
 - Secondary: `SURFACE` fill, 1 px border and lower edge `CONTROL_EDGE`, `TEXT`.
-- Primary: `ACCENT` fill, lower edge `ACCENT_EDGE`, white text. At most one per view besides the shop's prices and the areas for sale (Go to shop after this order; Take on the best order; Start pathfind; Save in the Esc menu, which dims everything else, and Cancel in its reset question; Retry on the loading screen).
+- Primary: `ACCENT` fill, lower edge `ACCENT_EDGE`, white text. At most one per view besides the shop's prices and the areas for sale (Take on the best order; Start pathfind; Save in the Esc menu, which dims everything else, and Cancel in its reset question; Retry on the loading screen).
 - Armed (waiting for a map click, e.g. Set end): `ACCENT_TINT` fill, `ACCENT` border and lower edge, `ACCENT_STRONG` text, label "Cancel".
 - Disabled: `DISABLED` fill, no border and no lower edge, `TEXT_SUBTLE` label, no hover. A tooltip says what is missing.
 - Hover: secondary darkens its fill to `TRACK`; primary darkens to `ACCENT_STRONG`.
 
-A button that would do nothing is hidden, not disabled. One exception keeps its place: the shop's trip button with an empty cart. In a row, the button that comes and goes sits last, so the others never move sideways.
+A button that would do nothing is hidden, not disabled. In a row, the button that comes and goes sits last or, in the shop, left of the price, so the others never move sideways.
 
 **Icon button.** 28x28, no fill until hover (`TRACK`), radius 6. Close (X), chevrons (left is Back), settings (a gear), split (one line that parts in two), reset (a turning arrow) and set position (a map pin). Shows its name in a tooltip.
 
@@ -117,13 +117,11 @@ A button that would do nothing is hidden, not disabled. One exception keeps its 
 
 **Badge.** 18 high, round ends, `TEXT` with a `SURFACE` ring, Caption SemiBold `SURFACE`, on a tab's top left corner. "99+" above 99, none at 0. The shop's counts what is in the cart, the orders' those he can pick from.
 
-**Price button.** A Primary button with the price in the middle, at least 58 wide and all equally wide in a list. It adds the item to the cart. When the player can't pay, there is no button: the price in `TEXT_SUBTLE` stands over a bar 7 high, `SAVINGS_TRACK` filled with `TEXT_SUBTLE` as far as his money goes, and the tooltip says "125 € more needed". The signs of areas for sale use the same button and bar, with the price in the middle of both.
-
-**Segmented control.** `TRACK` fill, radius 9, padding 3, equal cells. Selected cell: `SURFACE` with a lower edge of 2 in `EDGE`, SemiBold `TEXT`; others `TEXT_MUTED`, or `TEXT` while hovered. Used for the shop's Items and Cart.
+**Price button.** A Primary button with the price in the middle, at least 52 wide and all equally wide in a list. It adds the item to the cart. When the player can't pay, there is no button: the price in `TEXT_SUBTLE` stands over a bar 7 high, `SAVINGS_TRACK` filled with `TEXT_SUBTLE` as far as his money goes, and the tooltip says "125 € more needed". The signs of areas for sale use the same button and bar, with the price in the middle of both.
 
 **Number field.** 52x28, 1 px `CONTROL_BORDER`, radius 6, right-aligned Body `TEXT`, unit after it in `TEXT_SUBTLE`. Focused: `ACCENT` border.
 
-**Dropdown.** For picking one of many, or one of a few without room for a segmented control: the debug window's pages and the editor's lists. Described in [`editor-design-system.md`](editor-design-system.md#parts).
+**Dropdown.** For picking one of many: the debug window's pages and the editor's lists. Described in [`editor-design-system.md`](editor-design-system.md#parts).
 
 **Progress bar.** 6 high, radius 3, `HAIRLINE` track (`BAR_TRACK` in the bar), `ACCENT` fill. Text under it: message left (`TEXT_MUTED`), "N / L tiles" right.
 
@@ -154,13 +152,13 @@ A button that would do nothing is hidden, not disabled. One exception keeps its 
 
 When he delivers an order or reaches a shop it opens to 72 high in 0.2 s, tinted `ACCENT_TINT`, with the player's face (26, happy, or proud at a shop; the one on the way goes), "Delivered!" and what the order earned ("+18 €", with "×1.5" before it when the client's area has a multiplier; in a narrow bar that goes first) on the second row, while the money's digits roll for 0.7 s. At a shop it says "2 items received" and what an order pays now ("1 km pays 36 €"), and the money does not roll. In a narrow bar "1 km pays" goes first, then " received". Money spent or refunded changes at once. After 1.2 s it closes in 0.15 s on what he does next. An arrival while it closes opens it again from its current height. The space it opens into stays reserved.
 
-**Side panel** (docked right, 276 wide, full height): slides out from the right edge under its tabs, with an awning of white and coloured scallops (`ACCENT` for the shop, `FOOD` for the orders) along its top, a title with its picture, and a close icon button. The map's centre moves to the middle of what it leaves free. In a window under 768 wide it is a Card 248 wide from y 92 to 24 above the bottom, without awning and title. The tab of the page it shows, the close button and Esc close it, the other tab changes the page; the game goes on beside it. While it is out it may cover the Debug button.
+**Side panel** (docked right, 276 wide, full height): slides out from the right edge under its tabs, with an awning of white and coloured scallops (`ACCENT` for the shop, `FOOD` for the orders) along its top, a title with its picture, and a close icon button. The map's centre moves to the middle of what it leaves free. In a window under 768 wide it is a Card 248 wide from y 92 to 24 above the bottom, without awning; only the shop has its title there. The tab of the page it shows, the close button and Esc close it, the other tab changes the page; the game goes on beside it. While it is out it may cover the Debug button.
 
-**Shop** (a page of the side panel): the tabs Items and Cart ("Cart · 2"), a scrolling list, a divider, what an order pays and a footer, the last two the same on both tabs.
+**Shop** (a page of the side panel): a scrolling list of what is sold, a divider and what an order pays, with the trip's state under its label.
 - **Item row**, 40 high and 46 apart, `ROW` with a lower edge of 2, no picture: the name 12 in with a badge "×2" 6 after it for how many he owns, under it the effect ("+5 € an order"), and a price button. A long name goes on beside the effect.
-- **Cart row**, as high and as far apart: one unit with its name and effect, the price paid and a close icon button that refunds it.
-- **What an order pays**: the player's face (26), "1 km order pays" and the amount. When the cart changes it: today's amount, an arrow and the new one.
-- The footer is "Go to shop after this order", or "Go to shop now" when he has none (Primary, disabled with an empty cart); "Shop is next" and Cancel once the trip is queued; "On the way to the shop"; or "No shop in the open areas yet".
+- **Count in the cart**, only in a row with some: a `SURFACE` box, radius 8, 1 px `CONTROL_BORDER` and a lower edge of 3 in `ROW_EDGE`, 6 left of the price. It holds a minus (28x28, a Secondary button) and the number (Body SemiBold), equally wide in all rows. The minus takes out the last one added and gives back what he paid for it. An item that is no longer sold stays last in the list while it is in the cart, with "Not sold" (Caption, `TEXT_SUBTLE`) in the price's place.
+- **What an order pays**: the player's face (26), "1 km order pays" and the amount. When the cart changes it: today's amount, an arrow and the new one, or only the new one where they don't fit.
+- **The trip** starts by itself with something in the cart, and ends when the last item is taken out. Caption SemiBold `TEXT` under the label: "Shop after this order", "Going to the shop", or "No shop to go to yet" with the tooltip "Open an area with a shop". With an empty cart there is no line, and the label is centred beside the face.
 
 **Orders** (the other page). It comes by itself when there are orders to pick from, and what was there before comes back when one is taken. In a small window with the debug window open only the tab's badge shows them.
 - **Picking:** "Auto-pick in" and the seconds left (Figure) over a bar 6 high that empties. Once he points at a card the time is gone for these orders: "Take your time" (Body, `TEXT_MUTED`) stands alone there. Then a card for each of the three orders, `ROW`, radius 9, a lower edge of 2, 80 high and 90 apart (58 and 64 in a small window). It has the restaurant's street and the client's, each after its picture (16), what the order pays (Figure, right), "649 m · 3 min" and Take. The distance is the one he is paid for; the time is all of it, which its tooltip says. The one taken by itself has the Primary button, the others Secondary ones; on its top edge, over the pay, is a gold banner 64x20 (56x14 in a small window) with "Best" (Caption SemiBold, `TEXT`). The card he last pointed at, at first the best, has a ring 2 wide in `ACCENT` 1 inside its edge, and its way is on the map. A press anywhere on a card takes the order.

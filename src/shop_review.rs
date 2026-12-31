@@ -23,14 +23,12 @@ const PLAYER: (f64, f64) = (42.6724338669399, 23.296380043029785);
 const SHOPS: [(f64, f64); 2] = [(42.6694, 23.2923), (42.6700, 23.3034)];
 const RESTAURANTS: [(f64, f64); 2] = [(42.67196, 23.2994), (42.6763, 23.3007)];
 
-pub const PAGES: [&str; 51] = [
+pub const PAGES: [&str; 48] = [
     "shop",
     "shop_tip",
-    "shop_cart",
+    "shop_minus_tip",
     "shop_empty",
-    "shop_empty_items",
     "shop_queued",
-    "shop_queued_items",
     "shop_walking",
     "shop_received",
     "shop_none",
@@ -39,7 +37,6 @@ pub const PAGES: [&str; 51] = [
     "shop_bar_poor",
     "shop_bar_tip",
     "shop_full",
-    "shop_full_cart",
     "shop_debug",
     "shop_slide",
     "shop_tab_tip",
@@ -166,48 +163,45 @@ impl Review {
             return None;
         }
         let mut items = items();
-        let full = matches!(name, "shop_full" | "shop_full_cart");
+        let full = name == "shop_full";
         if full {
             let item = items.get_mut(&ItemId(0)).expect("the first item");
             *item = Item {
                 name: "Waterproof jacket with a detachable hood".to_string(),
                 price: 12500,
                 sold: true,
-                modifiers: vec![Modifier::EarnMore(1000), Modifier::EarnTimes(2.5)],
+                modifiers: vec![Modifier::EarnMore(1000), Modifier::EarnTimes(1.1)],
             };
         }
         let mut save = Save {
             money: 175,
             position: Some(world_fraction(PLAYER.0, PLAYER.1)),
-            cart: [0, 1]
-                .map(|id| CartEntry {
-                    item: ItemId(id),
-                    paid: items[&ItemId(id)].price,
-                })
-                .into(),
-            owned: [(ItemId(0), 1), (ItemId(2), 1)].into(),
+            cart: cart(
+                &items,
+                if full {
+                    [12, 1, 1, 0, 1, 1]
+                } else {
+                    [2, 0, 1, 0, 0, 1]
+                },
+            ),
+            owned: [(ItemId(0), 1), (ItemId(3), 1)].into(),
             ..Save::default()
         };
-        let trip = match name {
-            "shop_queued" | "shop_queued_items" => Trip::Queued,
-            "shop_walking" | "shop_received" => Trip::Going,
-            _ => Trip::None,
-        };
+        let signs = name.starts_with("sign");
+        let orders = name.starts_with("order");
         let received = name == "shop_received";
         if received {
             save.receive_cart();
         }
-        if matches!(name, "shop_empty" | "shop_empty_items") {
+        if name == "shop_empty" || signs || (orders && name != "orders_shop") {
             save.cart.clear();
         }
         if full {
             save.money = 12345;
-            save.cart = save.cart.iter().cloned().cycle().take(9).collect();
         }
         if name == "shop_bar_poor" {
             save.money = 0;
         }
-        let signs = name.starts_with("sign");
         if signs {
             save.goals = 12;
             save.money = 240;
@@ -215,10 +209,6 @@ impl Review {
         if name == "sign_bought" {
             save.bought_areas = [area(FOR_SALE)].into();
             save.money = 60;
-        }
-        if trip == Trip::Going {
-            // With no other goal he sets off at once.
-            save.trip = Trip::Queued;
         }
         let places = |all: [(f64, f64); 2], placed: bool| {
             let position = |at| placed.then_some(at);
@@ -232,7 +222,7 @@ impl Review {
             "orders" | "orders_hover" | "orders_closed" | "orders_shop" | "orders_tab_tip" => {
                 Job::Chooses
             }
-            "shop_queued" | "shop_queued_items" | "order_pickup" => Job::Fetches,
+            "shop_queued" | "order_pickup" => Job::Fetches,
             "order_waiting" => Job::Cooks,
             "order_deliver" | "order_card" => Job::Delivers,
             _ => Job::Waits,
@@ -240,7 +230,12 @@ impl Review {
         save.stage = Some(Stage::Waiting {
             left: if job == Job::Waits { 30.0 } else { 0.0 },
         });
-        let orders = name.starts_with("order");
+        // With no order he sets off at once.
+        let trip = match name {
+            _ if save.cart.is_empty() => Trip::None,
+            "shop_queued" | "shop_none" => Trip::Queued,
+            _ => Trip::Going,
+        };
         let p = match name {
             _ if signs => 0.0,
             "shop_bar" | "shop_bar_poor" | "shop_bar_tip" | "shop_received" | "shop_tab_tip"
@@ -277,12 +272,7 @@ impl Review {
                     Page::Shop
                 },
             ),
-            card: match name {
-                "shop_cart" | "shop_empty" | "shop_queued" | "shop_walking" | "shop_full_cart" => {
-                    ShopCard::on_cart()
-                }
-                _ => ShopCard::default(),
-            },
+            card: ShopCard::default(),
             trip,
             job,
             received,
@@ -291,7 +281,9 @@ impl Review {
                 "orders_hover" => vec2(600.0, 320.0),
                 "orders_tab_tip" => vec2(778.0, 182.0),
                 // On the first price he can't afford, at 800x600.
-                "shop_tip" => vec2(750.0, 220.0),
+                "shop_tip" => vec2(750.0, 180.0),
+                // On the first minus, at 800x600.
+                "shop_minus_tip" => vec2(690.0, 88.0),
                 // On the bar's menu button, at 800x600.
                 "shop_bar_tip" => vec2(488.0, 36.0),
                 "shop_tab_tip" | "shop_tab_down" => vec2(778.0, 126.0),
@@ -383,6 +375,15 @@ pub fn draw_faces() {
     }
 }
 
+/// So many of each of `items`, for what they cost now.
+fn cart(items: &Items, counts: [usize; 6]) -> Vec<CartEntry> {
+    let entries = items.iter().zip(counts).map(|((&item, of), n)| {
+        let paid = of.price;
+        std::iter::repeat_n(CartEntry { item, paid }, n)
+    });
+    entries.flatten().collect()
+}
+
 fn items() -> Items {
     use Modifier::{EarnMore, EarnTimes};
     [
@@ -391,7 +392,7 @@ fn items() -> Items {
         ("Backpack", 300, vec![EarnTimes(1.2)]),
         ("Rain jacket", 480, vec![EarnMore(25)]),
         ("Silver compass", 750, vec![EarnMore(50), EarnTimes(2.0)]),
-        ("Waterproof hiking boots", 12500, vec![EarnTimes(2.5)]),
+        ("Umbrella", 40, vec![EarnMore(3)]),
     ]
     .into_iter()
     .zip(0..)
@@ -399,7 +400,7 @@ fn items() -> Items {
         let item = Item {
             name: name.to_string(),
             price,
-            sold: true,
+            sold: name != "Umbrella",
             modifiers,
         };
         (ItemId(id), item)

@@ -338,15 +338,22 @@ impl SidePanel {
             }
             draw_rectangle(r.x, r.y, r.w, r.h, hex(style::SURFACE));
             draw_awning(r, self.page.awning());
-            let y = r.y + HEADER_Y;
-            self.page.draw_icon(vec2(r.x + 24.0, y + 16.0));
-            let look = Look(ui::TITLE, Weight::Bold, hex(style::TEXT));
-            ui::text_on(font, self.page.title(), r.x + 42.0, y + 23.0, look);
+            self.draw_title(font, r.x, r.y + HEADER_Y);
         } else {
             // Its right corners fall past the window's edge.
             ui::card(Rect::new(r.x, r.y, r.w + ui::CARD_RADIUS, r.h));
+            // The orders have their countdown there.
+            if self.page == Page::Shop {
+                self.draw_title(font, r.x, r.y + 8.0);
+            }
         }
         ui::icon_button(l.close, Icon::Close, false, close_hovered);
+    }
+
+    fn draw_title(&self, font: &LabelFont, x: f32, y: f32) {
+        self.page.draw_icon(vec2(x + 24.0, y + 16.0));
+        let look = Look(ui::TITLE, Weight::Bold, hex(style::TEXT));
+        ui::text_on(font, self.page.title(), x + 42.0, y + 23.0, look);
     }
 }
 

@@ -354,9 +354,6 @@ fn arrival_row(arrived: Arrived, w: f32, measure: Measure) -> (String, String, u
         Arrived::Client { earned, .. } => {
             return (ARRIVED.to_string(), format!("+{earned} €"), TITLE);
         }
-        Arrived::Shop { received: 0, .. } => {
-            return ("Nothing to pick up".to_string(), String::new(), BODY);
-        }
         Arrived::Shop { received, per_km } => (received, per_km),
     };
     let items = match received {
@@ -1217,7 +1214,6 @@ mod tests {
         assert_eq!((times(1.0, 300.0), times(1.5, 158.0)), (None, None));
         assert_eq!(row(shop(2), 300.0), "2 items received|1 km pays 36 €");
         assert_eq!(row(shop(1), 300.0), "1 item received|1 km pays 36 €");
-        assert_eq!(row(shop(0), 300.0), "Nothing to pick up|");
         assert_eq!(row(shop(2), 200.0), "2 items received|36 €");
         // As narrow as the goal is at 480x360.
         assert_eq!(row(shop(2), 148.0), "2 items|36 €");

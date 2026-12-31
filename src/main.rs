@@ -673,7 +673,7 @@ async fn play() {
                     mouse: chrome_mouse,
                     pressed,
                 };
-                let his = (&mut file.save, &items, walker);
+                let his = (&mut file.save, &items, &*walker);
                 shop_card.input(&shop_layout, his, input, wheel, now, &measure)
             }
             _ => None,
@@ -865,6 +865,7 @@ async fn play() {
                 let goals = locks.goals();
                 let dt = if opaque { 0.0 } else { get_frame_time() as f64 };
                 if let Some(file) = &save {
+                    walker.set_shopping(&graph, !file.save.cart.is_empty());
                     let fetch = orders.step(
                         (&graph, walker, restaurants),
                         |t| cell_state(&tiles, &graph, t),
@@ -876,7 +877,9 @@ async fn play() {
                 if let Some(job) = job {
                     job.pose(&mut orders, walker, (&graph, shops));
                 }
-                walker.has_order = orders.taken().is_some();
+                // On a review page with a queued trip, also before its order has come.
+                walker.has_order = orders.taken().is_some()
+                    || review.is_some_and(|(trip, ..)| trip == Trip::Queued);
                 // In a shot of a review page he stays where it needs him.
                 walker.wanders = orders
                     .wanders()
@@ -917,7 +920,6 @@ async fn play() {
                     };
                     match arrived {
                         Arrived::Client { earned, .. } => mood.earn(earned, now),
-                        Arrived::Shop { received: 0, .. } => {}
                         Arrived::Shop { .. } => mood.feel(Emotion::Proud, now),
                     }
                     if let (Some(panel), Some((_, text))) = (&mut panel, before) {
@@ -967,7 +969,11 @@ async fn play() {
             && let (Some(panel), Some(walker), Some(save)) = (&mut panel, &walker, &save)
         {
             let since = now - REVIEW_AGE;
+            let mut text = game_panel::text(walker, &orders, has_restaurant);
             let arrived = if received {
+                // With an empty cart his trip is over, so the text of its last frame is made up.
+                text.goal = Ok("Shop".to_string());
+                text.way = game_panel::Way::Shop(1.0);
                 mood.feel(Emotion::Proud, since);
                 Arrived::Shop {
                     received: 2,
@@ -980,18 +986,8 @@ async fn play() {
                 mood.earn(earned, since);
                 Arrived::Client { earned, multiplier }
             };
-            panel.arrive(
-                since,
-                game_panel::text(walker, &orders, has_restaurant),
-                arrived,
-            );
+            panel.arrive(since, text, arrived);
         }
-        if let (Some((Trip::Queued, ..)), Some(walker)) = (review, &mut walker)
-            && walker.remaining_m().is_some()
-        {
-            walker.queue_trip();
-        }
-
         let draw_view = as_drawn(&view);
         let visible = draw_view.visible_tiles(screen);
         // A larger window on the same centre: labels need their tiles before those are on screen.

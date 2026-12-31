@@ -121,14 +121,10 @@ impl Save {
         true
     }
 
-    /// Takes entry `index` out of the cart and gives back what he paid for it. Without the last one
-    /// there is nothing to get at the shop, so a queued trip is cancelled.
-    pub fn remove_from_cart(&mut self, index: usize, walker: &mut Walker) {
+    /// Takes entry `index` out of the cart and gives back what he paid for it.
+    pub fn remove_from_cart(&mut self, index: usize) {
         let entry = self.cart.remove(index);
         self.money = self.money.saturating_add(entry.paid);
-        if self.cart.is_empty() {
-            walker.cancel_trip();
-        }
     }
 
     /// At the shop: everything in the cart is his.
@@ -139,10 +135,8 @@ impl Save {
         }
     }
 
-    /// Right after `load`: gives back what he paid for items in the cart that no longer exist, and
-    /// drops a queued trip that has nothing left to get.
+    /// Right after `load`: gives back what he paid for items in the cart that no longer exist.
     pub fn refund_missing(&mut self, items: &Items) {
-        let before = self.cart.len();
         self.cart.retain(|entry| {
             let exists = items.contains_key(&entry.item);
             if !exists {
@@ -150,9 +144,6 @@ impl Save {
             }
             exists
         });
-        if self.cart.is_empty() && before > 0 && self.trip == Trip::Queued {
-            self.trip = Trip::None;
-        }
     }
 }
 
@@ -608,7 +599,6 @@ mod tests {
     #[test]
     fn the_cart_takes_the_money_and_gives_back_what_was_paid() {
         let mut items = stock();
-        let mut walker = Walker::new(GOAL);
         let mut save = money(75);
         assert!(save.add_to_cart(&items, SHOES) && save.add_to_cart(&items, MAP));
         assert_eq!(save.money, 5);
@@ -617,13 +607,12 @@ mod tests {
         }
         assert_eq!((save.money, save.cart.len()), (5, 2));
 
-        // The price changed since; the last removal cancels the trip.
+        // The price changed since.
         items.get_mut(&SHOES).unwrap().price = 500;
-        walker.queue_trip();
-        save.remove_from_cart(0, &mut walker);
-        assert_eq!((save.money, walker.trip()), (55, Trip::Queued));
-        save.remove_from_cart(0, &mut walker);
-        assert_eq!((save.money, walker.trip()), (75, Trip::None));
+        save.remove_from_cart(0);
+        assert_eq!(save.money, 55);
+        save.remove_from_cart(0);
+        assert_eq!((save.money, save.cart.len()), (75, 0));
 
         items = stock();
         for _ in 0..3 {
@@ -640,14 +629,12 @@ mod tests {
         let mut save = money(70);
         assert!(save.add_to_cart(&items, SHOES) && save.add_to_cart(&items, MAP));
         save.owned.insert(SHOES, 1);
-        save.trip = Trip::Queued;
         items.remove(&SHOES);
         save.refund_missing(&items);
-        assert_eq!((save.money, save.trip), (50, Trip::Queued));
-        assert_eq!(save.cart.len(), 1);
+        assert_eq!((save.money, save.cart.len()), (50, 1));
         items.clear();
         save.refund_missing(&items);
-        assert_eq!((save.money, save.trip), (70, Trip::None));
+        assert_eq!((save.money, save.cart.len()), (70, 0));
         assert_eq!(save.owned, BTreeMap::from([(SHOES, 1)]));
     }
 
@@ -686,7 +673,7 @@ mod tests {
         file.save.money = 50;
         assert!(file.save.add_to_cart(&items, SHOES));
         file.save.owned.insert(MAP, 1);
-        shopper.queue_trip();
+        shopper.set_shopping(&StreetGraph::default(), true);
         for _ in 0..2 {
             assert!(file.store(&shopper, &WAITS));
             let loaded = SaveFile::load(&path, true).save;
