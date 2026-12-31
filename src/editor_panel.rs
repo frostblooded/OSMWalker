@@ -479,7 +479,7 @@ impl Panel {
                 let modifier = self.edits.items()[&id].modifiers[row];
                 let (limit, accepts): (_, fn(&[char], char) -> bool) = match modifier {
                     Modifier::EarnMore(_) => (MAX_DIGITS, |_, c| c.is_ascii_digit()),
-                    Modifier::EarnTimes(_) => (MAX_TIMES, is_decimal),
+                    Modifier::EarnTimes(_) | Modifier::WalkTimes(_) => (MAX_TIMES, is_decimal),
                 };
                 TextField::new(&modifier.value(), limit, accepts, now)
             }

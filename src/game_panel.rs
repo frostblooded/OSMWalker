@@ -164,7 +164,10 @@ pub fn text(walker: &Walker, orders: &Orders, has_restaurant: bool) -> PanelText
         word: name.map_or("", |name| word(name.kind)),
         goal: Ok(name.map_or_else(String::new, |name| name.name.clone())),
         figures: walker.remaining_m().map_or(Figures::Finding, |m| {
-            Figures::Route(distance_text(m), format!(" · {}", time_text(m)))
+            Figures::Route(
+                distance_text(m),
+                format!(" · {}", time_text(m, walker.speed_mps)),
+            )
         }),
         way,
     };

@@ -137,7 +137,7 @@ impl View {
                 ends: [end(order.pickup), end(order.client)],
                 pay: pay(order),
                 distance: distance_text(order.paid_m),
-                time: duration_text(order.seconds()),
+                time: duration_text(order.seconds(walker.speed_mps)),
             }
         };
         match &orders.stage {
@@ -145,7 +145,7 @@ impl View {
             Stage::Waiting { .. } => View::Empty(NO_RESTAURANT),
             Stage::Choosing { offers, left } => View::Offers {
                 offers: offers.iter().map(offer).collect(),
-                best: orders.best(&pay),
+                best: orders.best(walker.speed_mps, &pay),
                 left: *left,
             },
             Stage::Fetching(order) => {

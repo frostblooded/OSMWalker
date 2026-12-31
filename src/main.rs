@@ -866,6 +866,9 @@ async fn play() {
         // unless the bench flies it or it is free. The Esc menu pauses him, but not in a smoke shot,
         // which waits for his route.
         if let Some(walker) = &mut walker {
+            if let Some(file) = &save {
+                walker.speed_mps = walker::SPEED_MPS * file.save.speed(&items);
+            }
             if !menu.is_open() || smoke_screenshot.is_some() {
                 let goals = locks.goals();
                 let dt = if opaque { 0.0 } else { get_frame_time() as f64 };
@@ -1162,7 +1165,9 @@ async fn play() {
         // The offer whose way is on the map, while he picks one.
         let preview = save.as_ref().and_then(|file| {
             let shows = side_panel.page(now) == Some(Page::Orders) && !orders.offers().is_empty();
-            shows.then(|| order_card.shown(orders.best(|order| pay(&file.save, order))))
+            let speed_mps = walker.as_ref()?.speed_mps;
+            let best = || orders.best(speed_mps, |order| pay(&file.save, order));
+            shows.then(|| order_card.shown(best()))
         });
         if let Some(routes) = preview.and_then(|i| orders.routes.get(i)) {
             draw_preview(&draw_view, screen, routes);

@@ -79,7 +79,7 @@ fn samples() -> ([Places; 2], Items) {
     };
     let places = [places(&positions), places(&restaurants)];
     let items = [
-        ("Walking shoes", 50, vec![Modifier::EarnMore(5)]),
+        ("Walking shoes", 50, vec![Modifier::WalkTimes(1.1)]),
         ("Thermos", 120, vec![Modifier::EarnMore(10)]),
         ("Backpack", 300, vec![Modifier::EarnMore(20)]),
         ("Rain jacket", 480, vec![Modifier::EarnMore(30)]),

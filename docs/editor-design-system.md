@@ -68,7 +68,7 @@ The look and parts of the editor (`cargo run editor`, `src/editor.rs`; the panel
 
 **Item** (a folding array element). Its price or "Not sold" on its row; open, its Name, Price, "Sold in shops" switch and Modifiers.
 
-**Modifier** (an array element). A dropdown with its type, "+ pay" or "× pay", and its value as a number field.
+**Modifier** (an array element). A dropdown with its type, "+ pay", "× pay" or "× speed", and its value as a number field.
 
 **Number field** (`Column::field`). The game's number field, with a text cursor:
 

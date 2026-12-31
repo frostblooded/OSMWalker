@@ -84,15 +84,28 @@ impl Save {
         metres: f64,
         area_multiplier: f64,
     ) -> u64 {
-        let owned = self.owned.iter().map(|(&id, &count)| (id, count));
-        let owned = owned.chain(extra.into_iter().map(|id| (id, 1)));
-        let owned = owned.filter_map(|(id, count)| Some((items.get(&id)?, count)));
-        let modifiers =
-            owned.flat_map(|(item, count)| item.modifiers.iter().map(move |&m| (m, count)));
+        let modifiers = self.modifiers(items, extra);
         // One more factor, so the euros are rounded only once.
         let area = (Modifier::EarnTimes(area_multiplier), 1);
         let base = rates.base as f64 + rates.per_km as f64 * metres / 1000.0;
         items::earnings(base, modifiers.chain([area])).max(rates.min)
+    }
+
+    /// How many times his usual speed he walks with what he has.
+    pub fn speed(&self, items: &Items) -> f64 {
+        items::speed(self.modifiers(items, []))
+    }
+
+    /// Those of all he has and of one more of each of `extra`, with how many of each there are.
+    fn modifiers(
+        &self,
+        items: &Items,
+        extra: impl IntoIterator<Item = ItemId>,
+    ) -> impl Iterator<Item = (Modifier, u64)> {
+        let owned = self.owned.iter().map(|(&id, &count)| (id, count));
+        let owned = owned.chain(extra.into_iter().map(|id| (id, 1)));
+        let owned = owned.filter_map(|(id, count)| Some((items.get(&id)?, count)));
+        owned.flat_map(|(item, count)| item.modifiers.iter().map(move |&m| (m, count)))
     }
 
     /// Pays him for an order (`earnings`); returns how much.
@@ -598,6 +611,19 @@ mod tests {
         save.money = u64::MAX - 3;
         save.earn(&items, RATES, 1000.0, 1.0);
         assert_eq!(save.money, u64::MAX);
+    }
+
+    #[test]
+    fn only_what_he_has_changes_his_speed() {
+        let mut items = stock();
+        items.get_mut(&SHOES).unwrap().modifiers = vec![Modifier::WalkTimes(2.0)];
+        let mut save = money(120);
+        assert!(save.add_to_cart(&items, SHOES));
+        assert_eq!(save.speed(&items), 1.0, "still in the cart");
+        save.receive_cart();
+        assert!((save.speed(&items) - 2.0).abs() < 1e-9);
+        save.owned = BTreeMap::from([(SHOES, 2), (MAP, 1), (ItemId(99), 7)]);
+        assert!((save.speed(&items) - 4.0).abs() < 1e-9);
     }
 
     #[test]

@@ -327,14 +327,39 @@ fn strong_width(measure: Measure, s: &str) -> f32 {
     measure(s, ui::BODY, Weight::SemiBold)
 }
 
-/// What `item` adds to an order's pay; None when it adds nothing.
+/// What `item` does, his speed before his pay; None when it does nothing.
 fn effect(item: &Item) -> Option<String> {
-    let modifiers = item.modifiers.iter().map(|modifier| match modifier {
-        Modifier::EarnMore(euros) => format!("+{euros} €"),
-        Modifier::EarnTimes(by) => format!("×{by}"),
-    });
-    let all = modifiers.collect::<Vec<_>>().join(" · ");
-    Some(all).filter(|all| !all.is_empty())
+    let (mut speed, mut pay) = (Vec::new(), Vec::new());
+    for modifier in &item.modifiers {
+        match modifier {
+            Modifier::EarnMore(euros) => pay.push(format!("+{euros} €")),
+            Modifier::EarnTimes(by) => pay.push(format!("×{by}")),
+            Modifier::WalkTimes(by) => speed.push(format!("×{by}")),
+        }
+    }
+    if let Some(last) = speed.last_mut() {
+        last.push_str(" speed");
+    }
+    speed.append(&mut pay);
+    Some(speed.join(" · ")).filter(|all| !all.is_empty())
+}
+
+/// Whether it changes what an order pays.
+fn pays(item: &Item) -> bool {
+    let is_pay = |m: &Modifier| !matches!(m, Modifier::WalkTimes(_));
+    item.modifiers.iter().any(is_pay)
+}
+
+/// `does` cut to `max` after a whole effect, so that no number is cut; within the first when even that
+/// does not fit.
+fn cut_effect(does: &str, max: f32, measure: &dyn Fn(&str) -> f32) -> String {
+    if measure(does) <= max {
+        return does.to_string();
+    }
+    let ends = does.rmatch_indices(" · ");
+    let mut cuts = ends.map(|(at, dot)| format!("{}{dot}…", &does[..at]));
+    cuts.find(|cut| measure(cut) <= max)
+        .unwrap_or_else(|| ui::ellipsize(does, max, measure))
 }
 
 /// `name` in two lines at a space: what of it fits in `max`, and the rest. All in the first when it
@@ -382,7 +407,7 @@ fn row_text(column: &mut Column, r: Rect, right: f32, item: &Item, owned: u64) {
     });
     let first_max = max - badge.as_ref().map_or(0.0, |(_, w)| BADGE_GAP + w);
 
-    let does_cut = ui::ellipsize(does, max, &does_w);
+    let does_cut = cut_effect(does, max, &does_w);
     // The rest gives way to the effect, down to its "…".
     let rest_max = (max - 7.0 - does_w(&does_cut)).max(strong_w("…"));
     let (mut first, mut rest) = split(name, first_max, &strong_w);
@@ -397,7 +422,7 @@ fn row_text(column: &mut Column, r: Rect, right: f32, item: &Item, owned: u64) {
         "" => 0.0,
         _ => strong_w(&rest_cut) + 7.0,
     };
-    let does_cut = ui::ellipsize(&does_cut, max - effect_x, &does_w);
+    let does_cut = cut_effect(does, max - effect_x, &does_w);
 
     if let Some(font) = column.font {
         let [upper, lower] = ROW_BASELINES.map(|baseline| r.y + baseline);
@@ -413,7 +438,7 @@ fn row_text(column: &mut Column, r: Rect, right: f32, item: &Item, owned: u64) {
         let goal_x = effect_x + does_w(&does_cut) + 5.0;
         let subtle = ui::caption(style::TEXT_SUBTLE);
         let goal_w = measure(AN_ORDER, subtle.0, subtle.1);
-        if effect.is_some() && goal_x + goal_w <= max {
+        if pays(item) && goal_x + goal_w <= max {
             ui::text_on(font, AN_ORDER, x + goal_x, lower, subtle);
         }
     }
@@ -786,6 +811,40 @@ mod tests {
         game.items = goods(1);
         game.input(ui::NO_INPUT.mouse, false, 0.0);
         assert_eq!(game.card.scroll, 0.0);
+    }
+
+    #[test]
+    fn a_row_says_his_speed_before_his_pay() {
+        use Modifier::{EarnMore, EarnTimes, WalkTimes};
+        let item = |modifiers| Item {
+            modifiers,
+            ..Item::default()
+        };
+        for (modifiers, says, is_pay) in [
+            (vec![WalkTimes(1.1)], "×1.1 speed", false),
+            (vec![EarnMore(5), EarnTimes(2.0)], "+5 € · ×2", true),
+            (
+                vec![EarnMore(50), WalkTimes(1.1), EarnTimes(2.0), WalkTimes(1.2)],
+                "×1.1 · ×1.2 speed · +50 € · ×2",
+                true,
+            ),
+        ] {
+            let item = item(modifiers);
+            assert_eq!(super::effect(&item).as_deref(), Some(says));
+            assert_eq!(pays(&item), is_pay, "{says}");
+        }
+    }
+
+    #[test]
+    fn a_cut_effect_never_cuts_a_number_but_the_first() {
+        let cut = |max: f32| {
+            let measure = |s: &str| s.chars().count() as f32;
+            cut_effect("×1.2 speed · +1000 € · ×2", max, &measure)
+        };
+        assert_eq!(cut(25.0), "×1.2 speed · +1000 € · ×2");
+        assert_eq!(cut(24.0), "×1.2 speed · +1000 € · …");
+        assert_eq!(cut(23.0), "×1.2 speed · …");
+        assert_eq!(cut(8.0), "×1.2 sp…");
     }
 
     #[test]

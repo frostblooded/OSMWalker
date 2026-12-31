@@ -18,8 +18,8 @@ use crate::pathfind::{CellState, Loader, PathSettings, Run, Step, TILE_LIMIT};
 use crate::places::{PlaceId, Places};
 use crate::route::{Path, Stop, snap_cells};
 use crate::walker::{
-    GoalName, NAME_RADIUS_M, SNAP_M, SPEED_MPS, Search, Walker, cells_load, filter, goal_text,
-    node_at, open_nodes,
+    GoalName, NAME_RADIUS_M, SNAP_M, Search, Walker, cells_load, filter, goal_text, node_at,
+    open_nodes,
 };
 
 /// How many orders come at once.
@@ -52,9 +52,9 @@ pub struct Order {
 }
 
 impl Order {
-    /// How long all of it takes him, with the usual wait at the restaurant.
-    pub fn seconds(&self) -> f64 {
-        (self.to_pickup_m + self.paid_m) / SPEED_MPS + (COOK_S.0 + COOK_S.1) / 2.0
+    /// How long all of it takes him at `speed_mps`, with the usual wait at the restaurant.
+    pub fn seconds(&self, speed_mps: f64) -> f64 {
+        (self.to_pickup_m + self.paid_m) / speed_mps + (COOK_S.0 + COOK_S.1) / 2.0
     }
 }
 
@@ -135,9 +135,10 @@ impl Orders {
         target(&self.stage)
     }
 
-    /// The offer that brings the most euros for its time, which is the one taken for him.
-    pub fn best(&self, pay: impl Fn(&Order) -> u64) -> usize {
-        let rate = |order: &Order| pay(order) as f64 / order.seconds();
+    /// The offer that brings the most euros for its time at `speed_mps`, which is the one taken for
+    /// him.
+    pub fn best(&self, speed_mps: f64, pay: impl Fn(&Order) -> u64) -> usize {
+        let rate = |order: &Order| pay(order) as f64 / order.seconds(speed_mps);
         let rates: Vec<f64> = self.offers().iter().map(rate).collect();
         // The first of equal ones.
         (0..rates.len())
@@ -215,7 +216,7 @@ impl Orders {
             } => {
                 *left -= dt;
                 if *left <= 0.0 {
-                    self.take(self.best(pay));
+                    self.take(self.best(walker.speed_mps, pay));
                 }
             }
             Stage::Cooking { order, left, .. } => {
@@ -641,7 +642,7 @@ mod tests {
     use crate::cell::{Cell, RoadClass, Way, node_id};
     use crate::conditions::{AreaProperties, Condition};
     use crate::places::Place;
-    use crate::walker::State;
+    use crate::walker::{SPEED_MPS, State};
     use crate::world_lat_lon;
 
     const CELL: TileId = TileId {
@@ -745,6 +746,24 @@ mod tests {
     }
 
     #[test]
+    fn the_best_order_counts_how_fast_he_walks() {
+        let order = |m, client| Order {
+            restaurant: PlaceId(0),
+            pickup: at(10),
+            client: at(client),
+            paid_m: m,
+            to_pickup_m: 0.0,
+        };
+        let offers = vec![order(200.0, 12), order(3000.0, 20)];
+        let stage = Stage::Choosing { offers, left: None };
+        let orders = Orders::new(Some(stage), random);
+        let pay = |order: &Order| if order.paid_m > 1000.0 { 40 } else { 5 };
+        // 40 in 444 s against 5 in 44 s, then 40 in 58 s against 5 in 18 s.
+        assert_eq!(orders.best(SPEED_MPS, pay), 0);
+        assert_eq!(orders.best(SPEED_MPS * 10.0, pay), 1);
+    }
+
+    #[test]
     fn three_orders_come_at_once_and_the_best_is_taken_after_ten_seconds() {
         let mut game = Game::new(restaurants(&[at(10), at(30)]));
         for _ in 0..10 {
@@ -767,7 +786,7 @@ mod tests {
                 assert_eq!(to.last(), Some(&node_world(order.pickup)));
                 assert_eq!(game.orders.name(order.client).unwrap().name, "ул. А");
             }
-            let rate = |order: &Order| pay(order) as f64 / order.seconds();
+            let rate = |order: &Order| pay(order) as f64 / order.seconds(SPEED_MPS);
             let best = offers.iter().map(rate).fold(0.0, f64::max);
             let chose = game.until(0.1, |game| game.orders.taken().is_some());
             assert!((chose - CHOOSE_S).abs() < 0.2, "{chose} s");

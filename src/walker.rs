@@ -1,5 +1,5 @@
 //! The player walking on his own: he gets a goal (from `orders`), finds a route there (loading the
-//! z14 tiles the search stops at, like the debug Pathfind), walks it at `SPEED_MPS`, and on arrival
+//! z14 tiles the search stops at, like the debug Pathfind), walks it at `speed_mps`, and on arrival
 //! gets the next goal, or goes to the nearest shop when a trip there is queued and he has no order.
 //! While he waits for orders he wanders: he takes a random street at every crossing, at half speed.
 //! Rail edges are never walked.
@@ -18,7 +18,6 @@ use crate::{TileId, world_lat_lon};
 
 /// Walking pace in real life (1.4 m/s) times 5: the game runs about five times faster.
 pub const SPEED_MPS: f64 = 1.4 * 5.0;
-const WANDER_MPS: f64 = SPEED_MPS / 2.0;
 /// He starts on a node or a saved point of an edge and ends on a node, so the snaps only need to
 /// find the edges right there.
 pub const SNAP_M: f64 = 1.0;
@@ -261,6 +260,8 @@ pub struct Walker {
     pub has_order: bool,
     /// The random numbers he wanders by while he has no goal; None while he stands still then.
     pub wanders: Option<fn() -> u32>,
+    /// How fast he walks to a goal: `SPEED_MPS`, changed by his items. He wanders at half of it.
+    pub speed_mps: f64,
     /// The areas still closed to his goals and routes, the goals he has reached and what he bought.
     pub locks: Rc<Locks>,
 }
@@ -306,6 +307,8 @@ impl Walker {
             // From the saved order.
             has_order: _,
             wanders: _,
+            // From the items he has.
+            speed_mps: _,
         } = self;
         let node = |goal: &Goal| {
             let Goal {
@@ -344,6 +347,7 @@ impl Walker {
             tries: None,
             has_order: false,
             wanders: None,
+            speed_mps: SPEED_MPS,
             locks: Rc::default(),
         }
     }
@@ -608,7 +612,7 @@ impl Walker {
                 path,
                 walked_m,
             } => {
-                let walked_m = walked_m + SPEED_MPS * dt;
+                let walked_m = walked_m + self.speed_mps * dt;
                 if walked_m >= path.length_m {
                     self.at = goal.node;
                     self.stands = node_world(goal.node);
@@ -640,7 +644,7 @@ impl Walker {
         if matches!(self.state, State::Idle)
             && let Some(random) = self.wanders
         {
-            self.wander(graph, random, WANDER_MPS * dt, wandered_to);
+            self.wander(graph, random, self.speed_mps / 2.0 * dt, wandered_to);
         }
         // Once the route search is over, the name cells load and the goal is named again.
         if let State::Walking { goal, .. } = &mut self.state
@@ -815,9 +819,9 @@ pub fn distance_text(m: f64) -> String {
     }
 }
 
-/// How long `m` metres take at `SPEED_MPS`.
-pub fn time_text(m: f64) -> String {
-    duration_text(m / SPEED_MPS)
+/// How long `m` metres take at `speed_mps`.
+pub fn time_text(m: f64, speed_mps: f64) -> String {
+    duration_text(m / speed_mps)
 }
 
 /// To the nearest minute.
@@ -1287,6 +1291,27 @@ mod tests {
     }
 
     #[test]
+    fn his_speed_counts_on_the_way_and_while_he_wanders() {
+        let ([a, b, ..], graph) = crossing();
+        let moved = |walker: &mut Walker, dt: f64| {
+            let before = walker.position();
+            walker.update(&graph, only_cell, dt, |_, _| None);
+            distance_m(before, walker.position())
+        };
+        let mut walker = Walker::new(a);
+        walker.speed_mps = SPEED_MPS * 3.0;
+        walker.wanders = Some(random);
+        assert!((moved(&mut walker, 0.1) - SPEED_MPS * 0.15).abs() < 0.001);
+        walker.update(&graph, only_cell, 0.0, |_, _| Some(b));
+        walker.update(&graph, only_cell, 0.0, |_, _| None);
+        assert!(matches!(walker.state, State::Walking { .. }));
+        assert!((moved(&mut walker, 0.1) - SPEED_MPS * 0.3).abs() < 0.001);
+        // New shoes on the way change only the rest of it.
+        walker.speed_mps = SPEED_MPS;
+        assert!((moved(&mut walker, 0.1) - SPEED_MPS * 0.1).abs() < 0.001);
+    }
+
+    #[test]
     fn he_never_wanders_into_a_closed_area() {
         let (nodes, graph) = crossing();
         let mut properties = AreaProperties::default();
@@ -1624,8 +1649,9 @@ mod tests {
             (1330.0, "3 min"),
             (8680.0, "21 min"),
         ] {
-            assert_eq!(time_text(m), want, "{m} m");
+            assert_eq!(time_text(m, SPEED_MPS), want, "{m} m");
         }
+        assert_eq!(time_text(1330.0, SPEED_MPS * 3.0), "1 min");
     }
 
     fn shops(nodes: &[(u64, NodeId)]) -> Places {

@@ -66,7 +66,7 @@ What shops sell, the same in every shop, by item: `{"1798387200000": {"modifiers
   have: an item that is deleted stops working, and is refunded from a cart.
 - `modifiers`: what each one that he has does for him. `earn_more`: `euros` more for each order.
   `earn_times`: the euros for each order times `by`, a number above 0. All additions count before the
-  multipliers.
+  multipliers. `walk_times`: his walking speed times `by`, a number above 0.
 
 `src/items.rs` reads and writes it.
 

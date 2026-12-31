@@ -170,7 +170,11 @@ impl Review {
                 name: "Waterproof jacket with a detachable hood".to_string(),
                 price: 12500,
                 sold: true,
-                modifiers: vec![Modifier::EarnMore(1000), Modifier::EarnTimes(1.1)],
+                modifiers: vec![
+                    Modifier::EarnMore(1000),
+                    Modifier::EarnTimes(1.1),
+                    Modifier::WalkTimes(1.2),
+                ],
             };
         }
         let mut save = Save {
@@ -385,12 +389,12 @@ fn cart(items: &Items, counts: [usize; 6]) -> Vec<CartEntry> {
 }
 
 fn items() -> Items {
-    use Modifier::{EarnMore, EarnTimes};
+    use Modifier::{EarnMore, EarnTimes, WalkTimes};
     [
-        ("Walking shoes", 50, vec![EarnMore(5)]),
+        ("Walking shoes", 50, vec![WalkTimes(1.1)]),
         ("Thermos", 120, vec![EarnMore(10)]),
         ("Backpack", 300, vec![EarnTimes(1.2)]),
-        ("Rain jacket", 480, vec![EarnMore(25)]),
+        ("Rain jacket", 480, vec![EarnMore(25), WalkTimes(1.15)]),
         ("Silver compass", 750, vec![EarnMore(50), EarnTimes(2.0)]),
         ("Umbrella", 40, vec![EarnMore(3)]),
     ]

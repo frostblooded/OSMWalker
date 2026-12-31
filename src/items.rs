@@ -45,17 +45,28 @@ pub enum Modifier {
     EarnMore(u64),
     /// The euros for each order times this: finite and above 0.
     EarnTimes(f64),
+    /// His walking speed times this: finite and above 0.
+    WalkTimes(f64),
 }
+
+/// The slowest and fastest his items make him, times his usual speed. With no upper end a frame of
+/// wandering could last forever.
+const SPEEDS: (f64, f64) = (0.01, 100.0);
 
 impl Modifier {
     /// One of each type, as a new one starts: without any effect.
-    pub const TYPES: [Modifier; 2] = [Modifier::EarnMore(0), Modifier::EarnTimes(1.0)];
+    pub const TYPES: [Modifier; 3] = [
+        Modifier::EarnMore(0),
+        Modifier::EarnTimes(1.0),
+        Modifier::WalkTimes(1.0),
+    ];
 
     /// The same type of modifier with a typed value; None when it can't have it.
     pub fn with_value(self, text: &str) -> Option<Self> {
         match self {
             Modifier::EarnMore(_) => text.parse().ok().map(Modifier::EarnMore),
             Modifier::EarnTimes(_) => parse_multiplier(text).map(Modifier::EarnTimes),
+            Modifier::WalkTimes(_) => parse_multiplier(text).map(Modifier::WalkTimes),
         }
     }
 
@@ -64,13 +75,14 @@ impl Modifier {
         match self {
             Modifier::EarnMore(_) => "+ pay",
             Modifier::EarnTimes(_) => "× pay",
+            Modifier::WalkTimes(_) => "× speed",
         }
     }
 
     pub fn value(self) -> String {
         match self {
             Modifier::EarnMore(euros) => euros.to_string(),
-            Modifier::EarnTimes(by) => by.to_string(),
+            Modifier::EarnTimes(by) | Modifier::WalkTimes(by) => by.to_string(),
         }
     }
 
@@ -78,6 +90,7 @@ impl Modifier {
         match self {
             Modifier::EarnMore(euros) => json!({ "type": "earn_more", "euros": euros }),
             Modifier::EarnTimes(by) => json!({ "type": "earn_times", "by": by }),
+            Modifier::WalkTimes(by) => json!({ "type": "walk_times", "by": by }),
         }
     }
 
@@ -85,12 +98,13 @@ impl Modifier {
         match json["type"].as_str()? {
             "earn_more" => Some(Modifier::EarnMore(json["euros"].as_u64()?)),
             "earn_times" => multiplier(json["by"].as_f64()?).map(Modifier::EarnTimes),
+            "walk_times" => multiplier(json["by"].as_f64()?).map(Modifier::WalkTimes),
             _ => None,
         }
     }
 }
 
-/// `by` if it can multiply what an order pays: finite and above 0.
+/// `by` if it can multiply what an order pays or his speed: finite and above 0.
 pub(crate) fn multiplier(by: f64) -> Option<f64> {
     (by.is_finite() && by > 0.0).then_some(by)
 }
@@ -109,11 +123,25 @@ pub fn earnings(base: f64, modifiers: impl IntoIterator<Item = (Modifier, u64)>)
         match modifier {
             Modifier::EarnMore(euros) => sum += euros as f64 * count as f64,
             Modifier::EarnTimes(by) => factors.push(by.powf(count as f64)),
+            Modifier::WalkTimes(_) => {}
         }
     }
     // The last bits of a product depend on the order of its factors.
     factors.sort_by(f64::total_cmp);
     (sum * factors.iter().product::<f64>()).round() as u64
+}
+
+/// How many times his usual speed he walks, within `SPEEDS`. Each modifier comes with how many of it
+/// there are.
+pub fn speed(modifiers: impl IntoIterator<Item = (Modifier, u64)>) -> f64 {
+    // Logarithms, as the powers themselves can overflow to infinity and to 0, which have no product.
+    let logs = modifiers
+        .into_iter()
+        .map(|(modifier, count)| match modifier {
+            Modifier::WalkTimes(by) => by.ln() * count as f64,
+            Modifier::EarnMore(_) | Modifier::EarnTimes(_) => 0.0,
+        });
+    logs.sum::<f64>().exp().clamp(SPEEDS.0, SPEEDS.1)
 }
 
 /// `OSM_WALKER_ITEMS` names another file, for tests and screenshots.
@@ -168,7 +196,7 @@ pub fn save(path: &Path, items: &Items) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use Modifier::{EarnMore, EarnTimes};
+    use Modifier::{EarnMore, EarnTimes, WalkTimes};
 
     fn temp(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("{name}-{}.json", std::process::id()))
@@ -183,7 +211,12 @@ mod tests {
             name: "Обувки".to_string(),
             price: 50,
             sold: true,
-            modifiers: vec![EarnMore(5), EarnTimes(1.15), EarnTimes(0.1 + 0.2)],
+            modifiers: vec![
+                EarnMore(5),
+                EarnTimes(1.15),
+                EarnTimes(0.1 + 0.2),
+                WalkTimes(1.1),
+            ],
         };
         let first = add(&mut items, shoes.clone());
         // In the same millisecond too.
@@ -220,6 +253,7 @@ mod tests {
             &item(r#"{"type": "faster", "by": 2}"#, ""),
             &item(r#"{"type": "earn_more", "euros": 1.5}"#, ""),
             &item(r#"{"type": "earn_times", "by": 0}"#, ""),
+            &item(r#"{"type": "walk_times", "by": 0}"#, ""),
         ] {
             assert!(write(broken).is_err(), "{broken}");
         }
@@ -239,13 +273,29 @@ mod tests {
             (EarnTimes(1.0), "inf"),
             (EarnTimes(1.0), "NaN"),
             (EarnTimes(1.0), "x"),
+            (WalkTimes(1.0), "0"),
         ] {
             assert_eq!(kind.with_value(bad), None, "{bad}");
         }
         for kind in Modifier::TYPES {
             assert_eq!(kind.with_value(&kind.value()), Some(kind));
             assert_eq!(earnings(10.0, [(kind, 3)]), 10, "a new one has an effect");
+            assert_eq!(speed([(kind, 3)]), 1.0, "a new one has an effect");
         }
+    }
+
+    #[test]
+    fn speed_multiplies_with_every_copy_and_stays_in_bounds() {
+        assert_eq!(speed([]), 1.0);
+        assert_eq!(speed([(EarnMore(5), 1), (EarnTimes(3.0), 2)]), 1.0);
+        let faster = speed([(WalkTimes(1.1), 2), (EarnMore(5), 1), (WalkTimes(0.5), 1)]);
+        assert!((faster - 1.1 * 1.1 * 0.5).abs() < 1e-9, "{faster}");
+        assert_eq!(earnings(10.0, [(WalkTimes(2.0), 3)]), 10);
+
+        let (huge, tiny) = ((WalkTimes(1e300), u64::MAX), (WalkTimes(1e-300), u64::MAX));
+        assert_eq!(speed([huge]), SPEEDS.1);
+        assert_eq!(speed([tiny]), SPEEDS.0);
+        assert_eq!(speed([huge, tiny]), 1.0);
     }
 
     #[test]
