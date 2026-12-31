@@ -237,7 +237,7 @@ impl Review {
         // With no order he sets off at once.
         let trip = match name {
             _ if save.cart.is_empty() => Trip::None,
-            "shop_queued" | "shop_none" => Trip::Queued,
+            "shop_queued" | "shop_none" | "orders_shop" => Trip::Queued,
             _ => Trip::Going,
         };
         let p = match name {

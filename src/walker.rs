@@ -256,7 +256,7 @@ pub struct Walker {
     shops: Vec<(PlaceId, (f64, f64))>,
     /// Set from when a trip to a shop is queued until he gets there.
     tries: Option<Tries>,
-    /// He has an order, which comes before a queued trip.
+    /// He has an order or some to pick from, which come before a queued trip.
     pub has_order: bool,
     /// The random numbers he wanders by while he has no goal; None while he stands still then.
     pub wanders: Option<fn() -> u32>,
@@ -409,6 +409,12 @@ impl Walker {
             self.at = nearest_end(graph, self.stands).unwrap_or(self.at);
             self.state = State::Idle;
         }
+    }
+
+    /// His trip to a shop comes before any order: he is on the way, or a shop is left to try.
+    pub fn shops_first(&self) -> bool {
+        let untried = |tries: &Tries| self.open_shops().any(|(id, _)| !tries.shops.contains(&id));
+        self.trip() == Trip::Going || (!self.has_order && self.tries.as_ref().is_some_and(untried))
     }
 
     /// The placed shops outside closed areas, as world fractions.

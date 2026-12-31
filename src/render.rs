@@ -353,6 +353,8 @@ pub fn mesh_pass(pipeline: &Pipeline, draws: impl FnOnce(DrawPart)) {
     context.begin_default_pass(PassAction::Nothing);
     context.apply_pipeline(pipeline);
     let screen = [screen_width(), screen_height()];
+    // These shaders don't see macroquad's model matrix.
+    let shift = crate::pixel::layer().unwrap_or_default();
 
     draws(&mut |mesh, part, origin, scale| {
         let Some(mesh) = mesh else {
@@ -365,7 +367,7 @@ pub fn mesh_pass(pipeline: &Pipeline, draws: impl FnOnce(DrawPart)) {
 
         context.apply_bindings(&mesh.bindings);
         context.apply_uniforms(UniformsSource::table(&Uniforms {
-            origin: origin.into(),
+            origin: (origin + shift).into(),
             scale,
             screen,
         }));

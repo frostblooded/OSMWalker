@@ -66,6 +66,7 @@ Numbers that change (distances, FPS, counts, coordinates) use the same advance f
 The app draws at the screen's real resolution; Windows never stretches it. At 100% one logical pixel is one real pixel.
 
 - Text origins, surface edges, horizontal map labels and POI icon boxes sit on whole real pixels. The shared helpers in `src/ui.rs` and `src/label_draw.rs` do this with `src/pixel.rs`; call sites don't. Map labels and icons round their place on the map and the map's offset separately, so they never shift against the map while it pans.
+- The map is laid out on whole real pixels and then drawn as one layer (`pixel::begin_layer`), moved by up to a pixel to where the following camera really is, so nothing on it shifts against anything else. Text on it comes from a larger, slightly blurred copy of the glyphs (`Smooth` in `src/label_draw.rs`), so it doesn't pulse while it moves. At rest and in a drag the layer sits on whole pixels.
 - "1 px" borders and dividers are the scale rounded to whole real pixels, at least 1: 1 at 125%, 2 at 150% to 200%.
 - Curves, diagonals, rotated labels and map marks are not snapped; antialiasing smooths them.
 - POI icons, off unless the editor's OSM mode turns them on, use the 28 px PNGs, sharp up to 200%; above that they are scaled up and softer.
@@ -88,6 +89,7 @@ Keyboard actions and values that change all the time (distance, FPS) never anima
 - Knobs and tabs 150 ms, tooltips fade in over 125 to 200 (150 in code) and go at once, camera 300, the side panel 200 out and 150 back (a press on the way turns it from where it is), arrival up to 1.5 s. Icon toggles change at once. Exits are faster than entries.
 - A purchase is done on the press. Then the money and an order's pay grow to 125% and back in 220. Buying an area opens it on the release and the money grows the same way.
 - The player's face pops when it changes: 200, from 0.75 over 1.12 to 1. "+18 €" rises 8 over his head in 300 and fades in its last 200.
+- While he walks, the following camera moves in parts of a pixel, every frame by the same amount. When it stops, the map settles on whole pixels at 3 px a second. The player and the edge marker are never rounded.
 - Smoke shots show the end of all of it.
 - Loading screen, no fixed delays: its marks show from the first frame and it opens as soon as everything has loaded. The player slides to each new place in 150 and never goes back, and the screen fades out in 200. Its tile count changes at once.
 - Nothing grows from 0: start at 0.95 with opacity.
@@ -162,7 +164,7 @@ When he delivers an order or reaches a shop it opens to 72 high in 0.2 s, tinted
 
 **Orders** (the other page). It comes by itself when there are orders to pick from, and what was there before comes back when one is taken. In a small window with the debug window open only the tab's badge shows them.
 - **Picking:** "Auto-pick in" and the seconds left (Figure) over a bar 6 high that empties. Once he points at a card the time is gone for these orders: "Take your time" (Body, `TEXT_MUTED`) stands alone there. Then a card for each of the three orders, `ROW`, radius 9, a lower edge of 2, 80 high and 90 apart (58 and 64 in a small window). It has the restaurant's street and the client's, each after its picture (16), what the order pays (Figure, right), "649 m · 3 min" and Take. The distance is the one he is paid for; the time is all of it, which its tooltip says. The one taken by itself has the Primary button, the others Secondary ones; on its top edge, over the pay, is a gold banner 64x20 (56x14 in a small window) with "Best" (Caption SemiBold, `TEXT`). The card he last pointed at, at first the best, has a ring 2 wide in `ACCENT` 1 inside its edge, and its way is on the map. A press anywhere on a card takes the order.
-- **Taken:** "Picking up", "After the shop", "Making the order" with the seconds left, or "Delivering" (Body SemiBold), over its card without a button.
+- **Taken:** "Picking up", "Making the order" with the seconds left, or "Delivering" (Body SemiBold), over its card without a button.
 - **None:** "No orders yet" or "No restaurant in the open areas yet" (Body, `TEXT_SUBTLE`, centred).
 
 **Debug window** (top right, 8 left of the side panel's tabs and moving with them, 300 wide, height fits its content; it starts 8 under the opened bar, y 92, when they share columns): a Card. Header row: "Debug" Body SemiBold, the page dropdown (Graph, Pathfind, Tiles, Areas, Shops) and a close icon button. Then the page, sections 12 apart. Every checkbox of the old window is a switch row. Filter sections (Levels, Classes, Paths with All/None buttons) sit in a collapsible "Filters" row on the Graph and Pathfind pages. The Debug corner pill is hidden while the window is open. In a window under 768 wide it and the side panel don't fit side by side, so the one opened last closes the other.

@@ -4,7 +4,7 @@
 use macroquad::prelude::*;
 use osm_walker::orders::{CHOOSE_S, Order, Orders, Stage};
 use osm_walker::style::{self, hex};
-use osm_walker::walker::{GoalKind, GoalName, Trip, Walker, distance_text, duration_text};
+use osm_walker::walker::{GoalKind, GoalName, Walker, distance_text, duration_text};
 
 use crate::art::{self, Picture};
 use crate::label_draw::{LabelFont, Weight};
@@ -148,13 +148,7 @@ impl View {
                 best: orders.best(walker.speed_mps, &pay),
                 left: *left,
             },
-            Stage::Fetching(order) => {
-                let doing = match walker.trip() {
-                    Trip::Going => "After the shop",
-                    _ => "Picking up",
-                };
-                View::Taken(offer(order), doing, None)
-            }
+            Stage::Fetching(order) => View::Taken(offer(order), "Picking up", None),
             Stage::Cooking { order, left, .. } => {
                 View::Taken(offer(order), "Making the order", Some(*left))
             }
