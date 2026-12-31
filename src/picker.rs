@@ -174,7 +174,9 @@ impl Picker {
         for (i, &choice) in matches[self.first..].iter().take(rows).enumerate() {
             let hit = row(i);
             column.controls.push((hit, Control::Row));
-            if font.is_some() && column.hovered(hit) {
+            // A rect has its lower edge too, which is the next row's.
+            let hovered = column.hovered(hit) && input.mouse.y < hit.bottom();
+            if font.is_some() && hovered {
                 ui::rounded_rect(hit, 6.0, hex(style::TRACK));
             }
             let Choice { name, note } = &self.choices[choice];
@@ -185,7 +187,7 @@ impl Picker {
                 right -= column.width(note) + 8.0;
             }
             column.cut_text(name, x, hit, right - x, ui::body(style::TEXT));
-            if column.pressed(hit) {
+            if hovered && input.pressed {
                 outcome = Some(Outcome::Picked(choice));
             }
         }
@@ -260,6 +262,8 @@ mod tests {
         let mut picker = picker(&names);
         let r = card(WINDOW, 3);
         assert_eq!(press(&mut picker, row(3, 1)), Some(Outcome::Picked(1)));
+        let edge = row(3, 1) - vec2(0.0, ROW_H / 2.0);
+        assert_eq!(press(&mut picker, edge), Some(Outcome::Picked(1)));
         assert_eq!(press(&mut picker, r.point() + vec2(100.0, 20.0)), None);
         for outside in [
             vec2(r.right() - 22.0, r.y + 22.0),
