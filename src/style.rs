@@ -85,7 +85,8 @@ pub const ACCENT_EDGE: u32 = 0x0b47a8;
 /// The awning of the orders page, and its lower edge.
 pub const FOOD: u32 = 0xe2503c;
 pub const FOOD_EDGE: u32 = 0xb93625;
-/// Border and lower edge of an icon toggle that is on, lower edge of the bar on arrival.
+/// Border and lower edge of an icon toggle that is on, lower edge of the bar on arrival,
+/// selected text in a field.
 pub const TINT_EDGE: u32 = 0x9dbdf0;
 /// Fill of a button that does nothing.
 pub const DISABLED: u32 = 0xe6ebf0;

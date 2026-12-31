@@ -26,9 +26,10 @@ use osm_walker::{TileId, View, world_fraction};
 
 use crate::area_edits::AreaEdits;
 use crate::area_map::{self, AreaMap};
-use crate::editor_panel::{Field, Fold, Keys, Mode, Panel, Paths};
+use crate::editor_panel::{Field, Fold, Mode, Panel, Paths};
 use crate::label_draw::{self, LabelFont};
 use crate::render::{self, ReadyTile, TileTransform};
+use crate::text_field::Keys;
 use crate::ui;
 use crate::{
     CACHE_DIR, FpsCounter, MAX_ZOOM, OFF_WINDOW, SMOKE_ENV, SMOKE_TIMEOUT, START_LAT, START_LON,
@@ -42,9 +43,10 @@ pub const WINDOW: (f32, f32) = (1280.0, 720.0);
 /// the files' own), `gameplay`, `osm`,
 /// `dropdown` (the open Mode list), `all` areas selected, or the keys of the areas to select with
 /// `+` between them (a child's selects its parent), then any of `;into` (the open list of Merge into),
-/// `;folded` (Conditions), `;unfolded` (every value of every row), `;type=<element>`, `;type=name`
-/// or `;type=item` (typing there; the item is the first), `;select=` the same (with its text
-/// selected), `;box=<x>,<y>` (a selection box from there to the mouse), `;mouse=<x>,<y>`,
+/// `;folded` (Conditions), `;unfolded` (every value of every row), `;type=<element>`, `;type=name`,
+/// `;type=item` or `;type=price` (typing there; the item is the first), `;select=` the same (with
+/// its text selected, or with `:<from>,<to>` after it only those characters), `;box=<x>,<y>` (a
+/// selection box from there to the mouse), `;mouse=<x>,<y>`,
 /// `;scroll=<px>`, `;w=<panel width>`, `;z=<zoom>`, `;at=<lat>,<lon>`, `;debug=<debug page>`,
 /// `;pages` (the open list of debug pages). Counted from 0, after `items`: `;item=<item>`
 /// (open), `;types=<item>` (the open list of its first modifier's types); after `shops` or
@@ -240,14 +242,18 @@ pub async fn run() {
                 }
                 Some(("z", zoom)) => start_zoom = number(zoom) as f64,
                 Some((how @ ("type" | "select"), field)) => {
+                    let (field, part) = field.split_once(':').unwrap_or((field, ""));
                     let field = match field {
                         "name" => Field::Name,
                         "item" => Field::ItemName(items::ItemId(0)),
+                        "price" => Field::Price(items::ItemId(0)),
                         row => Field::Row(number(row) as usize),
                     };
                     // Never blinks off in the shot.
                     let text = panel.focus(field, 1e9);
-                    if how == "select" {
+                    if let Some((from, to)) = part.split_once(',') {
+                        text.select(number(from) as usize, number(to) as usize);
+                    } else if how == "select" {
                         text.select_all();
                     }
                 }
@@ -340,15 +346,9 @@ pub async fn run() {
         } else {
             std::iter::from_fn(get_char_pressed).collect()
         };
-        let erasing = [KeyCode::Backspace, KeyCode::Delete];
         let ctrl = is_down(&[KeyCode::LeftControl, KeyCode::RightControl]);
         let shift = is_down(&[KeyCode::LeftShift, KeyCode::RightShift]);
-        let keys = Keys {
-            typed,
-            pressed: get_keys_pressed().into_iter().collect(),
-            erasing: erasing.into_iter().find(|&key| is_key_down(key)),
-            ctrl,
-        };
+        let keys = Keys::read(typed);
         // The open list of debug pages keeps the mouse from everything else.
         #[cfg(debug_assertions)]
         let debug_covers = debug_ui.covers();

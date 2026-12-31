@@ -19,7 +19,7 @@ All values are in logical pixels at the 800x600 window; Windows' display scale m
 | `ACCENT_EDGE` | `#0b47a8` | Lower edge of what is filled with `ACCENT` |
 | `FOOD` | `#e2503c` | The awning of the orders page |
 | `FOOD_EDGE` | `#b93625` | Its lower edge |
-| `TINT_EDGE` | `#9dbdf0` | Border and lower edge of icon toggles that are on; the bar's lower edge on arrival |
+| `TINT_EDGE` | `#9dbdf0` | Border and lower edge of icon toggles that are on; the bar's lower edge on arrival; selected text in a field |
 | `DISABLED` | `#e6ebf0` | Disabled buttons |
 | `BAR_TRACK` | `#dde3ea` | The way left in the bar, the time to pick an order and what is left of a sign's condition |
 | `BAR_TRACK_TINT` | `#c4d8f7` | The same on arrival; the ring around the player while an order is made |
@@ -30,7 +30,7 @@ All values are in logical pixels at the 800x600 window; Windows' display scale m
 | `TRACK` | `#eef1f4` | Hovered buttons, tabs and rows |
 | `ACCENT` | `#1a73e8` | Walk route, the way of the order he points at with its tag and ring, edge goal marker wedge, the player's halo, switch on, primary button, the awning, progress fill, a shop or restaurant being placed in the editor, the way walked on the loading screen |
 | `ACCENT_STRONG` | `#0b57d0` | Text and icons on `ACCENT_TINT` (armed state, icon toggles that are on, arrival), item effects, what an order will pay, what orders pay in an area, "+18 €" over the player |
-| `ACCENT_TINT` | `#e8f0fe` | Armed button fill (waiting for a map click), icon toggles that are on, the bar on arrival, selected text in a field |
+| `ACCENT_TINT` | `#e8f0fe` | Armed button fill (waiting for a map click), icon toggles that are on, the bar on arrival |
 | `SHADOW` | `#000000` | Faked shadow layers (see Elevation) |
 | `SCRIM` | `#000000` | Dim behind the Esc menu, at 35% |
 | `PATH_START` | `#2e7d32` | Pathfind start marker and its status dot |

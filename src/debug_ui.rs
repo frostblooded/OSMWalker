@@ -28,7 +28,7 @@ use std::collections::HashSet;
 use crate::art::{self, Picture};
 use crate::label_draw::LabelFont;
 use crate::pixel;
-use crate::text_field::{self, TextField};
+use crate::text_field::{self, Keys, TextField};
 use crate::tile_overlay::{MAX_ON_SCREEN, TileCounts};
 use crate::ui::{
     self, ButtonKind, CONTROL_H, Column, Icon, Input, List, MARGIN, Measure, NO_INPUT, PAD, Tip,
@@ -336,6 +336,12 @@ fn commit(field: Field, text: &str, settings: &mut PathSettings) {
     }
 }
 
+fn commit_field(focus: &mut Option<(Field, TextField)>, settings: &mut PathSettings) {
+    if let Some((field, text)) = focus.take() {
+        commit(field, &text.text(), settings);
+    }
+}
+
 /// Starts typing over a field's saved value.
 fn field_text(field: Field, settings: &PathSettings) -> TextField {
     let (text, accepts): (_, fn(&[char], char) -> bool) = match field {
@@ -516,14 +522,8 @@ impl DebugUi {
     /// The bar's button opened the Esc menu: the field being typed in is committed, as by any press,
     /// and a pick cancelled, so the keys are the menu's.
     pub fn menu_opened(&mut self) {
-        self.commit_field();
+        commit_field(&mut self.focus, &mut self.settings.pathfind);
         self.pathfind.picking = None;
-    }
-
-    fn commit_field(&mut self) {
-        if let Some((field, text)) = self.focus.take() {
-            commit(field, &text.text(), &mut self.settings.pathfind);
-        }
     }
 
     /// Takes this frame's input for picking: Esc or a right press cancels, `map_click` (a world
@@ -550,14 +550,9 @@ impl DebugUi {
         let Some((field, text)) = &mut self.focus else {
             return;
         };
-        let pressed: Vec<KeyCode> = get_keys_pressed().into_iter().collect();
-        let mut erasing = [KeyCode::Backspace, KeyCode::Delete].into_iter();
-        text.step(
-            &typed,
-            &pressed,
-            erasing.find(|&key| is_key_down(key)),
-            get_time(),
-        );
+        if let Some(copied) = text.step(&Keys::read(typed), get_time()) {
+            miniquad::window::clipboard_set(&copied);
+        }
         if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter) {
             commit(*field, &text.text(), &mut self.settings.pathfind);
             self.focus = None;
@@ -597,7 +592,16 @@ impl DebugUi {
             let measure = font.measurer();
             let font = Some(font);
             self.window(
-                graph, zoom, tiles, font, &measure, chrome, screen, input, wheel,
+                graph,
+                zoom,
+                tiles,
+                font,
+                &measure,
+                chrome,
+                screen,
+                input,
+                wheel,
+                get_time(),
             );
         }
 
@@ -623,6 +627,7 @@ impl DebugUi {
         screen: Vec2,
         input: Input,
         wheel: f32,
+        now: f64,
     ) -> Vec<Rect> {
         let rect = window_rect(screen, self.content_h, &chrome);
         self.rect = rect;
@@ -666,14 +671,12 @@ impl DebugUi {
         }
         let start = Rect::new(inner.x, body_top - self.scroll, inner.w, 0.0);
         let mut col = Column::new(start, clip, input, font, measure);
-        // A press anywhere commits the field being typed in; a press on a field focuses it.
-        if input.pressed {
-            self.commit_field();
-        }
         let (settings, pathfind) = (&mut self.settings, &mut self.pathfind);
         match settings.page {
             Page::Graph => graph_page(&mut col, settings, graph, zoom),
-            Page::Pathfind => pathfind_page(&mut col, settings, pathfind, &mut self.focus, graph),
+            Page::Pathfind => {
+                pathfind_page(&mut col, settings, pathfind, &mut self.focus, graph, now)
+            }
             Page::Tiles => {
                 let by_pathfind = pathfind.requested.len();
                 self.load_visible |= tiles_page(&mut col, settings, tiles, by_pathfind);
@@ -816,6 +819,7 @@ fn pathfind_page(
     state: &mut Pathfind,
     focus: &mut Option<(Field, TextField)>,
     graph: &StreetGraph,
+    now: f64,
 ) {
     col.heading("1 · Points");
     col.gap(4.0);
@@ -851,25 +855,36 @@ fn pathfind_page(
     let row = col.take(CONTROL_H);
     let cy = row.y + row.h / 2.0;
     let mut x = row.x;
+    let mut touched = None;
     for (field, label, unit) in [(Field::Snap, "Snap", "m"), (Field::Limit, "Tile limit", "")] {
         col.text(label, x, cy, body(style::TEXT));
         x += col.width(label) + 8.0;
         let r = Rect::new(x, row.y, FIELD_W, CONTROL_H);
         let saved = field_text(field, &settings.pathfind);
         let typed = focus.as_ref().filter(|(f, _)| *f == field);
-        let shown = typed.map_or(&saved, |(_, text)| text).text();
-        let caret = typed.map(|(_, text)| ui::Caret {
-            at: text.caret,
-            shown: true,
-            all: false,
-        });
-        if col.field(r, &shown, caret) {
-            *focus = Some((field, saved));
-            state.picking = None;
+        let typed = typed.map(|(_, text)| text);
+        // The caret doesn't blink here.
+        if let Some(touch) = col.field(r, &saved.text(), typed, 0.0) {
+            let text = typed.is_none().then_some(saved);
+            touched = Some((field, touch, text));
         }
         x += FIELD_W + 4.0;
         col.text(unit, x, cy, body(style::TEXT_SUBTLE));
         x += col.width(unit) + 16.0;
+    }
+    // A press anywhere else commits the field being typed in; a press on a field focuses it.
+    let same = matches!(touched, Some((_, _, None)));
+    if col.input.pressed && !same {
+        commit_field(focus, &mut settings.pathfind);
+    }
+    if let Some((field, touch, text)) = touched {
+        if let Some(text) = text {
+            *focus = Some((field, text));
+        }
+        if let Some((_, text)) = focus {
+            text.touch(touch, now);
+        }
+        state.picking = None;
     }
 
     col.gap(12.0);
@@ -1091,6 +1106,7 @@ mod tests {
                 screen,
                 input,
                 0.0,
+                0.0,
             )
         };
         lay();
@@ -1304,8 +1320,11 @@ mod tests {
     fn typing(field: Field, text: &str) -> (Field, TextField) {
         let mut typed = field_text(field, &PathSettings::default());
         typed.select_all();
-        typed.step(&[], &[KeyCode::Backspace], None, 0.0);
-        typed.step(&text.chars().collect::<Vec<_>>(), &[], None, 0.0);
+        let keys = Keys {
+            typed: text.chars().collect(),
+            ..Keys::default()
+        };
+        typed.step(&keys, 0.0);
         (field, typed)
     }
 
@@ -1687,6 +1706,7 @@ mod tests {
             screen,
             input,
             wheel,
+            0.0,
         )
     }
 
@@ -1763,6 +1783,13 @@ mod tests {
         frame(&mut ui, snap.center(), true, 0.0);
         let (field, text) = ui.focus.as_ref().unwrap();
         assert_eq!((*field, text.text()), (Field::Snap, "25".to_string()));
+        ui.focus = Some(typing(Field::Snap, "12.5"));
+        for selected in [0, 4] {
+            frame(&mut ui, snap.center(), true, 0.0);
+            let (_, text) = ui.focus.as_ref().unwrap();
+            assert_eq!(text.text(), "12.5", "a press there keeps it");
+            assert_eq!(text.selected_bytes().len(), selected);
+        }
 
         ui.focus = Some(typing(Field::Snap, "12.5"));
         // A press on the map, away from the window.

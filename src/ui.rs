@@ -12,6 +12,7 @@ use crate::art::{self, Picture};
 use crate::face::{self, Emotion, Pose};
 use crate::label_draw::{LabelFont, Weight};
 use crate::menu::Menu;
+use crate::text_field::{TextField, Touch, caret_at};
 use crate::{OFF_WINDOW, pixel};
 
 /// The chrome's type sizes. `FIGURE` and `LEAD` are only for Bold.
@@ -362,78 +363,76 @@ pub fn button(font: &LabelFont, r: Rect, label: &str, kind: ButtonKind, hovered:
     text_centred(font, label, face, Look(BODY, Weight::SemiBold, ink));
 }
 
-/// The focused field's text cursor.
-#[derive(Clone, Copy)]
-pub struct Caret {
-    /// How many characters are left of it.
-    pub at: usize,
-    /// False in the off half of a blink.
-    pub shown: bool,
-    /// The whole text is selected.
-    pub all: bool,
+/// The box behind a field's selected text, from `from` to `to`.
+fn selected_text(r: Rect, from: f32, to: f32) {
+    let behind = Rect::new(from, r.y + 5.0, to - from, 18.0);
+    rounded_rect(behind, 2.0, hex(style::TINT_EDGE));
 }
 
-/// The tint behind a field's selected text, which starts at `x`.
-fn selected_text(r: Rect, x: f32, w: f32) {
-    let behind = Rect::new(x - 1.0, r.y + 5.0, w + 2.0, 18.0);
-    rounded_rect(behind, 2.0, hex(style::ACCENT_TINT));
-}
-
-/// Where the text of `text_field` starts, for a caret `caret_x` into it: text longer than the field
-/// moves left until the caret shows.
-pub fn text_start(r: Rect, caret_x: f32) -> f32 {
-    r.x + 10.0 - (caret_x - (r.w - 20.0)).max(0.0)
-}
-
-/// A field for text: left-aligned, cut with "…" at rest. `cut` is the scissor that is on.
-pub fn text_field(font: &LabelFont, r: Rect, value: &str, caret: Option<Caret>, cut: Option<Rect>) {
-    let width = |s: &str| font.measure(s, BODY, Weight::Regular);
+/// A field for text: left-aligned, cut with "…" at rest. `typed` is being typed in it; `place`
+/// tells where the place after so many bytes of `value` is. `cut` is the scissor that is on.
+fn text_field(
+    font: &LabelFont,
+    r: Rect,
+    value: &str,
+    typed: Option<&TextField>,
+    place: &dyn Fn(usize) -> f32,
+    cut: Option<Rect>,
+    now: f64,
+) {
     let (look, cy) = (body(style::TEXT), r.y + r.h / 2.0);
-    let Some(Caret { at, shown, all }) = caret else {
+    let Some(typed) = typed else {
         bordered(
             r,
             CONTROL_RADIUS,
             hex(style::SURFACE),
             style::CONTROL_BORDER,
         );
+        let width = |s: &str| font.measure(s, BODY, Weight::Regular);
         let cut = ellipsize(value, r.w - 20.0, &width);
         text(font, &cut, r.x + 10.0, cy, look);
         return;
     };
     bordered(r, CONTROL_RADIUS, hex(style::SURFACE), style::ACCENT);
-    let before: String = value.chars().take(at).collect();
-    let caret_x = width(&before);
-    let x = text_start(r, caret_x);
     let clip = Rect::new(r.x + 9.0, r.y + 1.0, r.w - 18.0, r.h - 2.0);
     let clip = cut.map_or(Some(clip), |cut| cut.intersect(clip));
     scissor(Some(clip.unwrap_or_default()));
-    if all {
-        selected_text(r, x, width(value));
+    let selected = typed.selected_bytes();
+    if !selected.is_empty() {
+        selected_text(r, place(selected.start), place(selected.end));
     }
-    text(font, value, x, cy, look);
-    if shown {
-        let c = pixel::round_rect(Rect::new(x + caret_x, r.y + 7.0, 1.0, 14.0));
+    text(font, value, place(0), cy, look);
+    if typed.shows_caret(now) {
+        let x = place(typed.caret_byte());
+        let c = pixel::round_rect(Rect::new(x, r.y + 7.0, 1.0, 14.0));
         draw_rectangle(c.x, c.y, c.w, c.h, hex(style::TEXT));
     }
     scissor(cut);
 }
 
-/// A number field: right-aligned value, a caret when focused.
-pub fn number_field(font: &LabelFont, r: Rect, value: &str, caret: Option<Caret>) {
-    let border = if caret.is_some() {
+/// A number field: right-aligned value, a caret when focused; the rest as in `text_field`.
+fn number_field(
+    font: &LabelFont,
+    r: Rect,
+    value: &str,
+    typed: Option<&TextField>,
+    place: &dyn Fn(usize) -> f32,
+    now: f64,
+) {
+    let border = if typed.is_some() {
         style::ACCENT
     } else {
         style::CONTROL_BORDER
     };
     bordered(r, CONTROL_RADIUS, hex(style::SURFACE), border);
-    let right = r.right() - 8.0;
-    if caret.is_some_and(|caret| caret.all) {
-        let w = font.measure(value, BODY, Weight::Regular);
-        selected_text(r, right - w, w);
+    let selected = typed.map_or(0..0, TextField::selected_bytes);
+    if !selected.is_empty() {
+        selected_text(r, place(selected.start), place(selected.end));
     }
+    let right = place(value.len());
     text_right(font, value, right, r.y + r.h / 2.0, body(style::TEXT));
-    if let Some(Caret { at, .. }) = caret.filter(|caret| caret.shown) {
-        let x = right - font.measure(&value[at..], BODY, Weight::Regular);
+    if let Some(typed) = typed.filter(|typed| typed.shows_caret(now)) {
+        let x = place(typed.caret_byte());
         let c = pixel::round_rect(Rect::new(x + 0.5, r.y + 6.0, 1.5, r.h - 12.0));
         draw_rectangle(c.x, c.y, c.w, c.h, hex(style::TEXT));
     }
@@ -1501,22 +1500,61 @@ impl<'a> Column<'a> {
         }
     }
 
-    /// A number field at `r`; true when pressed.
-    pub fn field(&mut self, r: Rect, value: &str, caret: Option<Caret>) -> bool {
+    /// A number field at `r` that shows `value`, or what is `typed` in it; returns what the mouse
+    /// does to it.
+    pub fn field(
+        &mut self,
+        r: Rect,
+        value: &str,
+        typed: Option<&TextField>,
+        now: f64,
+    ) -> Option<Touch> {
         self.controls.push((r, Control::Field));
+        let value = typed.map_or(value.to_string(), TextField::text);
+        let place = |bytes: usize| r.right() - 8.0 - self.width(&value[bytes..]);
         if let Some(font) = self.font {
-            number_field(font, r, value, caret);
+            number_field(font, r, &value, typed, &place, now);
         }
-        self.pressed(r)
+        self.touch(r, &value, typed, &place)
     }
 
-    /// A text field at `r`; true when pressed.
-    pub fn text_field(&mut self, r: Rect, value: &str, caret: Option<Caret>) -> bool {
+    /// As `field`, for text.
+    pub fn text_field(
+        &mut self,
+        r: Rect,
+        value: &str,
+        typed: Option<&TextField>,
+        now: f64,
+    ) -> Option<Touch> {
         self.controls.push((r, Control::Field));
+        let value = typed.map_or(value.to_string(), TextField::text);
+        let scroll = typed.map_or(0.0, |typed| {
+            let caret_x = self.width(&value[..typed.caret_byte()]);
+            typed.scroll_to(caret_x, self.width(&value), r.w - 20.0)
+        });
+        let place = |bytes: usize| r.x + 10.0 - scroll + self.width(&value[..bytes]);
         if let Some(font) = self.font {
-            text_field(font, r, value, caret, self.cut);
+            text_field(font, r, &value, typed, &place, self.cut, now);
         }
-        self.pressed(r)
+        self.touch(r, &value, typed, &place)
+    }
+
+    /// What the mouse does to the field at `r`. A drag outside it stays at its edge, past the last
+    /// character that shows, so a longer text moves.
+    fn touch(
+        &self,
+        r: Rect,
+        value: &str,
+        typed: Option<&TextField>,
+        place: &dyn Fn(usize) -> f32,
+    ) -> Option<Touch> {
+        let (mouse, pressed) = (self.input.mouse, self.pressed(r));
+        let dragged = !self.input.pressed && typed.is_some_and(|typed| typed.dragging);
+        (pressed || dragged).then(|| Touch {
+            caret: caret_at(value, mouse.x.clamp(r.x, r.right()), place),
+            mouse,
+            pressed,
+        })
     }
 
     /// A progress bar over the column width.

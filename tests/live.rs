@@ -1025,7 +1025,7 @@ fn the_menu_button_takes_the_keys_from_the_debug_window() {
     let app = App::start(&dir, &[]);
     app.wait_opened();
     let pid = app.child.id();
-    let (pages, pathfind, field) = ((622, 120), (580, 184), (524, 274));
+    let (pages, pathfind, field) = ((622, 120), (580, 184), (546, 274));
     click_window(pid, (766, 16));
     click_window(pid, pages);
     // It only closes the list, so the next press opens the list again.
@@ -1690,8 +1690,9 @@ fn debug_window_pages_and_number_field_keys() {
     assert!(text.contains("\"page\": \"Pathfind\""), "{text}");
     assert_eq!(snap(&text), Some(25.0));
 
-    // The Snap field: "Snap" then the 52 px field, on the "2 · Settings" row (y 260..288).
-    let field = (524, 274);
+    // Right of the text in the Snap field: "Snap" then the 52 px field, on the "2 · Settings" row
+    // (y 260..288).
+    let field = (546, 274);
     click_window(pid, field);
     type_chars(pid, "7");
     press_key(pid, Key::Esc);
@@ -2192,8 +2193,14 @@ fn the_editor_renames_an_area() {
     press_key(pid, Key::Backspace);
     type_chars(pid, "Сърцето");
     press_key(pid, Key::Enter);
-    let renamed = serde_json::json!({"Център": {"conditions": [], "name": "Сърцето"}});
-    assert_eq!(read_json(&file), renamed);
+    let renamed = |name| serde_json::json!({"Център": {"conditions": [], "name": name}});
+    assert_eq!(read_json(&file), renamed("Сърцето"));
+    // A drag out over the map selects the whole name.
+    click_window(pid, (1170, 78));
+    drag_window(pid, (1230, 78), (900, 300));
+    type_chars(pid, "Ядро");
+    press_key(pid, Key::Enter);
+    assert_eq!(read_json(&file), renamed("Ядро"));
     click_window(pid, (1254, 78));
     assert_eq!(read_json(&file), serde_json::json!({}));
     assert!(app.close().success());

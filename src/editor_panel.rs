@@ -5,6 +5,7 @@
 
 use std::path::PathBuf;
 
+use macroquad::miniquad::window::clipboard_set;
 use macroquad::prelude::*;
 use osm_walker::areas::AREAS;
 use osm_walker::conditions::{self, AreaProperties};
@@ -16,10 +17,9 @@ use osm_walker::style::{self, hex};
 
 use crate::area_edits::{AreaEdits, Kind, Line, Number, objects};
 use crate::label_draw::{self, LabelFont, Weight};
-use crate::text_field::{TextField, caret_at, is_decimal};
+use crate::text_field::{Keys, TextField, Touch, is_decimal};
 use crate::ui::{
-    self, ButtonKind, Caret, Column, Control, Icon, Input, List as OpenList, Look, Measure,
-    NO_INPUT, Tip,
+    self, ButtonKind, Column, Control, Icon, Input, List as OpenList, Look, Measure, NO_INPUT, Tip,
 };
 
 const MAX_NAME: usize = 40;
@@ -128,8 +128,7 @@ enum Action {
     ListModes,
     ListInto,
     ListTypes(ItemId, usize),
-    /// With the place of the caret.
-    Focus(Field, usize),
+    Focus(Field, Touch),
     Reset,
     ResetNumber(Number),
     ResetRate(Rate),
@@ -170,16 +169,6 @@ struct Shown {
     anchor: Option<Rect>,
 }
 
-/// A frame's keyboard input.
-#[derive(Default)]
-pub struct Keys {
-    pub typed: Vec<char>,
-    pub pressed: Vec<KeyCode>,
-    /// Backspace or Delete while it is held.
-    pub erasing: Option<KeyCode>,
-    pub ctrl: bool,
-}
-
 /// What takes a key: the first of these that is there.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Owner {
@@ -210,7 +199,6 @@ enum KeyAction {
     CloseList,
     /// Brings the old value of the field back.
     Restore,
-    SelectText,
     Commit,
     DropBox,
     StopPlacing,
@@ -223,7 +211,6 @@ fn key_action(key: Key, owner: Owner) -> KeyAction {
     match (owner, key) {
         (Owner::List, Key::Esc | Key::CtrlZ) => KeyAction::CloseList,
         (Owner::Field, Key::Esc | Key::CtrlZ) => KeyAction::Restore,
-        (Owner::Field, Key::CtrlA) => KeyAction::SelectText,
         (Owner::Field, Key::Enter) => KeyAction::Commit,
         (Owner::Box, Key::Esc) => KeyAction::DropBox,
         (Owner::Placing, Key::Esc) => KeyAction::StopPlacing,
@@ -535,8 +522,15 @@ impl Panel {
     /// Takes the keys; `debug` says that the debug window wants them and `boxing` that the
     /// selection box is dragged. Returns true when that box must go.
     pub fn keys(&mut self, keys: &Keys, debug: bool, boxing: bool, now: f64) -> bool {
-        if let Some((_, text)) = self.typing.as_mut().filter(|_| !debug) {
-            text.step(&keys.typed, &keys.pressed, keys.erasing, now);
+        if let Some((_, text)) = &mut self.typing {
+            let button_only = Keys {
+                button: keys.button,
+                ..Keys::default()
+            };
+            let copied = text.step(if debug { &button_only } else { keys }, now);
+            if let Some(copied) = copied {
+                clipboard_set(&copied);
+            }
         }
         let mut dropped = false;
         for &key in &keys.pressed {
@@ -568,11 +562,6 @@ impl Panel {
                 KeyAction::Nothing => {}
                 KeyAction::CloseList => self.list = None,
                 KeyAction::Restore => self.typing = None,
-                KeyAction::SelectText => {
-                    if let Some((_, text)) = &mut self.typing {
-                        text.select_all();
-                    }
-                }
                 KeyAction::Commit => self.commit(),
                 KeyAction::DropBox => dropped = true,
                 KeyAction::StopPlacing => self.placing = None,
@@ -617,13 +606,13 @@ impl Panel {
             Action::ListModes => self.list_modes(),
             Action::ListInto => self.list_into(),
             Action::ListTypes(id, row) => self.list_types(id, row),
-            Action::Focus(field, caret) => {
+            Action::Focus(field, touch) => {
                 let focused = self.typing.as_ref().is_some_and(|(f, _)| *f == field);
                 if !focused {
                     self.focus(field, now);
                 }
                 if let Some((_, text)) = &mut self.typing {
-                    text.place(caret, now);
+                    text.touch(touch, now);
                 }
             }
             Action::Reset => {
@@ -847,14 +836,8 @@ impl Panel {
         now: f64,
     ) {
         let typed = self.typed(field);
-        let text = typed.map_or(value.to_string(), TextField::text);
-        let caret = typed.map(|typed| caret(typed, now));
-        if column.text_field(r, &text, caret) {
-            let before: String = text.chars().take(caret.map_or(0, |c| c.at)).collect();
-            let start = ui::text_start(r, column.width(&before));
-            let place = |bytes: usize| start + column.width(&text[..bytes]);
-            let at = caret_at(&text, column.input.mouse.x, &place);
-            shown.action = Some(Action::Focus(field, at));
+        if let Some(touch) = column.text_field(r, value, typed, now) {
+            shown.action = Some(Action::Focus(field, touch));
         }
         if typed.is_none() && column.hovered(r) && column.width(value) > r.w - 20.0 {
             column.tooltip = Some(Tip::under(r, value));
@@ -871,13 +854,8 @@ impl Panel {
         value: String,
         now: f64,
     ) {
-        let typed = self.typed(field);
-        let value = typed.map_or(value, TextField::text);
-        let caret = typed.map(|typed| caret(typed, now));
-        if column.field(r, &value, caret) {
-            let place = |bytes: usize| r.right() - 8.0 - column.width(&value[bytes..]);
-            let at = caret_at(&value, column.input.mouse.x, &place);
-            shown.action = Some(Action::Focus(field, at));
+        if let Some(touch) = column.field(r, &value, self.typed(field), now) {
+            shown.action = Some(Action::Focus(field, touch));
         }
     }
 
@@ -1571,14 +1549,6 @@ fn sees(column: &Column, r: Rect) -> bool {
     column.clip.overlaps(&r)
 }
 
-fn caret(typed: &TextField, now: f64) -> Caret {
-    Caret {
-        at: typed.caret,
-        shown: typed.shows_caret(now),
-        all: typed.all,
-    }
-}
-
 /// A property's name; returns the place of its value.
 fn property_row(column: &mut Column, name: &str) -> Rect {
     let row = column.take(ui::CONTROL_H);
@@ -1782,7 +1752,7 @@ mod tests {
         let table = [
             (Owner::Debug, [Nothing, Nothing, Nothing, Nothing]),
             (Owner::List, [CloseList, Nothing, CloseList, Nothing]),
-            (Owner::Field, [Restore, SelectText, Restore, Commit]),
+            (Owner::Field, [Restore, Nothing, Restore, Commit]),
             (Owner::Box, [DropBox, Nothing, Nothing, Nothing]),
             (Owner::Placing, [StopPlacing, Nothing, Undo, Nothing]),
             (Owner::NoAreas, [Nothing, Nothing, Undo, Nothing]),
