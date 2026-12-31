@@ -2,7 +2,81 @@
 //! macroquad already scales everything, so the rest of the app works in logical pixels; only the
 //! drawing helpers round, and they do it here without having to know the scale.
 
+use std::cell::Cell;
+
 use macroquad::prelude::*;
+use osm_walker::View;
+
+thread_local! {
+    static LAYER: Cell<Option<Vec2>> = const { Cell::new(None) };
+}
+
+/// Draws everything until `end_layer` moved by `by`. Rounding inside it is relative to the layer, so a
+/// layer that moves in parts of a pixel never shakes what is on it. Layers don't nest.
+pub fn begin_layer(by: Vec2) {
+    LAYER.set(Some(by));
+    let gl = unsafe { get_internal_gl() }.quad_gl;
+    gl.push_model_matrix(Mat4::from_translation(by.extend(0.0)));
+}
+
+pub fn end_layer() {
+    LAYER.set(None);
+    unsafe { get_internal_gl() }.quad_gl.pop_model_matrix();
+}
+
+/// How far the current layer is moved; None outside one.
+pub fn layer() -> Option<Vec2> {
+    LAYER.get()
+}
+
+/// Real pixels a second at which a map that stopped settles on whole pixels.
+const SETTLE_SPEED: f32 = 3.0;
+
+/// How far the map layer is moved from the whole pixels it is laid out on (`View::snapped`): while the
+/// camera moves by itself to where it really is, else to 0, so that text is sharp.
+#[derive(Default)]
+pub struct Drift {
+    /// The view last frame.
+    last: Option<View>,
+    /// In real pixels, the last shift, and how far that left the map from its true place.
+    shift: Vec2,
+    off: Vec2,
+}
+
+impl Drift {
+    /// This frame's shift in logical pixels, for `view` drawn as `snapped`; `moves` when the camera
+    /// follows him.
+    pub fn step(
+        &mut self,
+        (view, snapped): (&View, &View),
+        moves: bool,
+        dt: f32,
+        dpi: f32,
+    ) -> Vec2 {
+        let scale = view.world_pixels() * dpi as f64;
+        let rest = vec2(
+            ((view.center.0 - snapped.center.0) * scale) as f32,
+            ((view.center.1 - snapped.center.1) * scale) as f32,
+        );
+        let last = self.last.replace(*view);
+        let zoomed = last.is_none_or(|last| last.zoom != view.zoom);
+        let settle = |v: Vec2| {
+            if zoomed {
+                Vec2::ZERO
+            } else {
+                v.move_towards(Vec2::ZERO, SETTLE_SPEED * dt)
+            }
+        };
+        if moves && last.is_some_and(|last| last.center != view.center) {
+            self.off = settle(self.off);
+            self.shift = self.off - rest;
+        } else {
+            self.shift = settle(self.shift);
+            self.off = rest + self.shift;
+        }
+        self.shift / dpi
+    }
+}
 
 /// `v` moved to the nearest real pixel.
 pub fn round(v: f32) -> f32 {
@@ -57,6 +131,52 @@ fn hairline_at(dpi: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_followed_map_moves_evenly_and_settles_on_whole_pixels() {
+        const DT: f32 = 1.0 / 60.0;
+        let screen = (800.0, 600.0);
+        for dpi in [1.0, 1.25] {
+            let mut view = View {
+                center: osm_walker::world_fraction(42.6977, 23.3219),
+                zoom: 18.0,
+            };
+            let point = view.center;
+            let mut drift = Drift::default();
+            let mut frame = |view: &View, moves| {
+                let snapped = view.snapped(screen, dpi);
+                let shift = drift.step((view, &snapped), moves, DT, dpi as f32);
+                let (x, y) = snapped.world_to_screen(point, screen);
+                ((x + shift.x as f64, y + shift.y as f64), shift)
+            };
+            let mut at = frame(&view, true).0;
+            // A diagonal walk that stops and goes on.
+            for i in 0..240 {
+                let step = if (100..160).contains(&i) { 0.0 } else { 0.24 };
+                view.center.0 += step / view.world_pixels();
+                view.center.1 -= step / view.world_pixels();
+                let (now, shift) = frame(&view, true);
+                let most = (SETTLE_SPEED * DT) as f64 / dpi + 1e-3;
+                for (moved, want) in [(now.0 - at.0, -step), (now.1 - at.1, step)] {
+                    assert!((moved - want).abs() <= most, "frame {i}: {moved}, {want}");
+                    let settled = (30..100).contains(&i) || i > 190;
+                    assert!(
+                        !settled || (moved - want).abs() < 1e-3,
+                        "frame {i}: {moved}"
+                    );
+                }
+                assert!(shift.abs().max_element() <= 1.0, "frame {i}: {shift}");
+                assert!(i != 159 || shift == Vec2::ZERO, "at rest: {shift}");
+                at = now;
+            }
+            // A dragged map stays on whole pixels, once settled.
+            for i in 0..60 {
+                view.center.0 += 3.3 / view.world_pixels();
+                let (_, shift) = frame(&view, false);
+                assert!(i < 30 || shift == Vec2::ZERO, "drag {i}: {shift}");
+            }
+        }
+    }
 
     #[test]
     fn rounding_changes_nothing_at_100_percent() {

@@ -382,6 +382,7 @@ async fn play() {
         request_tile(&mut tiles, &fetcher, tile);
     }
 
+    let mut drift = pixel::Drift::default();
     let mut view = View {
         center: start,
         zoom,
@@ -997,7 +998,15 @@ async fn play() {
             panel.arrive(since, text, arrived);
         }
         let draw_view = as_drawn(&view);
-        let visible = draw_view.visible_tiles(screen);
+        let true_view = shifted(view, shift);
+        let layer = drift.step(
+            (&true_view, &draw_view),
+            follow && bench.is_none(),
+            get_frame_time(),
+            screen_dpi_scale(),
+        );
+        // The layer moves by up to a pixel, which must not uncover the background.
+        let visible = draw_view.visible_tiles((screen.0 + 2.0, screen.1 + 2.0));
         // A larger window on the same centre: labels need their tiles before those are on screen.
         let margin = 2.0 * labels::TILE_MARGIN;
         let wide = (screen.0 + margin, screen.1 + margin);
@@ -1136,6 +1145,8 @@ async fn play() {
             .filter(|_| panel.as_ref().is_none_or(|panel| panel.settings.show_path));
 
         clear_background(style::hex(style::BACKGROUND));
+        // All that is on the map, so nothing of it moves against the rest.
+        pixel::begin_layer(layer);
         render::draw_tiles(&map_pipeline, &ready, draw_view.zoom);
         // The areas, which take the place of the map's labels, and the one at the mouse.
         #[cfg(debug_assertions)]
@@ -1286,6 +1297,7 @@ async fn play() {
             });
             draw_tags(font, tags.collect(), &blocked);
         }
+        pixel::end_layer();
 
         // Over the overlays, so a node dot never lands on it; under the debug pathfind and the player.
         if let Some((walker, goal)) = guide.and_then(|w| Some((w, w.goal()?))) {
@@ -1302,11 +1314,12 @@ async fn play() {
                 _ => (node, Picture::ClientMini),
             };
             let from = vec2(centre.0 as f32 - shift as f32, centre.1 as f32);
-            if let Some(marker) = goal_marker(screen_size, from, to_screen(at), &blocked) {
+            if let Some(marker) = goal_marker(screen_size, from, to_screen(at) + layer, &blocked) {
                 draw_marker(marker, picture);
             }
         }
 
+        pixel::begin_layer(layer);
         // At every zoom, whatever page the debug window shows.
         #[cfg(debug_assertions)]
         if let Some(ui) = &mut debug_ui {
@@ -1326,6 +1339,7 @@ async fn play() {
         } else if let Some((area, ui)) = hovered_area.zip(debug_ui.as_ref()) {
             area_map::draw_card(area, &his_areas, mouse.into(), screen_size, ui.rect, font);
         }
+        pixel::end_layer();
 
         let mut pose = mood.pose(menu.is_open(), now);
         // A smoke shot must not catch it half way.
@@ -1334,18 +1348,21 @@ async fn play() {
         }
         // Above the whole map, under the chrome.
         if let Some(walker) = &walker {
-            let at = draw_view.pixel(walker.position(), screen);
-            // Its picture blurs between two pixels.
-            let at = vec2(pixel::round(at.x), pixel::round(at.y));
+            // His own layer, on no whole pixel: with Follow he stands still, else he glides.
+            let at = true_view.pixel(walker.position(), screen);
+            pixel::begin_layer(at);
             if let Stage::Cooking { left, of, .. } = orders.stage {
-                draw_waiting(at, 1.0 - (left / of) as f32);
+                draw_waiting(1.0 - (left / of) as f32);
             }
-            face::draw_mark(at, pose, 1.0);
+            face::draw_mark(Vec2::ZERO, pose, 1.0);
             if matches!(orders.stage, Stage::Delivering(_)) {
-                art::draw_picture(Picture::Bag, Rect::new(at.x + 4.0, at.y + 3.0, 20.0, 20.0));
+                art::draw_picture(Picture::Bag, Rect::new(4.0, 3.0, 20.0, 20.0));
             }
-            if let Some(gain) = mood.gain(now) {
-                face::draw_gain(font, at, gain);
+            pixel::end_layer();
+            if let Some((earned, rise, alpha)) = mood.gain(now) {
+                pixel::begin_layer(at - vec2(0.0, rise));
+                face::draw_gain(font, earned, alpha);
+                pixel::end_layer();
             }
         }
         if smoke_ui.as_deref() == Some("shop_faces") {
@@ -1439,7 +1456,10 @@ async fn play() {
                 Some((.., (_, held))) => (board.button().map_or(OFF_WINDOW, |r| r.center()), held),
                 None => (if free { at } else { OFF_WINDOW }, held),
             };
-            signs.draw(&board, (locks.goals(), money), (at, held), font)
+            pixel::begin_layer(layer);
+            let tip = signs.draw(&board, (locks.goals(), money), (at, held), font);
+            pixel::end_layer();
+            tip
         });
         let tip = bar_tip.or(side_tip);
         #[cfg(debug_assertions)]
@@ -1618,15 +1638,15 @@ fn draw_tags(
     }
 }
 
-/// The ring around him at `c` while his order is made, `done` of it full.
-fn draw_waiting(c: Vec2, done: f32) {
+/// The ring around him while his order is made, `done` of it full.
+fn draw_waiting(done: f32) {
     const R: f32 = 19.0;
     // `draw_arc` starts at the right and goes clockwise.
     let ring = |width: f32, share: f32, color: u32| {
         let inner = R - width / 2.0;
         draw_arc(
-            c.x,
-            c.y,
+            0.0,
+            0.0,
             60,
             inner,
             -90.0,
@@ -1682,25 +1702,35 @@ fn goal_marker(screen: Vec2, from: Vec2, goal: Vec2, chrome: &[Rect]) -> Option<
     }
     let distance = from.distance(goal);
     let direction = (goal - from) / distance;
-    let farthest = distance.min(screen.length()) as u32;
-    (MARKER_MIN..=farthest)
-        .rev()
-        .map(|t| from + direction * t as f32)
-        .find(|at| {
-            let half = MARKER_BOX / 2.0;
-            let r = Rect::new(at.x - half, at.y - half, MARKER_BOX, MARKER_BOX);
-            let inside =
-                r.x >= 0.0 && r.y >= 0.0 && r.right() <= screen.x && r.bottom() <= screen.y;
-            inside && !chrome.iter().any(|c| c.overlaps(&r))
-        })
-        .map(|at| (at, direction))
+    let farthest = distance.min(screen.length());
+    let is_free = |t: f32| {
+        let (at, half) = (from + direction * t, MARKER_BOX / 2.0);
+        let r = Rect::new(at.x - half, at.y - half, MARKER_BOX, MARKER_BOX);
+        let inside = r.x >= 0.0 && r.y >= 0.0 && r.right() <= screen.x && r.bottom() <= screen.y;
+        inside && !chrome.iter().any(|c| c.overlaps(&r))
+    };
+    let whole = (MARKER_MIN..=farthest as u32).rev().map(|t| t as f32);
+    // Then to a fraction of a pixel, so that it slides while he walks.
+    let (mut t, mut taken) = whole
+        .map(|t| (t, (t + 1.0).min(farthest)))
+        .find(|&(t, _)| is_free(t))?;
+    for _ in 0..8 {
+        let middle = (t + taken) / 2.0;
+        if is_free(middle) {
+            t = middle;
+        } else {
+            taken = middle;
+        }
+    }
+    Some((from + direction * t, direction))
 }
 
-/// The edge goal marker at `c` with the goal's `picture`, pointing in direction `d`.
-fn draw_marker((c, d): (Vec2, Vec2), picture: Picture) {
+/// The edge goal marker at `at` with the goal's `picture`, pointing in direction `d`.
+fn draw_marker((at, d): (Vec2, Vec2), picture: Picture) {
+    pixel::begin_layer(at);
     let surface = style::hex(style::SURFACE);
-    let base = c + 6.0 * d;
-    let wedge = [c + 21.0 * d, base + 10.0 * d.perp(), base - 10.0 * d.perp()];
+    let base = 6.0 * d;
+    let wedge = [21.0 * d, base + 10.0 * d.perp(), base - 10.0 * d.perp()];
     let [tip, left, right] = wedge;
     draw_triangle(tip, left, right, surface);
     draw_triangle_lines(tip, left, right, 3.0, surface);
@@ -1708,8 +1738,9 @@ fn draw_marker((c, d): (Vec2, Vec2), picture: Picture) {
         draw_circle(p.x, p.y, 1.5, surface);
     }
     draw_triangle(tip, left, right, style::hex(style::ACCENT));
-    draw_circle(c.x, c.y, 12.0, surface);
-    art::draw_picture(picture, Rect::new(c.x - 9.0, c.y - 9.0, 18.0, 18.0));
+    draw_circle(0.0, 0.0, 12.0, surface);
+    art::draw_picture(picture, Rect::new(-9.0, -9.0, 18.0, 18.0));
+    pixel::end_layer();
 }
 
 /// A polyline in screen pixels: a white casing `casing` wide under a `width` line in `color`,
@@ -1899,6 +1930,19 @@ mod tests {
         let over = [Rect::new(0.0, 0.0, 800.0, 600.0)];
         let centre = WIDE / 2.0;
         assert_eq!(goal_marker(WIDE, centre, centre, &over), None);
+    }
+
+    #[test]
+    fn the_goal_marker_slides_without_steps() {
+        let chrome = chrome(WIDE, false, 0.0);
+        let at = |i: u32| {
+            let goal = vec2(1500.0 - 0.2 * i as f32, 1100.0);
+            goal_marker(WIDE, WIDE / 2.0, goal, &chrome).unwrap().0
+        };
+        for i in 0..500 {
+            let moved = at(i).distance(at(i + 1));
+            assert!(moved < 0.2, "{i}: {moved}");
+        }
     }
 
     #[test]

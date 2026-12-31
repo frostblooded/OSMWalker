@@ -66,6 +66,7 @@ Numbers that change (distances, FPS, counts, coordinates) use the same advance f
 The app draws at the screen's real resolution; Windows never stretches it. At 100% one logical pixel is one real pixel.
 
 - Text origins, surface edges, horizontal map labels and POI icon boxes sit on whole real pixels. The shared helpers in `src/ui.rs` and `src/label_draw.rs` do this with `src/pixel.rs`; call sites don't. Map labels and icons round their place on the map and the map's offset separately, so they never shift against the map while it pans.
+- The map is laid out on whole real pixels and then drawn as one layer (`pixel::begin_layer`), moved by up to a pixel to where the following camera really is, so nothing on it shifts against anything else. Text on it comes from a larger, slightly blurred copy of the glyphs (`Smooth` in `src/label_draw.rs`), so it doesn't pulse while it moves. At rest and in a drag the layer sits on whole pixels.
 - "1 px" borders and dividers are the scale rounded to whole real pixels, at least 1: 1 at 125%, 2 at 150% to 200%.
 - Curves, diagonals, rotated labels and map marks are not snapped; antialiasing smooths them.
 - POI icons, off unless the editor's OSM mode turns them on, use the 28 px PNGs, sharp up to 200%; above that they are scaled up and softer.
@@ -88,6 +89,7 @@ Keyboard actions and values that change all the time (distance, FPS) never anima
 - Knobs and tabs 150 ms, tooltips fade in over 125 to 200 (150 in code) and go at once, camera 300, the side panel 200 out and 150 back (a press on the way turns it from where it is), arrival up to 1.5 s. Icon toggles change at once. Exits are faster than entries.
 - A purchase is done on the press. Then the money and an order's pay grow to 125% and back in 220. Buying an area opens it on the release and the money grows the same way.
 - The player's face pops when it changes: 200, from 0.75 over 1.12 to 1. "+18 €" rises 8 over his head in 300 and fades in its last 200.
+- While he walks, the following camera moves in parts of a pixel, every frame by the same amount. When it stops, the map settles on whole pixels at 3 px a second. The player and the edge marker are never rounded.
 - Smoke shots show the end of all of it.
 - Loading screen, no fixed delays: its marks show from the first frame and it opens as soon as everything has loaded. The player slides to each new place in 150 and never goes back, and the screen fades out in 200. Its tile count changes at once.
 - Nothing grows from 0: start at 0.95 with opacity.

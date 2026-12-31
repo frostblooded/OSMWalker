@@ -8,6 +8,7 @@ default-run = "osm_walker"
 earcutr = "0.5.0"
 geo-types = "0.7"
 macroquad = "0.4"
+fontdue = "0.9.5"
 mvt-reader = "2.5.0"
 # float_roundtrip: a position or multiplier in a data file saves back to the same digits.
 serde_json = { version = "1.0.157", features = ["float_roundtrip"] }

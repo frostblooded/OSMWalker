@@ -146,13 +146,8 @@ pub fn text(font: &LabelFont, s: &str, x: f32, centre_y: f32, look: Look) {
 /// `s` from `x` on `baseline`, so texts of different sizes line up.
 pub fn text_on(font: &LabelFont, s: &str, x: f32, baseline: f32, look: Look) {
     let Look(size, weight, color) = look;
-    let params = TextParams {
-        font: Some(font.font(s, weight)),
-        font_size: size,
-        color,
-        ..Default::default()
-    };
-    draw_text_ex(s, pixel::round(x), pixel::round(baseline), params);
+    let at = vec2(pixel::round(x), pixel::round(baseline));
+    font.draw(s, at, 0.0, (size, weight), color);
 }
 
 /// Text whose right edge sits at `right`, so changing numbers keep it still.
