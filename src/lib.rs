@@ -6,6 +6,7 @@ pub mod cell;
 pub mod conditions;
 pub mod data_file;
 pub mod fetch;
+pub mod gameplay;
 pub mod graph;
 pub mod hover;
 pub mod items;

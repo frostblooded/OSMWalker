@@ -11,14 +11,13 @@ use crate::areas::{AREAS, index_of};
 use crate::cell::NodeId;
 use crate::conditions::Locks;
 use crate::data_file;
+use crate::gameplay::PayRates;
 use crate::items::{self, ItemId, Items, Modifier};
 use crate::orders::{self, Stage};
 use crate::walker::{Kept, Trip, Walker};
 use crate::{world_fraction, world_lat_lon};
 
 pub const SAVE_PATH: &str = "save.json";
-/// Euros for each metre from the restaurant to the client, before what his items change.
-const EARN_PER_M: f64 = 0.01;
 /// What every goal paid before there were orders.
 const OLD_EARN: u64 = 10;
 
@@ -57,19 +56,30 @@ pub struct Save {
 impl Save {
     /// What an order of 1 km would earn him with one more of each of `extra`, before the multiplier
     /// of its area.
-    pub fn earnings_with(&self, items: &Items, extra: impl IntoIterator<Item = ItemId>) -> u64 {
-        self.earnings_in(items, extra, 1000.0, 1.0)
+    pub fn earnings_with(
+        &self,
+        items: &Items,
+        rates: PayRates,
+        extra: impl IntoIterator<Item = ItemId>,
+    ) -> u64 {
+        self.earnings_in(items, rates, extra, 1000.0, 1.0)
     }
 
     /// What an order of `metres` pays him now, to a client in an area with this multiplier.
-    pub fn earnings(&self, items: &Items, metres: f64, area_multiplier: f64) -> u64 {
-        self.earnings_in(items, [], metres, area_multiplier)
+    pub fn earnings(
+        &self,
+        items: &Items,
+        rates: PayRates,
+        metres: f64,
+        area_multiplier: f64,
+    ) -> u64 {
+        self.earnings_in(items, rates, [], metres, area_multiplier)
     }
 
-    /// At least 1 €, however short it is.
     fn earnings_in(
         &self,
         items: &Items,
+        rates: PayRates,
         extra: impl IntoIterator<Item = ItemId>,
         metres: f64,
         area_multiplier: f64,
@@ -81,12 +91,19 @@ impl Save {
             owned.flat_map(|(item, count)| item.modifiers.iter().map(move |&m| (m, count)));
         // One more factor, so the euros are rounded only once.
         let area = (Modifier::EarnTimes(area_multiplier), 1);
-        items::earnings(EARN_PER_M * metres, modifiers.chain([area])).max(1)
+        let base = rates.base as f64 + rates.per_km as f64 * metres / 1000.0;
+        items::earnings(base, modifiers.chain([area])).max(rates.min)
     }
 
     /// Pays him for an order (`earnings`); returns how much.
-    pub fn earn(&mut self, items: &Items, metres: f64, area_multiplier: f64) -> u64 {
-        let earned = self.earnings(items, metres, area_multiplier);
+    pub fn earn(
+        &mut self,
+        items: &Items,
+        rates: PayRates,
+        metres: f64,
+        area_multiplier: f64,
+    ) -> u64 {
+        let earned = self.earnings(items, rates, metres, area_multiplier);
         self.money = self.money.saturating_add(earned);
         earned
     }
@@ -375,6 +392,12 @@ mod tests {
     /// 9253 * 4096 + 7, 6039 * 4096 + 9 on the node grid, in central Sofia.
     const GOAL: NodeId = 162_780_527_558_488_073;
 
+    const RATES: PayRates = PayRates {
+        base: 5,
+        per_km: 10,
+        min: 1,
+    };
+
     const WAITS: Stage = Stage::Waiting { left: 20.0 };
 
     fn money(money: u64) -> Save {
@@ -537,19 +560,43 @@ mod tests {
     }
 
     #[test]
-    fn an_order_earns_a_euro_per_100_m_and_what_his_items_add() {
+    fn an_order_earns_the_base_the_distance_and_what_his_items_add() {
         let items = stock();
         let mut save = money(120);
-        for (metres, euros) in [(1000.0, 10), (2000.0, 20), (549.0, 5), (551.0, 6), (3.0, 1)] {
-            assert_eq!(save.earnings(&items, metres, 1.0), euros, "{metres} m");
+        for (metres, euros) in [
+            (1000.0, 15),
+            (2000.0, 25),
+            (549.0, 10),
+            (551.0, 11),
+            (3.0, 5),
+        ] {
+            assert_eq!(
+                save.earnings(&items, RATES, metres, 1.0),
+                euros,
+                "{metres} m"
+            );
         }
-        assert_eq!((save.earn(&items, 1000.0, 1.0), save.money), (10, 130));
+        let rates = PayRates {
+            base: 0,
+            per_km: 3,
+            min: 4,
+        };
+        for (metres, euros) in [(3000.0, 9), (3.0, 4)] {
+            assert_eq!(save.earnings(&items, rates, metres, 1.0), euros);
+        }
+        assert_eq!(
+            (save.earn(&items, RATES, 1000.0, 1.0), save.money),
+            (15, 135)
+        );
         // An owned item works after it is no longer sold, and one that is gone does nothing.
         save.owned = BTreeMap::from([(SHOES, 2), (MAP, 1), (OLD, 1), (ItemId(99), 7)]);
-        assert_eq!(save.earnings_with(&items, []), 32); // (10 + 2 * 5 + 1) * 1.5
-        assert_eq!((save.earn(&items, 1000.0, 1.0), save.money), (32, 162));
+        assert_eq!(save.earnings_with(&items, RATES, []), 39); // (5 + 10 + 2 * 5 + 1) * 1.5
+        assert_eq!(
+            (save.earn(&items, RATES, 1000.0, 1.0), save.money),
+            (39, 174)
+        );
         save.money = u64::MAX - 3;
-        save.earn(&items, 1000.0, 1.0);
+        save.earn(&items, RATES, 1000.0, 1.0);
         assert_eq!(save.money, u64::MAX);
     }
 
@@ -557,12 +604,15 @@ mod tests {
     fn an_areas_multiplier_comes_after_his_items_and_is_rounded_once() {
         let items = stock();
         let mut save = money(120);
-        assert_eq!((save.earn(&items, 1000.0, 2.5), save.money), (25, 145));
-        assert_eq!(save.earn(&items, 1000.0, 0.01), 1);
+        assert_eq!(
+            (save.earn(&items, RATES, 1000.0, 2.5), save.money),
+            (38, 158)
+        );
+        assert_eq!(save.earn(&items, RATES, 1000.0, 0.01), 1);
         save.owned = BTreeMap::from([(SHOES, 1), (MAP, 1)]);
-        // (10 + 5) * 1.5 = 22.5; rounded before the area's 3 it would be 69.
-        assert_eq!(save.earn(&items, 1000.0, 3.0), 68);
-        assert_eq!(save.earnings_with(&items, []), 23);
+        // (5 + 9 + 5) * 1.5 = 28.5; rounded before the area's 3 it would be 87.
+        assert_eq!(save.earn(&items, RATES, 900.0, 3.0), 86);
+        assert_eq!(save.earnings_with(&items, RATES, []), 30);
     }
 
     #[test]
@@ -656,15 +706,15 @@ mod tests {
         };
 
         let mut file = SaveFile::load(&path, true);
-        file.save.earn(&Items::new(), 1000.0, 1.0);
+        file.save.earn(&Items::new(), RATES, 1000.0, 1.0);
         assert!(file.store(&walker, &WAITS), "written");
-        assert_eq!(read(), Some(save_text(&at(10, None))));
+        assert_eq!(read(), Some(save_text(&at(15, None))));
         // The goal alone changed: money and position are written with it.
         let state = |_| CellState::NotRequested;
         walker.update(&StreetGraph::default(), state, 0.0, |_, _| Some(GOAL));
         file.store(&walker, &WAITS);
-        assert_eq!(read(), Some(save_text(&at(10, Some(GOAL)))));
-        assert_same(&SaveFile::load(&path, true).save, &at(10, Some(GOAL)));
+        assert_eq!(read(), Some(save_text(&at(15, Some(GOAL)))));
+        assert_same(&SaveFile::load(&path, true).save, &at(15, Some(GOAL)));
         std::fs::remove_file(&path).unwrap();
         assert!(file.store(&walker, &WAITS), "unchanged");
         assert_eq!(read(), None, "an unchanged save was written again");
@@ -698,7 +748,7 @@ mod tests {
         assert!(left.is_empty(), "files left behind: {left:?}");
 
         let mut file = SaveFile::load(&path, false);
-        file.save.earn(&Items::new(), 1000.0, 1.0);
+        file.save.earn(&Items::new(), RATES, 1000.0, 1.0);
         assert!(file.store(&walker, &WAITS), "read-only");
         assert_eq!(read(), None, "a read-only save was written");
 

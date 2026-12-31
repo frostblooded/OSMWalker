@@ -48,6 +48,7 @@ use order_card::OrderCard;
 use osm_walker::areas;
 use osm_walker::conditions::{self, Locks};
 use osm_walker::fetch::TileFetcher;
+use osm_walker::gameplay;
 use osm_walker::graph::{StreetGraph, distance_m, node_world};
 #[cfg(debug_assertions)]
 use osm_walker::hover::hit_test;
@@ -324,6 +325,10 @@ async fn play() {
     let mut order_card = OrderCard::default();
     let pois = pois::load(&pois::path()).unwrap_or_else(|error| {
         eprintln!("POI parts ignored: {error}");
+        Default::default()
+    });
+    let rates = gameplay::load(&gameplay::path()).unwrap_or_else(|error| {
+        eprintln!("gameplay values ignored: {error}");
         Default::default()
     });
     let mut mood = Mood::default();
@@ -661,7 +666,7 @@ async fn play() {
         // What an order would bring him now.
         let pay = |save: &save::Save, order: &Order| {
             let multiplier = locks.multiplier_at(node_world(order.client));
-            save.earnings(&items, order.paid_m, multiplier)
+            save.earnings(&items, rates, order.paid_m, multiplier)
         };
         let order_view = |orders: &Orders, save: &save::Save, walker: &Walker| {
             order_card::View::new(orders, walker, has_restaurant, |order| pay(save, order))
@@ -673,7 +678,7 @@ async fn play() {
                     mouse: chrome_mouse,
                     pressed,
                 };
-                let his = (&mut file.save, &items, &*walker);
+                let his = (&mut file.save, &items, rates, &*walker);
                 shop_card.input(&shop_layout, his, input, wheel, now, &measure)
             }
             _ => None,
@@ -907,7 +912,7 @@ async fn play() {
                     let arrived = if let Some(order) = delivered {
                         let multiplier = locks.multiplier_at(node_world(order.client));
                         Arrived::Client {
-                            earned: save.earn(&items, order.paid_m, multiplier),
+                            earned: save.earn(&items, rates, order.paid_m, multiplier),
                             multiplier,
                         }
                     } else {
@@ -915,7 +920,7 @@ async fn play() {
                         save.receive_cart();
                         Arrived::Shop {
                             received,
-                            per_km: save.earnings_with(&items, []),
+                            per_km: save.earnings_with(&items, rates, []),
                         }
                     };
                     match arrived {
@@ -977,12 +982,12 @@ async fn play() {
                 mood.feel(Emotion::Proud, since);
                 Arrived::Shop {
                     received: 2,
-                    per_km: save.save.earnings_with(&items, []),
+                    per_km: save.save.earnings_with(&items, rates, []),
                 }
             } else {
                 let multiplier = locks.multiplier_at(walker.position());
                 // A copy earns it, so nothing is credited.
-                let earned = save.save.clone().earn(&items, 1240.0, multiplier);
+                let earned = save.save.clone().earn(&items, rates, 1240.0, multiplier);
                 mood.earn(earned, since);
                 Arrived::Client { earned, multiplier }
             };
@@ -1408,7 +1413,7 @@ async fn play() {
                 };
                 tip.or(match page {
                     Page::Shop => {
-                        let shop = Shop::new(&file.save, &items, walker, pose.awake());
+                        let shop = Shop::new(&file.save, &items, rates, walker, pose.awake());
                         shop_card.draw(&shop_layout, &shop, now, font, mouse)
                     }
                     Page::Orders => {

@@ -12,6 +12,7 @@ use macroquad::prelude::*;
 use osm_walker::areas::AREAS;
 use osm_walker::conditions;
 use osm_walker::fetch::TileFetcher;
+use osm_walker::gameplay;
 #[cfg(debug_assertions)]
 use osm_walker::graph::StreetGraph;
 #[cfg(debug_assertions)]
@@ -38,7 +39,7 @@ use crate::{cell_state, debug_ui, graph_overlay, load, tile_overlay};
 
 pub const WINDOW: (f32, f32) = (1280.0, 720.0);
 /// With `SMOKE_ENV`, what the shot shows: `areas`, `shops`, `restaurants` or `items` (samples, not
-/// the files' own), `osm`,
+/// the files' own), `gameplay`, `osm`,
 /// `dropdown` (the open Mode list), `all` areas selected, or the keys of the areas to select with
 /// `+` between them (a child's selects its parent), then any of `;into` (the open list of Merge into),
 /// `;folded` (Conditions), `;unfolded` (every value of every row), `;type=<element>`, `;type=name`
@@ -182,11 +183,13 @@ pub async fn run() {
         places: PlaceKind::ALL.map(PlaceKind::path),
         items: items::path(),
         pois: pois::path(),
+        gameplay: gameplay::path(),
     };
     let properties = read(&paths.areas, conditions::load);
     let mut places = PlaceKind::ALL.map(|kind| read(&paths.places[kind as usize], places::load));
     let mut items = read(&paths.items, items::load);
     let pois = read(&paths.pois, pois::load);
+    let rates = read(&paths.gameplay, gameplay::load);
     let smoke = std::env::var(SMOKE_ENV).ok();
     let shot = std::env::var(SHOT_ENV).ok().filter(|_| smoke.is_some());
     let sampled = |shot: &String| {
@@ -196,7 +199,7 @@ pub async fn run() {
     if shot.as_ref().is_some_and(sampled) {
         (places, items) = samples();
     }
-    let mut panel = Panel::new(properties, places, items, pois, paths);
+    let mut panel = Panel::new(properties, places, items, pois, rates, paths);
     let mut splitter = Splitter {
         panel_w: PANEL_W,
         grab: None,
@@ -253,6 +256,7 @@ pub async fn run() {
                 _ if part == "shops" => panel.mode = Mode::Places(PlaceKind::Shop),
                 _ if part == "restaurants" => panel.mode = Mode::Places(PlaceKind::Restaurant),
                 _ if part == "items" => panel.mode = Mode::Items,
+                _ if part == "gameplay" => panel.mode = Mode::Gameplay,
                 _ if part == "osm" => panel.mode = Mode::Osm,
                 #[cfg(debug_assertions)]
                 _ if part == "pages" => pages = true,

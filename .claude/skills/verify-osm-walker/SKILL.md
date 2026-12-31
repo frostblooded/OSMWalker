@@ -30,7 +30,7 @@ Pick the proof by what changed:
 - **What a click or key does:** the window tests in `tests/live.rs`, which press real keys and buttons; add one there for new behaviour. `session.ps1` is for a quick try.
 - **The map at other zooms, or the frame time:** bench mode writes PNGs at z13, z14.5, z16 and z18; `OSM_WALKER_BENCH_OVERLAY=1` adds the street graph. For the pictures alone add `OSM_WALKER_BENCH_FRAMES=1`; its frame times mean nothing.
 - **A small window:** `OSM_WALKER_SMOKE_SIZE=480x360`, for the game and the editor.
-- **The editor:** `OSM_WALKER_EDITOR_SHOT`, whose options are at `SHOT_ENV` in `src/editor.rs`. Always set `OSM_WALKER_CONDITIONS=<file>`, `OSM_WALKER_SHOPS=<file>`, `OSM_WALKER_RESTAURANTS=<file>`, `OSM_WALKER_ITEMS=<file>` and `OSM_WALKER_POIS=<file>` as well, or its clicks change the game's own data.
+- **The editor:** `OSM_WALKER_EDITOR_SHOT`, whose options are at `SHOT_ENV` in `src/editor.rs`. Always set `OSM_WALKER_CONDITIONS=<file>`, `OSM_WALKER_SHOPS=<file>`, `OSM_WALKER_RESTAURANTS=<file>`, `OSM_WALKER_ITEMS=<file>`, `OSM_WALKER_GAMEPLAY=<file>` and `OSM_WALKER_POIS=<file>` as well, or its clicks change the game's own data.
 
 ## What surprises
 

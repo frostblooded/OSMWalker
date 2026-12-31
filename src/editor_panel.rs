@@ -1,6 +1,6 @@
 //! The editor's property panel: the Mode, and the name, unlock price, multiplier, conditions and
-//! merges of the selected areas, the shops, the restaurants, the items, or what the map shows of
-//! POIs. What a press or a key does is tested without a window; `area_edits` has the edits themselves.
+//! merges of the selected areas, the shops, the restaurants, the items, the pay of orders, or what
+//! the map shows of POIs. What a press or a key does is tested without a window; `area_edits` has the edits themselves.
 //! Every edit is saved at once.
 
 use std::path::PathBuf;
@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use macroquad::prelude::*;
 use osm_walker::areas::AREAS;
 use osm_walker::conditions::{self, AreaProperties};
+use osm_walker::gameplay::{self, PayRates, Rate};
 use osm_walker::items::{self, Item, ItemId, Items, Modifier};
 use osm_walker::places::{self, Place, PlaceId, PlaceKind, Places};
 use osm_walker::pois::{self, Pois};
@@ -43,17 +44,20 @@ pub enum Mode {
     Areas,
     Places(PlaceKind),
     Items,
+    /// What every order pays.
+    Gameplay,
     /// What the map shows of OpenStreetMap's POIs.
     Osm,
 }
 
 impl Mode {
-    const ALL: [Mode; 6] = [
+    const ALL: [Mode; 7] = [
         Mode::None,
         Mode::Areas,
         Mode::Places(PlaceKind::Shop),
         Mode::Places(PlaceKind::Restaurant),
         Mode::Items,
+        Mode::Gameplay,
         Mode::Osm,
     ];
 
@@ -63,6 +67,7 @@ impl Mode {
             Mode::Areas => "Areas",
             Mode::Places(kind) => places_name(kind),
             Mode::Items => "Items",
+            Mode::Gameplay => "Gameplay",
             Mode::Osm => "OSM",
         }
     }
@@ -84,6 +89,7 @@ pub enum Field {
     Price(ItemId),
     /// The value of this modifier of the item.
     Modifier(ItemId, usize),
+    Rate(Rate),
 }
 
 /// What folds. An item starts folded, the rest open.
@@ -126,6 +132,7 @@ enum Action {
     Focus(Field, usize),
     Reset,
     ResetNumber(Number),
+    ResetRate(Rate),
     Deselect,
     Add,
     Remove(usize),
@@ -242,6 +249,7 @@ pub struct Paths {
     pub places: [PathBuf; 2],
     pub items: PathBuf,
     pub pois: PathBuf,
+    pub gameplay: PathBuf,
 }
 
 pub struct Panel {
@@ -267,7 +275,7 @@ pub struct Panel {
     shown: Vec<usize>,
     paths: Paths,
     /// What the files hold.
-    written: (AreaProperties, [Places; 2], Items, Pois),
+    written: (AreaProperties, [Places; 2], Items, Pois, PayRates),
     /// Whether the last save worked; None before the first edit.
     saved: Option<bool>,
 }
@@ -279,11 +287,18 @@ impl Panel {
         places: [Places; 2],
         items: Items,
         pois: Pois,
+        rates: PayRates,
         paths: Paths,
     ) -> Self {
         Panel {
-            written: (properties.clone(), places.clone(), items.clone(), pois),
-            edits: AreaEdits::new(properties, places, items, pois),
+            written: (
+                properties.clone(),
+                places.clone(),
+                items.clone(),
+                pois,
+                rates,
+            ),
+            edits: AreaEdits::new(properties, places, items, pois, rates),
             mode: Mode::None,
             picked: None,
             hovered: Vec::new(),
@@ -334,6 +349,10 @@ impl Panel {
         let pois = edits.pois();
         if written.3 != pois && wrote("POIs", pois::save(&self.paths.pois, &pois)) {
             written.3 = pois;
+        }
+        let (rates, path) = (edits.rates(), &self.paths.gameplay);
+        if written.4 != rates && wrote("gameplay values", gameplay::save(path, &rates)) {
+            written.4 = rates;
         }
         self.saved = Some(saved);
     }
@@ -464,6 +483,10 @@ impl Panel {
                 };
                 TextField::new(&modifier.value(), limit, accepts, now)
             }
+            Field::Rate(rate) => {
+                let euros = self.edits.rates().get(rate).to_string();
+                TextField::new(&euros, MAX_PRICE_DIGITS, |_, c| c.is_ascii_digit(), now)
+            }
         };
         &mut self.typing.insert((field, text)).1
     }
@@ -500,6 +523,10 @@ impl Panel {
                 let value = self.edits.items()[&id].modifiers[row].with_value(&text);
                 let edits = &mut self.edits;
                 value.is_some_and(|new| edits.edit_item(id, |item| item.modifiers[row] = new))
+            }
+            Field::Rate(rate) => {
+                let euros = text.parse();
+                euros.is_ok_and(|euros| self.edits.set_rate(rate, euros))
             }
         };
         self.edited(changed);
@@ -553,6 +580,7 @@ impl Panel {
                 KeyAction::SelectAll => self.select(AreaEdits::select_all),
                 KeyAction::Undo => {
                     let (areas, pois) = (self.edits.properties().clone(), self.edits.pois());
+                    let rates = self.edits.rates();
                     let places = PlaceKind::ALL.map(|kind| self.edits.places(kind).clone());
                     if self.edits.undo() {
                         // Shows what came back, also when it was edited in another mode.
@@ -560,6 +588,8 @@ impl Panel {
                             |kind: &PlaceKind| places[*kind as usize] != *self.edits.places(*kind);
                         let mode = if pois != self.edits.pois() {
                             Mode::Osm
+                        } else if rates != self.edits.rates() {
+                            Mode::Gameplay
                         } else if areas != *self.edits.properties() {
                             Mode::Areas
                         } else if let Some(kind) = PlaceKind::ALL.into_iter().find(moved) {
@@ -603,6 +633,10 @@ impl Panel {
             }
             Action::ResetNumber(number) => {
                 let changed = self.edits.set_number(number, number.default());
+                self.edited(changed);
+            }
+            Action::ResetRate(rate) => {
+                let changed = self.edits.set_rate(rate, rate.default_euros());
                 self.edited(changed);
             }
             Action::Deselect => self.edits.select(None),
@@ -737,6 +771,7 @@ impl Panel {
             let reset = match shown.action {
                 Some(Action::Reset) => Some(Field::Name),
                 Some(Action::ResetNumber(number)) => Some(Field::Number(number)),
+                Some(Action::ResetRate(rate)) => Some(Field::Rate(rate)),
                 _ => None,
             };
             if reset.is_some() && reset == typed {
@@ -899,6 +934,7 @@ impl Panel {
             Mode::Areas => self.areas(column, &mut shown, now),
             Mode::Places(kind) => self.places(column, &mut shown, kind),
             Mode::Items => self.items(column, &mut shown, now),
+            Mode::Gameplay => self.rates(column, &mut shown, now),
             Mode::Osm => self.pois(column, &mut shown),
         }
         shown
@@ -922,6 +958,35 @@ impl Panel {
         }
         if pressed {
             shown.action = Some(Action::ShowPois(pois));
+        }
+    }
+
+    fn rates(&self, column: &mut Column, shown: &mut Shown, now: f64) {
+        for rate in Rate::ALL {
+            if rate != Rate::ALL[0] {
+                column.gap(8.0);
+            }
+            let name = match rate {
+                Rate::Base => "Base pay",
+                Rate::PerKm => "Pay per km",
+                // "Minimum pay" would touch the field.
+                Rate::Min => "Min. pay",
+            };
+            let mut r = property_row(column, name);
+            let reset = Rect::new(r.right() - 28.0, r.y, 28.0, r.h);
+            r.w = 72.0;
+            let (field, euros) = (Field::Rate(rate), self.edits.rates().get(rate));
+            if self.typed(field).is_some() {
+                shown.active = Some(r);
+            }
+            self.number_box(column, shown, r, field, euros.to_string(), now);
+            let look = ui::body(style::TEXT_SUBTLE);
+            column.text("€", r.right() + 6.0, r.center().y, look);
+            let default = rate.default_euros();
+            let tip = format!("Reset to {default} €");
+            if euros != default && column.icon_button(reset, Icon::Reset, &tip) {
+                shown.action = Some(Action::ResetRate(rate));
+            }
         }
     }
 
@@ -1598,6 +1663,7 @@ mod tests {
                 places: [dir.join("shops.json"), dir.join("restaurants.json")],
                 items: dir.join("items.json"),
                 pois: dir.join("pois.json"),
+                gameplay: dir.join("gameplay.json"),
             };
             let edits = selected(goals);
             let areas = edits.properties().clone();
@@ -1606,6 +1672,7 @@ mod tests {
                 Default::default(),
                 Items::new(),
                 Pois::default(),
+                PayRates::default(),
                 paths,
             );
             panel.mode = Mode::Areas;
@@ -2245,7 +2312,7 @@ mod tests {
     fn the_osm_mode_switches_the_parts_of_pois() {
         let mut test = Test::new("osm", &[&[10]]);
         test.press(200.0, 26.0);
-        test.press(200.0, 202.0);
+        test.press(200.0, 230.0);
         assert_eq!(test.panel.picked, Some(Mode::Osm));
         assert!(test.panel.edits.selected().is_empty());
         // The rows are at y 64, 96 and 128.
@@ -2283,6 +2350,48 @@ mod tests {
         assert_eq!(pois::load(&test.panel.paths.pois), Ok(Pois::ALL));
         test.key(KeyCode::Z, true);
         assert!(!test.panel.edits.pois().dots);
+    }
+
+    #[test]
+    fn the_gameplay_mode_sets_what_every_order_pays() {
+        let mut test = Test::new("gameplay", &[&[10]]);
+        test.press(200.0, 26.0);
+        test.press(200.0, 202.0);
+        assert_eq!(test.panel.picked, Some(Mode::Gameplay));
+        let saved = |test: &Test| gameplay::load(&test.panel.paths.gameplay).unwrap();
+        // The rows are at y 64, 100 and 136.
+        let mut expected = PayRates::default();
+        for (y, rate, typed) in [
+            (78.0, Rate::Base, 8),
+            (114.0, Rate::PerKm, 0),
+            (150.0, Rate::Min, 99999),
+        ] {
+            assert_eq!(test.tip(274.0, y), "", "nothing to reset");
+            test.fill(120.0, y, &typed.to_string());
+            *expected.get_mut(rate) = typed;
+            assert_eq!(saved(&test), expected);
+            let tip = format!("Reset to {} €", rate.default_euros());
+            assert_eq!(test.tip(274.0, y), tip);
+        }
+        test.fill(120.0, 78.0, "");
+        assert_eq!(saved(&test), expected, "an empty field changes nothing");
+        assert!(!test.panel.paths.areas.exists() && !test.panel.paths.pois.exists());
+
+        // A reset drops what is being typed there.
+        test.press(120.0, 78.0);
+        test.type_in("7");
+        test.press(274.0, 78.0);
+        expected.base = 5;
+        assert_eq!(saved(&test), expected);
+
+        // An undo from another mode opens this one.
+        test.press(200.0, 26.0);
+        test.press(200.0, 90.0);
+        assert_eq!(test.panel.mode, Mode::Areas);
+        test.key(KeyCode::Z, true);
+        assert_eq!(test.panel.mode, Mode::Gameplay);
+        expected.base = 8;
+        assert_eq!(saved(&test), expected);
     }
 
     #[test]

@@ -6,6 +6,7 @@ use std::mem::{Discriminant, discriminant};
 
 use osm_walker::areas::AREAS;
 use osm_walker::conditions::{AreaProperties, Condition};
+use osm_walker::gameplay::{PayRates, Rate};
 use osm_walker::items::{self, Item, ItemId, Items};
 use osm_walker::places::{PlaceKind, Places};
 use osm_walker::pois::Pois;
@@ -21,6 +22,7 @@ struct State {
     places: [Places; 2],
     items: Items,
     pois: Pois,
+    rates: PayRates,
     /// Top areas, in the order they were selected.
     selected: Vec<usize>,
     /// The selected area that a merge goes into.
@@ -148,12 +150,19 @@ pub struct AreaEdits {
 }
 
 impl AreaEdits {
-    pub fn new(properties: AreaProperties, places: [Places; 2], items: Items, pois: Pois) -> Self {
+    pub fn new(
+        properties: AreaProperties,
+        places: [Places; 2],
+        items: Items,
+        pois: Pois,
+        rates: PayRates,
+    ) -> Self {
         let mut edits = AreaEdits::default();
         edits.state.properties = properties;
         edits.state.places = places;
         edits.state.items = items;
         edits.state.pois = pois;
+        edits.state.rates = rates;
         edits
     }
 
@@ -185,6 +194,14 @@ impl AreaEdits {
 
     pub fn set_pois(&mut self, pois: Pois) -> bool {
         self.edit(|state| state.pois = pois)
+    }
+
+    pub fn rates(&self) -> PayRates {
+        self.state.rates
+    }
+
+    pub fn set_rate(&mut self, rate: Rate, euros: u64) -> bool {
+        self.edit(|state| *state.rates.get_mut(rate) = euros)
     }
 
     pub fn properties(&self) -> &AreaProperties {
@@ -330,6 +347,7 @@ impl AreaEdits {
                 state.places.clone(),
                 state.items.clone(),
                 state.pois,
+                state.rates,
             )
         };
         if data(&self.state) == data(&before) {
@@ -553,6 +571,7 @@ pub mod tests {
             Default::default(),
             Items::new(),
             Pois::default(),
+            PayRates::default(),
         );
         (0..goals.len()).for_each(|area| edits.toggle(area));
         edits
@@ -807,7 +826,13 @@ pub mod tests {
         let far = (0..AREAS.len()).find(|&a| AREAS[a].min.0 > area.max.0);
         let mut merged = AreaProperties::default();
         merged.merge(4, &[far.unwrap()]);
-        let edits = AreaEdits::new(merged, Default::default(), Items::new(), Pois::default());
+        let edits = AreaEdits::new(
+            merged,
+            Default::default(),
+            Items::new(),
+            Pois::default(),
+            PayRates::default(),
+        );
         assert!(!edits.inside(area.min, area.max).contains(&4));
     }
 

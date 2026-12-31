@@ -5,7 +5,7 @@ The look and parts of the editor (`cargo run editor`, `src/editor.rs`; the panel
 ## Principles
 
 - The editor is the game without the player: the same map, pan, wheel zoom, Debug button and bottom line, plus one panel.
-- A mode takes care of one thing: shops, restaurants and items each have their own.
+- A mode takes care of one thing: shops, restaurants, items and the pay of orders (Gameplay) each have their own.
 - Properties are edited where they are shown. No OK button, no dialog: every change is saved at once.
 - The panel is generic. It shows the values the data has, in the data's order, and a new thing starts with the data's own defaults (`Condition::default()`), never with ones the editor makes up.
 - Borrow ideas from Godot's inspector (property rows, folded arrays), not its look.
@@ -31,13 +31,14 @@ The look and parts of the editor (`cargo run editor`, `src/editor.rs`; the panel
 | Mode Shops | The shops, one row each, and only their marks on the map |
 | Mode Restaurants | The restaurants, the same way |
 | Mode Items | The items, one row each; no marks on the map |
+| Mode Gameplay | What every order pays: Base pay, Pay per km and Min. pay, 8 apart, whole euros, 0 allowed; no marks on the map |
 | Mode OSM | The switches "POI Icons", "POI Names" and "POI Dots", 4 apart. Icons show from z16, dots from z17, names from z17 (z18 without an icon); hospitals, museums, places of worship and stations one zoom earlier for icons and names. Park names, which include some ruins and playgrounds, always show |
 | After a save | "Saved", Caption `TEXT_SUBTLE` |
 | Save failed | "Could not save", Body SemiBold, and a Secondary Retry button on the right |
 
 ## Parts
 
-**Property row** (`property_row`). 28 high. The name on the left, Body `TEXT_MUTED`, in 30% of the width but at least 84; the value takes the rest. Every property uses it, so the values line up. A value that differs from its built-in one ends in a reset icon button, "Reset to" and that value.
+**Property row** (`property_row`). 28 high. The name on the left, Body `TEXT_MUTED`, in 30% of the width but at least 84; the value takes the rest. Every property uses it, so the values line up. A name must be narrower than 84: "Minimum pay" is not, so it says "Min. pay". A value that differs from its built-in one ends in a reset icon button, "Reset to" and that value.
 
 **Value button** (`value_button`). A value that opens something. 28 high, `SURFACE`, 1 px `CONTROL_BORDER`, the control radius. The value on the left, 10 in, Body `TEXT`; a `TEXT_MUTED` icon on the right. Hovered: `TRACK`. Open dropdown: `ACCENT` border.
 
@@ -72,7 +73,7 @@ The look and parts of the editor (`cargo run editor`, `src/editor.rs`; the panel
 **Number field** (`Column::field`). The game's number field, with a text cursor:
 
 - A click puts the cursor at the nearest place between digits. It is solid right after typing or moving, then blinks once a second.
-- Digits go in at the cursor. In a new field with 0, 1 typed left of the 0 gives 10. Left, Right, Home, End, Backspace and Delete work as in any text field. At most 4 digits; a price or an unlock price takes 5, in a field 72 wide, and a multiplier, of an item or an area, takes a decimal point and 5 characters, in a field 72 wide for an area. Its unit is left out where the panel has no room for it.
+- Digits go in at the cursor. In a new field with 0, 1 typed left of the 0 gives 10. Left, Right, Home, End, Backspace and Delete work as in any text field. At most 4 digits; a price, an unlock price or a value of mode Gameplay takes 5, in a field 72 wide, and a multiplier, of an item or an area, takes a decimal point and 5 characters, in a field 72 wide for an area. Its unit is left out where the panel has no room for it.
 - Enter or a press anywhere else saves; Esc or Ctrl+Z brings the old value back. Ctrl+A selects the text, and typing replaces it. Closing the window saves too. An empty field keeps the old value.
 
 **Text field.** The value of the Name row: 28 high, the text left-aligned 10 in, cut with "…" at rest. It has the keys of the number field, scrolls so that the cursor stays inside, and shows selected text on `ACCENT_TINT`. It takes at most 40 characters, only those the game's bar can draw. An area's empty name brings the built-in one back; an item keeps the old one.

@@ -81,6 +81,18 @@ Orders come from the restaurants in open areas; without one there are none.
 
 `src/places.rs` reads and writes it.
 
+## `gameplay/properties.json`
+
+The numbers of the game's rules: `{"pay": {"base": 8, "min": 2, "per_km": 12}}`. A value is left out
+when it is the default.
+
+- `pay`: what an order pays, in whole euros. `base`: for any order, 5 by default. `per_km`: for each
+  kilometre from the restaurant to the client, 10 by default. What his items add comes on top, then
+  the multipliers of his items and of the client's area change the sum. `min`: the least an order
+  pays after all that, 1 by default.
+
+`src/gameplay.rs` reads and writes it; `cargo run editor` edits it.
+
 ## `pois/properties.json`
 
 What the map shows of OpenStreetMap's points of interest, by part: `{"dots": {"shown": true},

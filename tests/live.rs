@@ -90,6 +90,7 @@ impl App {
             .env("OSM_WALKER_RESTAURANTS", dir.join("restaurants.json"))
             .env("OSM_WALKER_ITEMS", dir.join("items.json"))
             .env("OSM_WALKER_POIS", dir.join("pois.json"))
+            .env("OSM_WALKER_GAMEPLAY", dir.join("gameplay.json"))
             .envs(env.iter().copied())
             .stderr(Stdio::piped())
             .spawn()
@@ -433,6 +434,7 @@ fn no_street_node_near_the_start_fails_smoke_and_bench() {
             .env("OSM_WALKER_RESTAURANTS", dir.join("restaurants.json"))
             .env("OSM_WALKER_ITEMS", dir.join("items.json"))
             .env("OSM_WALKER_POIS", dir.join("pois.json"))
+            .env("OSM_WALKER_GAMEPLAY", dir.join("gameplay.json"))
             .env(env, &value)
             .output()
             .unwrap();
@@ -504,8 +506,7 @@ fn debug_config_is_written_only_on_change() {
 /// The game panel's `settings.json` and the player's `save.json` (in the working directory, all
 /// builds) are read at start, a corrupt one falls back to defaults without a crash, an old settings
 /// file with only `show_path` loads, and the settings are not written while they stay unchanged. The
-/// spawn writes the whole save with the money it had, and he may reach a goal during a run, which
-/// adds 10 € per arrival.
+/// spawn writes the whole save with the money it had, and with no restaurants no order adds to it.
 #[test]
 fn settings_and_save_are_written_only_on_change() {
     if !window_tests_enabled() {
@@ -547,7 +548,7 @@ fn settings_and_save_are_written_only_on_change() {
                 assert_eq!(read("settings.json").as_deref(), settings, "{name}");
                 let after = read("save.json");
                 assert!(
-                    after.as_deref().is_some_and(|t| earned(t, money)),
+                    after.as_deref().is_some_and(|t| holds(t, money)),
                     "{name}: save.json is {after:?}"
                 );
             });
@@ -555,9 +556,9 @@ fn settings_and_save_are_written_only_on_change() {
     });
 }
 
-/// Whether `text` is a whole save of `from` € plus 10 € for each arrival, if any.
-fn earned(text: &str, from: u64) -> bool {
-    whole_save(text).is_some_and(|(money, _, _)| money >= from && (money - from).is_multiple_of(10))
+/// Whether `text` is a whole save of `euros` €.
+fn holds(text: &str, euros: u64) -> bool {
+    whole_save(text).is_some_and(|(money, _, _)| money == euros)
 }
 
 /// The money, position (latitude, longitude) and goal in `text`, if it is a save as the app writes
@@ -694,15 +695,16 @@ fn smoke_ui_shows_the_bar_and_never_writes_the_save() {
 }
 
 /// Normal mode reads the money in `save.json` and, when the player delivers his order of 1 km, writes
-/// the whole save with exactly 10 € more.
+/// the whole save with what the gameplay values pay for it.
 #[test]
-fn normal_mode_saves_ten_euros_for_an_order_of_a_kilometre() {
+fn normal_mode_saves_what_an_order_of_a_kilometre_pays() {
     if !window_tests_enabled() {
         return;
     }
     let dir = seeded_dir("save_earn");
     let save = dir.join("save.json");
     seed_order(&dir, 30.0);
+    std::fs::write(dir.join("gameplay.json"), r#"{"pay": {"base": 8}}"#).unwrap();
     let mut app = App::start(&dir, &[]);
     // Spawn plus a walk of some seconds.
     let deadline = std::time::Instant::now() + Duration::from_secs(120);
@@ -716,7 +718,7 @@ fn normal_mode_saves_ten_euros_for_an_order_of_a_kilometre() {
         text = std::fs::read_to_string(&save).unwrap_or(text);
     }
     drop(app);
-    assert_eq!(money(&text), Some(130), "no delivery saved in time? {text}");
+    assert_eq!(money(&text), Some(138), "no delivery saved in time? {text}");
 }
 
 /// Writes a save of 120 € to `dir` that starts him in central Sofia with an order to deliver 500 m or

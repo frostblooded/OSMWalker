@@ -2,6 +2,7 @@
 //! order pays him, and his trip to the shop. The game goes on beside it.
 
 use macroquad::prelude::*;
+use osm_walker::gameplay::PayRates;
 use osm_walker::items::{Item, ItemId, Items, Modifier};
 use osm_walker::save::Save;
 use osm_walker::style::{self, hex};
@@ -53,6 +54,7 @@ pub fn layout(panel: Rect, wide: bool) -> Layout {
 pub struct Shop<'a> {
     pub save: &'a Save,
     pub items: &'a Items,
+    pub rates: PayRates,
     pub trip: Trip,
     /// Whether an area open to him has a shop.
     pub has_shop: bool,
@@ -63,10 +65,17 @@ pub struct Shop<'a> {
 }
 
 impl<'a> Shop<'a> {
-    pub fn new(save: &'a Save, items: &'a Items, walker: &Walker, pose: Pose) -> Self {
+    pub fn new(
+        save: &'a Save,
+        items: &'a Items,
+        rates: PayRates,
+        walker: &Walker,
+        pose: Pose,
+    ) -> Self {
         Shop {
             save,
             items,
+            rates,
             trip: walker.trip(),
             has_shop: walker.open_shops().next().is_some(),
             has_order: walker.has_order,
@@ -104,7 +113,7 @@ impl<'a> Shop<'a> {
     /// What an order of 1 km will pay with the cart.
     fn will_earn(&self) -> u64 {
         let cart = self.save.cart.iter().map(|entry| entry.item);
-        self.save.earnings_with(self.items, cart)
+        self.save.earnings_with(self.items, self.rates, cart)
     }
 
     /// How much he lacks for `item`.
@@ -165,7 +174,7 @@ impl ShopCard {
     pub fn input(
         &mut self,
         l: &Layout,
-        (save, items, walker): (&mut Save, &Items, &Walker),
+        (save, items, rates, walker): (&mut Save, &Items, PayRates, &Walker),
         input: Input,
         wheel: f32,
         now: f64,
@@ -174,7 +183,7 @@ impl ShopCard {
         if wheel != 0.0 && l.panel.contains(input.mouse) {
             self.scroll -= wheel.signum() * SCROLL_STEP;
         }
-        let shop = Shop::new(save, items, walker, Pose::CALM);
+        let shop = Shop::new(save, items, rates, walker, Pose::CALM);
         let shown = self.show(l, &shop, input, None, measure);
         match shown.action? {
             Action::Add(id) => {
@@ -482,7 +491,10 @@ fn price_button(column: &mut Column, r: Rect, euros: u64, money: u64) -> bool {
 fn draw_pay(font: &LabelFont, l: &Layout, shop: &Shop, pulse: f32) {
     let (x, y, right) = (l.panel.x, l.pay.y, l.pay.right());
     face::draw(shop.pose, vec2(x + 25.0, y + 16.0), 26.0, 1.0);
-    let (pays, will_pay) = (shop.save.earnings_with(shop.items, []), shop.will_earn());
+    let (pays, will_pay) = (
+        shop.save.earnings_with(shop.items, shop.rates, []),
+        shop.will_earn(),
+    );
     let label = "1 km order pays";
     let (baseline, look) = if pays == will_pay {
         let look = Look(ui::TITLE, Weight::Bold, hex(style::TEXT));
@@ -531,6 +543,12 @@ mod tests {
         let side = side_panel::layout(screen, 1.0);
         (side.panel, layout(side.panel, side.wide))
     }
+
+    const RATES: PayRates = PayRates {
+        base: 5,
+        per_km: 10,
+        min: 1,
+    };
 
     /// Items 0 to `n`, each 50 € dearer than the last, from 50 €.
     fn goods(n: u64) -> Items {
@@ -581,7 +599,7 @@ mod tests {
         }
 
         fn input(&mut self, mouse: Vec2, pressed: bool, wheel: f32) -> Option<Action> {
-            let his = (&mut self.save, &self.items, &self.walker);
+            let his = (&mut self.save, &self.items, RATES, &self.walker);
             let input = Input { mouse, pressed };
             self.card
                 .input(&self.l, his, input, wheel, 0.0, &noto_measure)
@@ -594,7 +612,7 @@ mod tests {
         }
 
         fn tip(&mut self, mouse: Vec2) -> Option<String> {
-            let shop = Shop::new(&self.save, &self.items, &self.walker, Pose::CALM);
+            let shop = Shop::new(&self.save, &self.items, RATES, &self.walker, Pose::CALM);
             let input = Input {
                 mouse,
                 pressed: false,
@@ -605,7 +623,7 @@ mod tests {
 
         /// Every control: in each row the minus, if any, and the price.
         fn buttons(&mut self) -> Vec<Rect> {
-            let shop = Shop::new(&self.save, &self.items, &self.walker, Pose::CALM);
+            let shop = Shop::new(&self.save, &self.items, RATES, &self.walker, Pose::CALM);
             let shown = self
                 .card
                 .show(&self.l, &shop, ui::NO_INPUT, None, &noto_measure);
@@ -643,6 +661,7 @@ mod tests {
             let shop = Shop {
                 save: &save,
                 items: &items,
+                rates: RATES,
                 trip: Trip::Queued,
                 has_shop: true,
                 has_order: true,
@@ -671,6 +690,7 @@ mod tests {
             let shop = Shop {
                 save,
                 items: &items,
+                rates: RATES,
                 trip,
                 has_shop,
                 has_order,
@@ -805,8 +825,8 @@ mod tests {
     #[test]
     fn an_order_pays_more_with_the_cart() {
         let game = Game::new(50, 2, 3);
-        let shop = Shop::new(&game.save, &game.items, &game.walker, Pose::CALM);
-        let now = shop.save.earnings_with(shop.items, []);
+        let shop = Shop::new(&game.save, &game.items, RATES, &game.walker, Pose::CALM);
+        let now = shop.save.earnings_with(shop.items, shop.rates, []);
         assert_eq!(shop.will_earn(), now + 10);
         let lacks = [0, 2].map(|i| shop.lacks(&game.items[&ItemId(i)]));
         assert_eq!(lacks, [0, 100]);
