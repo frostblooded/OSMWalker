@@ -157,13 +157,15 @@ pub struct ShopCard {
 }
 
 /// A row's height without its lower edge.
-const ROW_H: f32 = 40.0;
+const ROW_H: f32 = 54.0;
 const ROW_EDGE_H: f32 = 2.0;
 const ROW_GAP: f32 = 4.0;
 const ROW_PITCH: f32 = ROW_H + ROW_EDGE_H + ROW_GAP;
 const ROW_TEXT_X: f32 = 12.0;
-const ROW_BASELINES: [f32; 2] = [16.5, 34.0];
-const BADGE_GAP: f32 = 6.0;
+/// Of the name, the effect and how many he owns.
+const OWNED_BASELINES: [f32; 3] = [16.0, 32.5, 47.5];
+/// Of the name and the effect of an item he has none of.
+const ROW_BASELINES: [f32; 2] = [23.5, 40.0];
 
 /// The height of `n` rows, the first 1 under the list's top.
 fn rows_h(n: usize) -> f32 {
@@ -258,7 +260,7 @@ impl ShopCard {
             let y = list.y + 1.0 - self.scroll + i as f32 * ROW_PITCH;
             let r = Rect::new(list.x, y, list.w, ROW_H);
             draw_row(&column, r);
-            let button = Rect::new(r.right() - 6.0 - price_w, r.y + 5.0, price_w, CONTROL_H);
+            let button = Rect::new(r.right() - 6.0 - price_w, r.y + 12.0, price_w, CONTROL_H);
             let mut right = button.x - 8.0;
             // The last one he added.
             let last = shop
@@ -382,9 +384,8 @@ fn draw_row(column: &Column, r: Rect) {
     }
 }
 
-/// A row's two lines, up to `right`: an item's name and what it does. A long name goes on in the
-/// second line; what is cut then shows whole in a tooltip. After the first line a badge says how many
-/// he has, if any.
+/// A row's lines, up to `right`: an item's name, what it does and how many he has, if any. A long name
+/// goes on in the second line; what is cut then shows whole in a tooltip.
 fn row_text(column: &mut Column, r: Rect, right: f32, item: &Entity, owned: u64) {
     let x = r.x + ROW_TEXT_X;
     let max = right - x;
@@ -401,24 +402,17 @@ fn row_text(column: &mut Column, r: Rect, right: f32, item: &Entity, owned: u64)
     };
     let does_w = |s: &str| measure(s, look.0, look.1);
 
-    let badge = (owned > 0).then(|| {
-        let label = format!("×{owned}");
-        let w = measure(&label, ui::CAPTION, Weight::SemiBold) + 10.0;
-        (label, w.ceil().max(ui::BADGE_H))
-    });
-    let first_max = max - badge.as_ref().map_or(0.0, |(_, w)| BADGE_GAP + w);
-
     let does_cut = cut_effect(does, max, &does_w);
     // The rest gives way to the effect, down to its "…".
     let rest_max = (max - 7.0 - does_w(&does_cut)).max(strong_w("…"));
-    let (mut first, mut rest) = split(name, first_max, &strong_w);
+    let (mut first, mut rest) = split(name, max, &strong_w);
     let mut rest_cut = ui::ellipsize(rest, rest_max, &strong_w);
     if rest_cut == "…" {
         // Its first line shows more of the name.
         (first, rest) = (name, "");
         rest_cut.clear();
     }
-    let first_cut = ui::ellipsize(first, first_max, &strong_w);
+    let first_cut = ui::ellipsize(first, max, &strong_w);
     let effect_x = match rest {
         "" => 0.0,
         _ => strong_w(&rest_cut) + 7.0,
@@ -426,14 +420,17 @@ fn row_text(column: &mut Column, r: Rect, right: f32, item: &Entity, owned: u64)
     let does_cut = cut_effect(does, max - effect_x, &does_w);
 
     if let Some(font) = column.font {
-        let [upper, lower] = ROW_BASELINES.map(|baseline| r.y + baseline);
+        let [upper, lower] = if owned > 0 {
+            let [upper, lower, last] = OWNED_BASELINES;
+            let look = Look(ui::CAPTION, Weight::SemiBold, hex(style::TEXT));
+            ui::text_on(font, &format!("{owned} owned"), x, r.y + last, look);
+            [upper, lower]
+        } else {
+            ROW_BASELINES
+        }
+        .map(|baseline| r.y + baseline);
         let ink = ui::strong(style::TEXT);
         ui::text_on(font, &first_cut, x, upper, ink);
-        if let Some((label, w)) = badge {
-            let badge_x = x + strong_w(&first_cut) + BADGE_GAP;
-            let badge = Rect::new(badge_x, r.y + 3.0, w, ui::BADGE_H);
-            ui::draw_badge(font, badge, &label, style::TEXT);
-        }
         ui::text_on(font, &rest_cut, x, lower, ink);
         ui::text_on(font, &does_cut, x + effect_x, lower, look);
         let goal_x = effect_x + does_w(&does_cut) + 5.0;
@@ -807,7 +804,7 @@ mod tests {
         for _ in 0..20 {
             game.input(over, false, -1.0);
         }
-        assert_eq!(game.card.scroll, 15.0 * 46.0 - 3.0 - list);
+        assert_eq!(game.card.scroll, 15.0 * 60.0 - 3.0 - list);
         // A row scrolled off the list takes no press.
         game.world.get_mut(PLAYER).unwrap().set(Money(999));
         let hidden = game.buttons()[0];
@@ -862,13 +859,9 @@ mod tests {
         let whole = format!("{name} · +5 € · ×2.5");
         assert_eq!(game.tip(text), Some(whole));
         set(&mut game, "Waterproofhikingboots", Vec::new());
-        assert_eq!(game.tip(text), None);
         let owned = Owned([(EntityId(0), 1000)].into());
         game.world.get_mut(PLAYER).unwrap().set(owned);
-        assert!(
-            game.tip(text).is_some(),
-            "the badge takes room from the name"
-        );
+        assert_eq!(game.tip(text), None, "the count takes no room from it");
         set(&mut game, "Cap", Vec::new());
         assert_eq!(super::effect(game.world.get(EntityId(0)).unwrap()), None);
         assert_eq!(game.tip(text), None);

@@ -191,7 +191,12 @@ impl Review {
                     [2, 0, 1, 0, 0, 1]
                 },
             ),
-            owned: [(EntityId(0), 1), (EntityId(3), 1)].into(),
+            owned: [
+                (EntityId(0), 1),
+                (EntityId(1), if full { 1000 } else { 0 }),
+                (EntityId(3), 1),
+            ]
+            .into(),
             ..Save::default()
         };
         let signs = name.starts_with("sign");
@@ -278,7 +283,7 @@ impl Review {
                 "orders_hover" => vec2(600.0, 320.0),
                 "orders_tab_tip" => vec2(778.0, 182.0),
                 // On the first price he can't afford, at 800x600.
-                "shop_tip" => vec2(750.0, 180.0),
+                "shop_tip" => vec2(750.0, 215.0),
                 // On the first minus, at 800x600.
                 "shop_minus_tip" => vec2(690.0, 88.0),
                 // On the bar's menu button, at 800x600.
